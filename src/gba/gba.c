@@ -101,6 +101,7 @@ static void GBAInit(void* cpu, struct mCPUComponent* component) {
 
 	gba->keysActive = 0;
 	gba->keysLast = 0x400;
+	GBAPoketopiaInit(&gba->poketopia);
 	gba->rotationSource = NULL;
 	gba->luminanceSource = NULL;
 	gba->rtcSource = NULL;
@@ -191,6 +192,7 @@ void GBADestroy(struct GBA* gba) {
 	GBAVideoDeinit(&gba->video);
 	GBAAudioDeinit(&gba->audio);
 	GBASIODeinit(&gba->sio);
+	GBAPoketopiaDeinit(&gba->poketopia);
 	mTimingDeinit(&gba->timing);
 	mCoreCallbacksListDeinit(&gba->coreCallbacks);
 }
@@ -292,6 +294,7 @@ void GBAReset(struct ARMCore* cpu) {
 
 	gba->debug = false;
 	memset(gba->debugString, 0, sizeof(gba->debugString));
+	GBAPoketopiaReset(&gba->poketopia);
 
 
 	if (gba->romVf && gba->romVf->size(gba->romVf) > GBA_SIZE_ROM0) {

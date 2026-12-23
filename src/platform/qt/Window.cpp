@@ -673,6 +673,10 @@ void Window::keyPressEvent(QKeyEvent* event) {
 	}
 	int key = m_inputController.mapKeyboard(event->key());
 	if (key == -1) {
+		if (event->key() == Qt::Key_C) key = 16;
+		else if (event->key() == Qt::Key_V) key = 17;
+	}
+	if (key == -1) {
 		QWidget::keyPressEvent(event);
 		return;
 	}
@@ -688,6 +692,10 @@ void Window::keyReleaseEvent(QKeyEvent* event) {
 		return;
 	}
 	int key = m_inputController.mapKeyboard(event->key());
+	if (key == -1) {
+		if (event->key() == Qt::Key_C) key = 16;
+		else if (event->key() == Qt::Key_V) key = 17;
+	}
 	if (key == -1) {
 		QWidget::keyPressEvent(event);
 		return;

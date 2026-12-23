@@ -15,6 +15,7 @@ CXX_GUARD_START
 
 #include <mgba/internal/gba/memory.h>
 #include <mgba/internal/gba/video.h>
+#include <mgba/internal/gba/poketopia_ext.h>
 #include <mgba/internal/gba/audio.h>
 #include <mgba/internal/gba/sio.h>
 #include <mgba/internal/gba/timer.h>
@@ -125,6 +126,7 @@ struct GBA {
 	bool debug;
 	char debugString[0x100];
 	GBADebugFlags debugFlags;
+	struct GBAPoketopiaExt poketopia;
 };
 
 struct GBACartridge {

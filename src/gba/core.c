@@ -162,7 +162,7 @@ static const struct mCoreMemoryBlock _GBAMemoryBlocksEEPROM512[] = {
 };
 
 static const struct mCoreScreenRegion _GBAScreenRegions[] = {
-	{ 0, "Screen", 0, 0, GBA_VIDEO_HORIZONTAL_PIXELS, GBA_VIDEO_VERTICAL_PIXELS }
+	{ 0, "Screen", 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT }
 };
 
 static const struct mCoreRegisterInfo _GBARegisters[] = {
@@ -197,6 +197,10 @@ struct mVideoLogContext;
 
 struct GBACore {
 	struct mCore d;
+	mColor poketopiaNative[GBA_VIDEO_HORIZONTAL_PIXELS * GBA_VIDEO_VERTICAL_PIXELS];
+	mColor* poketopiaOutput;
+	size_t poketopiaStride;
+	void (*poketopiaFinishNative)(struct GBAVideoRenderer*);
 	struct GBAVideoRenderer dummyRenderer;
 	struct GBAVideoSoftwareRenderer renderer;
 #ifdef BUILD_GLES3
@@ -246,6 +250,18 @@ static_assert(sizeof(((struct GBACore*) 0)->memoryBlocks) >=
 	"GBACore memoryBlocks sized too small");
 #undef _MAX
 
+static void _GBACorePoketopiaFinish(struct GBAVideoRenderer* renderer) {
+	struct GBACore* gbacore = (struct GBACore*) ((char*) renderer - offsetof(struct GBACore, renderer));
+	gbacore->poketopiaFinishNative(renderer);
+	GBAPoketopiaRenderFrame(gbacore->d.board, gbacore->poketopiaNative, gbacore->poketopiaOutput, gbacore->poketopiaStride);
+}
+
+static void _GBACorePoketopiaPixels(struct GBAVideoRenderer* renderer, size_t* stride, const void** pixels) {
+	struct GBACore* gbacore = (struct GBACore*) ((char*) renderer - offsetof(struct GBACore, renderer));
+	*stride = gbacore->poketopiaStride;
+	*pixels = gbacore->poketopiaOutput;
+}
+
 static bool _GBACoreInit(struct mCore* core) {
 	struct GBACore* gbacore = (struct GBACore*) core;
 
@@ -284,6 +300,13 @@ static bool _GBACoreInit(struct mCore* core) {
 	GBAVideoAssociateRenderer(&gba->video, &gbacore->dummyRenderer);
 
 	GBAVideoSoftwareRendererCreate(&gbacore->renderer);
+	static_assert(sizeof(mColor) == sizeof(uint32_t), "Poketopia 720x480 requires 32-bit color");
+	memset(gbacore->poketopiaNative, 0, sizeof(gbacore->poketopiaNative));
+	gbacore->poketopiaOutput = NULL;
+	gbacore->poketopiaStride = 0;
+	gbacore->poketopiaFinishNative = gbacore->renderer.d.finishFrame;
+	gbacore->renderer.d.finishFrame = _GBACorePoketopiaFinish;
+	gbacore->renderer.d.getPixels = _GBACorePoketopiaPixels;
 	gbacore->renderer.outputBuffer = NULL;
 
 #ifdef BUILD_GLES3
@@ -500,8 +523,8 @@ static void _GBACoreSetOverride(struct mCore* core, const void* override) {
 
 static void _GBACoreBaseVideoSize(const struct mCore* core, unsigned* width, unsigned* height) {
 	UNUSED(core);
-	*width = GBA_VIDEO_HORIZONTAL_PIXELS;
-	*height = GBA_VIDEO_VERTICAL_PIXELS;
+	*width = POKE_EXT_WIDTH;
+	*height = POKE_EXT_HEIGHT;
 }
 
 static void _GBACoreCurrentVideoSize(const struct mCore* core, unsigned* width, unsigned* height) {
@@ -515,8 +538,8 @@ static void _GBACoreCurrentVideoSize(const struct mCore* core, unsigned* width, 
 	UNUSED(core);
 #endif
 
-	*width = GBA_VIDEO_HORIZONTAL_PIXELS * scale;
-	*height = GBA_VIDEO_VERTICAL_PIXELS * scale;
+	*width = POKE_EXT_WIDTH * scale;
+	*height = POKE_EXT_HEIGHT * scale;
 }
 
 static unsigned _GBACoreVideoScale(const struct mCore* core) {
@@ -539,8 +562,10 @@ static size_t _GBACoreScreenRegions(const struct mCore* core, const struct mCore
 
 static void _GBACoreSetVideoBuffer(struct mCore* core, mColor* buffer, size_t stride) {
 	struct GBACore* gbacore = (struct GBACore*) core;
-	gbacore->renderer.outputBuffer = buffer;
-	gbacore->renderer.outputBufferStride = stride;
+	gbacore->poketopiaOutput = buffer;
+	gbacore->poketopiaStride = stride;
+	gbacore->renderer.outputBuffer = buffer ? gbacore->poketopiaNative : NULL;
+	gbacore->renderer.outputBufferStride = GBA_VIDEO_HORIZONTAL_PIXELS;
 	memset(gbacore->renderer.scanlineDirty, 0xFFFFFFFF, sizeof(gbacore->renderer.scanlineDirty));
 }
 
@@ -955,25 +980,28 @@ static bool _GBACoreSaveExtraState(struct mCore* core, struct mStateExtdata* ext
 
 static void _GBACoreSetKeys(struct mCore* core, uint32_t keys) {
 	struct GBA* gba = core->board;
-	gba->keysActive = keys;
+	gba->keysActive = (uint16_t) (keys & 0x3FFu);
+	gba->poketopia.vkeys = (uint16_t) (keys >> POKE_EXT_VKEYS_CORE_SHIFT);
 	GBATestKeypadIRQ(gba);
 }
 
 static void _GBACoreAddKeys(struct mCore* core, uint32_t keys) {
 	struct GBA* gba = core->board;
-	gba->keysActive |= keys;
+	gba->keysActive |= (uint16_t) (keys & 0x3FFu);
+	gba->poketopia.vkeys |= (uint16_t) (keys >> POKE_EXT_VKEYS_CORE_SHIFT);
 	GBATestKeypadIRQ(gba);
 }
 
 static void _GBACoreClearKeys(struct mCore* core, uint32_t keys) {
 	struct GBA* gba = core->board;
-	gba->keysActive &= ~keys;
+	gba->keysActive &= (uint16_t) ~(keys & 0x3FFu);
+	gba->poketopia.vkeys &= (uint16_t) ~(keys >> POKE_EXT_VKEYS_CORE_SHIFT);
 	GBATestKeypadIRQ(gba);
 }
 
 static uint32_t _GBACoreGetKeys(struct mCore* core) {
 	struct GBA* gba = core->board;
-	return gba->keysActive;
+	return (uint32_t) gba->keysActive | ((uint32_t) gba->poketopia.vkeys << POKE_EXT_VKEYS_CORE_SHIFT);
 }
 
 static uint32_t _GBACoreFrameCounter(const struct mCore* core) {

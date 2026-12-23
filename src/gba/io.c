@@ -559,6 +559,10 @@ void GBAIOWrite(struct GBA* gba, uint32_t address, uint16_t value) {
 		}
 		// Fall through
 	default:
+		if (GBAPoketopiaIsExtAddr(address)) {
+			GBAPoketopiaIOWrite16(gba, address, value);
+			return;
+		}
 		if (address >= GBA_REG_DEBUG_STRING && address - GBA_REG_DEBUG_STRING < sizeof(gba->debugString)) {
 			STORE_16LE(value, address - GBA_REG_DEBUG_STRING, gba->debugString);
 			return;
@@ -719,6 +723,10 @@ void GBAIOWrite32(struct GBA* gba, uint32_t address, uint32_t value) {
 		value = GBADMAWriteDAD(gba, 3, value);
 		break;
 	default:
+		if (GBAPoketopiaIsExtAddr(address)) {
+			GBAPoketopiaIOWrite32(gba, address, value);
+			return;
+		}
 		if (address >= GBA_REG_DEBUG_STRING && address - GBA_REG_DEBUG_STRING < sizeof(gba->debugString)) {
 			STORE_32LE(value, address - GBA_REG_DEBUG_STRING, gba->debugString);
 			return;
@@ -993,6 +1001,9 @@ uint16_t GBAIORead(struct GBA* gba, uint32_t address) {
 		}
 		// Fall through
 	default:
+		if (GBAPoketopiaIsExtAddr(address)) {
+			return GBAPoketopiaIORead16(gba, address);
+		}
 		mLOG(GBA_IO, GAME_ERROR, "Read from unused I/O register: %03X", address);
 		return GBALoadBad(gba->cpu);
 	}
