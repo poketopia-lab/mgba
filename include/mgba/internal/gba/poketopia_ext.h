@@ -29,6 +29,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_EDITOR_PKT_MAGIC    0x32545048u /* "HPT2" */
 #define POKE_EXT_STATUS_PKT_MAGIC    0x33545048u /* "HPT3" */
 #define POKE_EXT_MOVE_PKT_MAGIC      0x34545048u /* "HPT4" */
+#define POKE_EXT_BATTLE_HUD_MAGIC    0x35545048u /* "HPT5" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -36,6 +37,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_CMD_TEAM_EDITOR_V1   0x0002u
 #define POKE_EXT_CMD_STATUS_EDITOR_V1 0x0003u
 #define POKE_EXT_CMD_MOVE_EDITOR_V1   0x0004u
+#define POKE_EXT_CMD_BATTLE_HUD_V1    0x0005u
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
@@ -319,6 +321,157 @@ static_assert(sizeof(struct PoketopiaMoveSlotView) == 12, "PoketopiaMoveSlotView
 static_assert(sizeof(struct PoketopiaMoveCandidateView) == 12, "PoketopiaMoveCandidateView ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaMoveEditorPacket) == 464, "PoketopiaMoveEditorPacket ABI size must be 464 B");
 
+enum PoketopiaBattleStatus1 {
+	POKE_BATTLE_STATUS_NONE = 0,
+	POKE_BATTLE_STATUS_SLP  = 1,
+	POKE_BATTLE_STATUS_PSN  = 2,
+	POKE_BATTLE_STATUS_TOX  = 3,
+	POKE_BATTLE_STATUS_BRN  = 4,
+	POKE_BATTLE_STATUS_PAR  = 5,
+	POKE_BATTLE_STATUS_FRZ  = 6,
+	POKE_BATTLE_STATUS_FRB  = 7,
+};
+
+#define POKE_BATTLE_FIELD_ION_DELUGE       (1u << 0)
+#define POKE_BATTLE_FIELD_NEUTRALIZING_GAS (1u << 1)
+#define POKE_BATTLE_FIELD_WEATHER_PERM     (1u << 2)
+#define POKE_BATTLE_FIELD_TERRAIN_PERM     (1u << 3)
+#define POKE_BATTLE_FIELD_TRICK_ROOM_PERM  (1u << 4)
+#define POKE_BATTLE_FIELD_GRAVITY_PERM     (1u << 5)
+#define POKE_BATTLE_FIELD_MAGIC_ROOM_PERM  (1u << 6)
+#define POKE_BATTLE_FIELD_WONDER_ROOM_PERM (1u << 7)
+
+#define POKE_BATTLE_HAZARD_STEALTH_ROCK    (1u << 0)
+#define POKE_BATTLE_HAZARD_STICKY_WEB      (1u << 1)
+#define POKE_BATTLE_HAZARD_STEELSURGE      (1u << 2)
+
+#define POKE_BATTLE_VOL_SUBSTITUTE         (1u << 0)
+#define POKE_BATTLE_VOL_CONFUSED           (1u << 1)
+#define POKE_BATTLE_VOL_LEECH_SEED         (1u << 2)
+#define POKE_BATTLE_VOL_TAUNT              (1u << 3)
+#define POKE_BATTLE_VOL_ENCORE             (1u << 4)
+#define POKE_BATTLE_VOL_TORMENT            (1u << 5)
+#define POKE_BATTLE_VOL_DISABLED           (1u << 6)
+#define POKE_BATTLE_VOL_YAWN               (1u << 7)
+#define POKE_BATTLE_VOL_PERISH_SONG        (1u << 8)
+#define POKE_BATTLE_VOL_CURSED             (1u << 9)
+#define POKE_BATTLE_VOL_INFATUATED         (1u << 10)
+#define POKE_BATTLE_VOL_TRAPPED            (1u << 11)
+#define POKE_BATTLE_VOL_HEAL_BLOCK         (1u << 12)
+#define POKE_BATTLE_VOL_THROAT_CHOP        (1u << 13)
+#define POKE_BATTLE_VOL_AQUA_RING          (1u << 14)
+#define POKE_BATTLE_VOL_INGRAIN            (1u << 15)
+#define POKE_BATTLE_VOL_MAGNET_RISE        (1u << 16)
+#define POKE_BATTLE_VOL_GASTRO_ACID        (1u << 17)
+#define POKE_BATTLE_VOL_SALT_CURE          (1u << 18)
+#define POKE_BATTLE_VOL_FOCUS_ENERGY       (1u << 19)
+#define POKE_BATTLE_VOL_DESTINY_BOND       (1u << 20)
+#define POKE_BATTLE_VOL_CHARGE             (1u << 21)
+#define POKE_BATTLE_VOL_FLASH_FIRE         (1u << 22)
+#define POKE_BATTLE_VOL_UNBURDEN           (1u << 23)
+#define POKE_BATTLE_VOL_BOOSTER_ENERGY     (1u << 24)
+#define POKE_BATTLE_VOL_SMACK_DOWN         (1u << 25)
+#define POKE_BATTLE_VOL_EMBARGO            (1u << 26)
+#define POKE_BATTLE_VOL_TELEKINESIS        (1u << 27)
+#define POKE_BATTLE_VOL_IMPRISON           (1u << 28)
+#define POKE_BATTLE_VOL_RUIN_AURA          (1u << 29)
+#define POKE_BATTLE_VOL_GLAIVE_RUSH        (1u << 30)
+#define POKE_BATTLE_VOL_SYRUP_BOMB         (1u << 31)
+
+#define POKE_BATTLE_MON_FLAG_PRESENT       (1u << 0)
+#define POKE_BATTLE_MON_FLAG_ALIVE         (1u << 1)
+#define POKE_BATTLE_MON_FLAG_OPPONENT      (1u << 2)
+#define POKE_BATTLE_MON_FLAG_SHINY         (1u << 3)
+#define POKE_BATTLE_MON_FLAG_ACTING        (1u << 4)
+#define POKE_BATTLE_MON_FLAG_TRANSFORMED   (1u << 5)
+#define POKE_BATTLE_MON_FLAG_SEMI_INVULN   (1u << 6)
+
+struct PoketopiaBattleSideState {
+	uint16_t sideStatusMask;
+	uint8_t reflectTurns;
+	uint8_t reflectTotal;
+	uint8_t lightScreenTurns;
+	uint8_t lightScreenTotal;
+	uint8_t auroraVeilTurns;
+	uint8_t auroraVeilTotal;
+	uint8_t tailwindTurns;
+	uint8_t safeguardTurns;
+	uint8_t mistTurns;
+	uint8_t pledgeTurns;
+	uint8_t spikesLayers;
+	uint8_t toxicSpikesLayers;
+	uint8_t hazardFlags;
+	uint8_t alivePartyCount;
+};
+
+struct PoketopiaBattleMonView {
+	uint32_t volatileFlags;
+	uint16_t species;
+	uint16_t hp;
+	uint16_t maxHp;
+	uint16_t ability;
+	uint16_t heldItem;
+	uint16_t moves[4];
+	uint8_t movePp[4];
+	uint8_t hpPercent;
+	uint8_t level;
+	uint8_t status1Code;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t type3;
+	uint8_t teraType;
+	uint8_t activeGimmick;
+	uint8_t typeDisplayPolicy;
+	uint8_t flags;
+	int8_t statStages[7];
+	uint8_t perishTurns;
+	uint8_t tauntTurns;
+	uint8_t encoreTurns;
+	uint8_t wishTurns;
+	uint8_t futureSightTurns;
+};
+
+/*
+ * 464-byte HPT5 v1 In-Battle Field State HUD packet mirrored symmetrically
+ * with emerald-poketopia include/custom/mgba_ext.h.
+ */
+struct PoketopiaBattleHudPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint16_t turnNumber;
+	uint8_t isDoubles;
+	uint8_t focusSlot;
+	uint8_t actingSlot;
+	uint8_t weather;
+	uint8_t weatherTurns;
+	uint8_t weatherTotal;
+	uint8_t terrain;
+	uint8_t terrainTurns;
+	uint8_t terrainTotal;
+	uint8_t trickRoomTurns;
+	uint8_t gravityTurns;
+	uint8_t magicRoomTurns;
+	uint8_t wonderRoomTurns;
+	uint8_t mudSportTurns;
+	uint8_t waterSportTurns;
+	uint8_t fairyLockTurns;
+	uint8_t fieldFlags;
+	uint8_t headerReserved;
+
+	struct PoketopiaBattleSideState sides[2];
+	struct PoketopiaBattleMonView battlers[4];
+	uint8_t playerMoveMaxPp[2][4];
+	uint8_t playerMoveTypes[2][4];
+	uint8_t reserved[192];
+};
+
+static_assert(sizeof(struct PoketopiaBattleSideState) == 16, "PoketopiaBattleSideState ABI size must be 16 B");
+static_assert(sizeof(struct PoketopiaBattleMonView) == 48, "PoketopiaBattleMonView ABI size must be 48 B");
+static_assert(sizeof(struct PoketopiaBattleHudPacket) == 464, "PoketopiaBattleHudPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -336,6 +489,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaTeamEditorPacket editorPacket;
 	struct PoketopiaStatusEditorPacket statusPacket;
 	struct PoketopiaMoveEditorPacket movePacket;
+	struct PoketopiaBattleHudPacket battleHudPacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct PoketopiaAssetStore* assets;
