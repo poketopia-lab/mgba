@@ -104,6 +104,13 @@ enum PoketopiaEditorPane {
 	POKE_EDITOR_PANE_ITEM_PICKER = 2,
 };
 
+enum PoketopiaItemCategory {
+	POKE_ITEM_CAT_ALL = 0,
+	POKE_ITEM_CAT_BATTLE = 1,
+	POKE_ITEM_CAT_BERRIES = 2,
+	POKE_ITEM_CAT_COUNT = 3,
+};
+
 struct PoketopiaEditorTeamSlot {
 	uint16_t species;
 	uint16_t effectiveItem;
@@ -146,7 +153,8 @@ struct PoketopiaTeamEditorPacket {
 	uint8_t itemVisibleCount;
 	uint8_t boxCount;
 	uint16_t visibleItems[POKE_EDITOR_ITEM_VISIBLE];
-	uint8_t boxNameUtf8[16];
+	uint8_t boxNameUtf8[15];
+	uint8_t itemCategory;
 	uint8_t statusUtf8[48];
 	struct PoketopiaEditorTeamSlot teamSlots[6];
 	struct PoketopiaEditorBoxCell boxCells[POKE_EDITOR_BOX_SLOTS];
@@ -227,7 +235,16 @@ struct PoketopiaStatusEditorPacket {
 	uint8_t statusCode;
 
 	uint8_t statusUtf8[48];
-	uint8_t reserved[320];
+	uint8_t itemPickerActive;
+	uint8_t itemCategory;
+	uint8_t itemVisibleCount;
+	uint8_t itemReserved;
+	uint16_t itemTotalCount;
+	uint16_t itemCursor;
+	uint16_t itemScrollOffset;
+	uint16_t visibleItems[POKE_EDITOR_ITEM_VISIBLE];
+	uint16_t itemReserved2;
+	uint8_t reserved[288];
 };
 
 static_assert(sizeof(struct PoketopiaStatusEditorPacket) == 464, "PoketopiaStatusEditorPacket ABI size must be 464 B");
@@ -243,6 +260,22 @@ enum PoketopiaMoveFilter {
 	POKE_MOVE_FILTER_TM_TUTOR = 2,
 	POKE_MOVE_FILTER_EGG = 3,
 	POKE_MOVE_FILTER_COUNT = 4,
+};
+
+enum PoketopiaMoveSort {
+	POKE_MOVE_SORT_DEFAULT = 0,
+	POKE_MOVE_SORT_POWER = 1,
+	POKE_MOVE_SORT_TYPE = 2,
+	POKE_MOVE_SORT_CATEGORY = 3,
+	POKE_MOVE_SORT_COUNT = 4,
+};
+
+enum PoketopiaMoveCatFilter {
+	POKE_MOVE_CAT_ALL = 0,
+	POKE_MOVE_CAT_PHYSICAL = 1,
+	POKE_MOVE_CAT_SPECIAL = 2,
+	POKE_MOVE_CAT_STATUS = 3,
+	POKE_MOVE_CAT_COUNT = 4,
 };
 
 struct PoketopiaMoveSlotView {
@@ -316,7 +349,11 @@ struct PoketopiaMoveEditorPacket {
 	uint8_t statusUtf8[48];
 	struct PoketopiaMoveSlotView moveSlots[4];
 	struct PoketopiaMoveCandidateView visibleCandidates[POKE_MOVE_VISIBLE];
-	uint8_t reserved[188];
+	uint8_t sortMode;
+	uint8_t categoryFilter;
+	uint8_t stabOnly;
+	uint8_t hasForgetEntry;
+	uint8_t reserved[184];
 };
 
 static_assert(sizeof(struct PoketopiaMoveSlotView) == 12, "PoketopiaMoveSlotView ABI size must be 12 B");

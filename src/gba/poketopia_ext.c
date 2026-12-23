@@ -653,6 +653,7 @@ static bool SnapshotEditorPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	}
 	memcpy(pkt->boxNameUtf8, raw + 56, sizeof(pkt->boxNameUtf8));
 	pkt->boxNameUtf8[sizeof(pkt->boxNameUtf8) - 1] = '\0';
+	pkt->itemCategory = raw[71];
 	memcpy(pkt->statusUtf8, raw + 72, sizeof(pkt->statusUtf8));
 	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1] = '\0';
 
@@ -770,6 +771,21 @@ static bool SnapshotStatusPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	memcpy(pkt->statusUtf8, raw + 0x060, sizeof(pkt->statusUtf8));
 	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1] = '\0';
 
+	pkt->itemPickerActive = raw[0x090];
+	pkt->itemCategory = raw[0x091];
+	pkt->itemVisibleCount = raw[0x092];
+	if (pkt->itemVisibleCount > POKE_EDITOR_ITEM_VISIBLE) {
+		pkt->itemVisibleCount = POKE_EDITOR_ITEM_VISIBLE;
+	}
+	pkt->itemReserved = raw[0x093];
+	pkt->itemTotalCount = ReadLE16(raw + 0x094);
+	pkt->itemCursor = ReadLE16(raw + 0x096);
+	pkt->itemScrollOffset = ReadLE16(raw + 0x098);
+	for (unsigned i = 0; i < POKE_EDITOR_ITEM_VISIBLE; ++i) {
+		pkt->visibleItems[i] = ReadLE16(raw + 0x09A + i * 2);
+	}
+	pkt->itemReserved2 = ReadLE16(raw + 0x0AE);
+
 	ext->validPacketsReceived++;
 	return true;
 }
@@ -884,6 +900,11 @@ static bool SnapshotMovePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 		pkt->visibleCandidates[i].priority = (int8_t) c[10];
 		pkt->visibleCandidates[i].reserved = c[11];
 	}
+
+	pkt->sortMode = raw[0x114];
+	pkt->categoryFilter = raw[0x115];
+	pkt->stabOnly = raw[0x116];
+	pkt->hasForgetEntry = raw[0x117];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -1720,13 +1741,27 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 
 	/* Right Pane (x=310..708, y=47..316): Box Grid OR Held-Item Override Picker */
 	if (inPicker) {
+		static const char* const sItemCatLabels[POKE_ITEM_CAT_COUNT] = { "すべて", "対戦道具", "きのみ" };
+		static const int sItemCatW[POKE_ITEM_CAT_COUNT] = { 48, 62, 48 };
+		uint8_t activeCat = (pkt->itemCategory < POKE_ITEM_CAT_COUNT) ? pkt->itemCategory : 0u;
 		char pickHdr[64];
-		snprintf(pickHdr, sizeof(pickHdr), "持ち物上書き選択（枠%u・%u / %u件）",
+		snprintf(pickHdr, sizeof(pickHdr), "持ち物上書き（枠%u・%u/%u）",
 			(unsigned) teamCursor + 1u,
 			pkt->itemTotalCount > 0 ? (unsigned) pkt->itemCursor + 1u : 0u,
 			(unsigned) pkt->itemTotalCount);
 		DrawBox(&painter, 310, 47, 398, 20, 0xFFC57B00u, 0xFF8C5600u, 1);
 		DrawLabel(&painter, 8, 0xFFFFFFFFu, pickHdr, 318, 57, mALIGN_LEFT | mALIGN_VCENTER);
+
+		int catX = 536;
+		for (unsigned c = 0; c < POKE_ITEM_CAT_COUNT; ++c) {
+			bool cSel = (c == activeCat);
+			int cw = sItemCatW[c];
+			DrawBox(&painter, catX, 49, cw, 16,
+				cSel ? 0xFFF6C038u : 0xFF9C6200u,
+				cSel ? 0xFF7A4800u : 0xFFD8A848u, 1);
+			DrawLabel(&painter, 7, cSel ? 0xFF382400u : 0xFFFFF4D4u, sItemCatLabels[c], catX + cw / 2, 57, mALIGN_HCENTER | mALIGN_VCENTER);
+			catX += cw + 4;
+		}
 
 		for (unsigned k = 0; k < POKE_EDITOR_ITEM_VISIBLE; ++k) {
 			int col = (int) (k % 2u);
@@ -1880,7 +1915,7 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 26, 0xFF1F6B58u, 0, 0);
 	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
 	const char* footer = inPicker
-		? "[十字] 道具選択   [L/R] ページ   [A] 上書き決定   [B] キャンセル"
+		? "[十字]選択 [L/R]ページ [X/START]分類切替 [SELECT]解除 [A]上書き決定 [B]戻る"
 		: (inBox
 			? "[十字] 移動  [L/R] ボックス  [A] チーム登録  [ZL/X/START] 能力編集  [ZR] 技編集  [B] 戻る"
 			: (swapping
@@ -2112,8 +2147,79 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 	}
 
 	/* =====================================================================
-	 * Right Pane: 4 Tabs + Tab-Specific Editable Rows + Status Feedback
+	 * Right Pane: 4 Tabs (or Held Item Picker) + Editable Rows + Feedback
 	 * ===================================================================== */
+	bool inItemPicker = (pkt->itemPickerActive != 0);
+	if (inItemPicker) {
+		static const char* const sItemCatTabs[POKE_ITEM_CAT_COUNT] = {
+			"すべて",
+			"対戦道具",
+			"きのみ",
+		};
+		uint8_t activeCat = (pkt->itemCategory < POKE_ITEM_CAT_COUNT) ? pkt->itemCategory : 0u;
+		for (unsigned c = 0; c < POKE_ITEM_CAT_COUNT; ++c) {
+			int tx = 308 + (int) c * 135;
+			bool sel = (c == activeCat);
+			DrawBox(&painter, tx, 50, 130, 28,
+				sel ? 0xFFF6C038u : 0xFF1F6B58u,
+				sel ? 0xFFC57B00u : 0xFF62B48Bu, 1);
+			DrawLabel(&painter, 8, sel ? 0xFF382400u : 0xFFEAF7EEu, sItemCatTabs[c], tx + 65, 64, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		/* Right Picker Panel Body (x=308..708, y=82..446) */
+		DrawBox(&painter, 308, 82, 400, 364, 0xFFF7FBF8u, 0xFF1F6B58u, 2);
+
+		char subLeft[64], subRight[64], curItBuf[32];
+		const char* curItName = (pkt->heldItem != 0)
+			? LookupName(itTable, sItemNamesFallback, sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]), pkt->heldItem, curItBuf, sizeof(curItBuf), "ITEM")
+			: "なし";
+		snprintf(subLeft, sizeof(subLeft), "もちもの選択  %u / %u 件",
+			pkt->itemTotalCount > 0 ? (unsigned) pkt->itemCursor + 1u : 0u,
+			(unsigned) pkt->itemTotalCount);
+		snprintf(subRight, sizeof(subRight), "現在: %s", curItName);
+		DrawBox(&painter, 318, 90, 380, 22, 0xFFE6F3EBu, 0xFFA7C7B7u, 1);
+		DrawLabel(&painter, 8, 0xFF1F6B58u, subLeft, 326, 101, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(&painter, 7, 0xFF60726Bu, subRight, 690, 101, mALIGN_RIGHT | mALIGN_VCENTER);
+
+		/* 2x5 Held Item Grid (y=118..388, 10 visible items with real 24x24 item icons) */
+		for (unsigned k = 0; k < POKE_EDITOR_ITEM_VISIBLE; ++k) {
+			int col = (int) (k % 2u);
+			int row = (int) (k / 2u);
+			int cx = 318 + col * 194;
+			int cy = 118 + row * 55;
+			if (k >= pkt->itemVisibleCount) {
+				DrawBox(&painter, cx, cy, 186, 50, 0xFFDDECE3u, 0xFFB5CFC0u, 1);
+				continue;
+			}
+			uint16_t absIdx = (uint16_t) (pkt->itemScrollOffset + k);
+			bool sel = (absIdx == pkt->itemCursor);
+			uint16_t itemId = pkt->visibleItems[k];
+			bool equipped = (itemId != 0 && itemId == pkt->heldItem);
+
+			DrawBox(&painter, cx, cy, 186, 50,
+				sel ? 0xFFFFFFFFu : (equipped ? 0xFFE4F3EBu : 0xFFEFF7F1u),
+				sel ? 0xFFF06824u : (equipped ? 0xFF2EA372u : 0xFFA7C7B7u),
+				sel ? 2 : 1);
+			if (sel) {
+				DrawBox(&painter, cx, cy, 4, 50, 0xFFF06824u, 0, 0);
+			}
+			if (itemId == 0) {
+				DrawLabel(&painter, 8, sel ? 0xFF1B5E4Bu : 0xFF5E7066u, "もちものを外す（なし）", cx + 12, cy + 25, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, itemId);
+				if (itemImg) {
+					mImageComposite(ext->canvas, itemImg, cx + 10, cy + 13);
+				}
+				char itNameBuf[32];
+				const char* nm = LookupName(itTable, sItemNamesFallback, sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]), itemId, itNameBuf, sizeof(itNameBuf), "ITEM");
+				DrawLabel(&painter, 8, sel ? 0xFF1A5E4Cu : 0xFF343836u, nm, cx + 40, cy + (equipped ? 18 : 25), mALIGN_LEFT | mALIGN_VCENTER);
+				if (equipped) {
+					DrawBox(&painter, cx + 40, cy + 30, 40, 14, 0xFF1F6B58u, 0xFF154E40u, 1);
+					DrawLabel(&painter, 6, 0xFFFFFFFFu, "装備中", cx + 60, cy + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
+			}
+		}
+	} else {
 	const char* tabNames[POKE_STATUS_TAB_COUNT] = {
 		isChampions ? "能力ポイント" : "努力値(EV)",
 		"個体値・Lv",
@@ -2145,7 +2251,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 		snprintf(subLeft, sizeof(subLeft), "%s", ivLocked ? "個体値31固定中（[X]で6V統一）" : "個体値 0〜31 自由編集");
 		snprintf(subRight, sizeof(subRight), lvLocked ? "Lv50固定中" : "上限 Lv.%u", (unsigned) pkt->maxEditableLevel);
 	} else if (activeTab == POKE_STATUS_TAB_TRAITS) {
-		snprintf(subLeft, sizeof(subLeft), "性格補正・特性スロット・性別・ボール");
+		snprintf(subLeft, sizeof(subLeft), "性格・特性・性別・ボール・もちもの");
 		snprintf(subRight, sizeof(subRight), (natIdx != origNatIdx) ? "ミント補正中" : "本来の性格");
 	} else {
 		snprintf(subLeft, sizeof(subLeft), "テラス・ダイマックス・キョダイ・なつき度");
@@ -2251,23 +2357,23 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 			}
 		}
 	} else if (activeTab == POKE_STATUS_TAB_TRAITS) {
-		for (unsigned r = 0; r < 4; ++r) {
-			int ry = 122 + (int) r * 68;
+		for (unsigned r = 0; r < 5; ++r) {
+			int ry = 118 + (int) r * 56;
 			bool focused = (pkt->cursorRow == r);
 
-			DrawBox(&painter, 318, ry, 380, 60,
+			DrawBox(&painter, 318, ry, 380, 51,
 				focused ? 0xFFFFFFFFu : 0xFFEFF7F1u,
 				focused ? 0xFFF06824u : 0xFFA7C7B7u,
 				focused ? 2 : 1);
 			if (focused) {
-				DrawBox(&painter, 318, ry, 4, 60, 0xFFF06824u, 0, 0);
+				DrawBox(&painter, 318, ry, 4, 51, 0xFFF06824u, 0, 0);
 			}
 
 			if (r == 0) {
-				DrawLabel(&painter, 8, 0xFF60726Bu, "性格（ミント補正）", 332, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabel(&painter, 8, 0xFF60726Bu, "性格（ミント補正）", 332, ry + 16, mALIGN_LEFT | mALIGN_VCENTER);
 				char valBuf[32];
 				snprintf(valBuf, sizeof(valBuf), "◀ %s ▶", natVis->name);
-				DrawLabel(&painter, 10, focused ? 0xFFF06824u : 0xFF1F6B58u, valBuf, 686, ry + 19, mALIGN_RIGHT | mALIGN_VCENTER);
+				DrawLabel(&painter, 10, focused ? 0xFFF06824u : 0xFF1F6B58u, valBuf, 686, ry + 16, mALIGN_RIGHT | mALIGN_VCENTER);
 
 				char descBuf[64];
 				if (natVis->upStat != 0 && natVis->downStat != 0) {
@@ -2277,24 +2383,24 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 				} else {
 					snprintf(descBuf, sizeof(descBuf), "能力補正なし%s", (natIdx != origNatIdx) ? "（ミント適用）" : "");
 				}
-				DrawLabel(&painter, 8, 0xFF343836u, descBuf, 332, ry + 43, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabel(&painter, 7, 0xFF343836u, descBuf, 332, ry + 37, mALIGN_LEFT | mALIGN_VCENTER);
 				if (natIdx != origNatIdx) {
-					char origBuf[32];
+					char origBuf[48];
 					snprintf(origBuf, sizeof(origBuf), "本来の性格: %s", sNatures[origNatIdx].name);
-					DrawLabel(&painter, 7, 0xFF60726Bu, origBuf, 686, ry + 43, mALIGN_RIGHT | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF60726Bu, origBuf, 686, ry + 37, mALIGN_RIGHT | mALIGN_VCENTER);
 				}
 			} else if (r == 1) {
 				const char* slotName = (pkt->abilitySlot == 2u) ? "隠れ特性(夢)" : ((pkt->abilitySlot == 1u) ? "通常特性 2" : "通常特性 1");
 				char abBuf[32], valBuf[48];
 				const char* abName = LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), pkt->ability, abBuf, sizeof(abBuf), "AB");
-				DrawLabel(&painter, 8, 0xFF60726Bu, "特性", 332, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
-				DrawBox(&painter, 376, ry + 10, 76, 18,
+				DrawLabel(&painter, 8, 0xFF60726Bu, "特性", 332, ry + 16, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawBox(&painter, 376, ry + 7, 76, 18,
 					pkt->abilitySlot == 2u ? 0xFFF6C038u : 0xFFE3F1E8u,
 					pkt->abilitySlot == 2u ? 0xFFC57B00u : 0xFFA7C7B7u, 1);
-				DrawLabel(&painter, 7, pkt->abilitySlot == 2u ? 0xFF382400u : 0xFF1F6B58u, slotName, 414, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawLabel(&painter, 7, pkt->abilitySlot == 2u ? 0xFF382400u : 0xFF1F6B58u, slotName, 414, ry + 16, mALIGN_HCENTER | mALIGN_VCENTER);
 
 				snprintf(valBuf, sizeof(valBuf), "◀ %s ▶", abName);
-				DrawLabel(&painter, 10, focused ? 0xFFF06824u : 0xFF1F6B58u, valBuf, 686, ry + 19, mALIGN_RIGHT | mALIGN_VCENTER);
+				DrawLabel(&painter, 10, focused ? 0xFFF06824u : 0xFF1F6B58u, valBuf, 686, ry + 16, mALIGN_RIGHT | mALIGN_VCENTER);
 
 				char candBuf[96];
 				char a0[24], a1[24], a2[24];
@@ -2302,27 +2408,42 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 				const char* n1 = pkt->speciesAbilities[1] ? LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), pkt->speciesAbilities[1], a1, sizeof(a1), "AB") : "-";
 				const char* n2 = pkt->speciesAbilities[2] ? LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), pkt->speciesAbilities[2], a2, sizeof(a2), "AB") : "-";
 				snprintf(candBuf, sizeof(candBuf), "候補: %s / %s / 夢:%s", n0, n1, n2);
-				DrawLabel(&painter, 7, 0xFF60726Bu, candBuf, 332, ry + 43, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabel(&painter, 7, 0xFF60726Bu, candBuf, 332, ry + 37, mALIGN_LEFT | mALIGN_VCENTER);
 			} else if (r == 2) {
-				DrawLabel(&painter, 8, 0xFF60726Bu, "性別", 332, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabel(&painter, 8, 0xFF60726Bu, "性別", 332, ry + 16, mALIGN_LEFT | mALIGN_VCENTER);
 				if (pkt->genderLocked) {
 					const char* gText = (pkt->gender == 0x00u) ? "♂ オスのみ" : ((pkt->gender == 0xFEu) ? "♀ メスのみ" : "性別不明");
-					DrawLabel(&painter, 9, 0xFF60726Bu, gText, 608, ry + 19, mALIGN_RIGHT | mALIGN_VCENTER);
-					DrawLockedPill(&painter, 620, ry + 10, 66, 19);
-					DrawLabel(&painter, 7, 0xFF60726Bu, "性別固定種・性別不明種のため変更不可", 332, ry + 43, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabel(&painter, 9, 0xFF60726Bu, gText, 608, ry + 16, mALIGN_RIGHT | mALIGN_VCENTER);
+					DrawLockedPill(&painter, 620, ry + 7, 66, 19);
+					DrawLabel(&painter, 7, 0xFF60726Bu, "性別固定種・性別不明種のため変更不可", 332, ry + 37, mALIGN_LEFT | mALIGN_VCENTER);
 				} else {
 					bool isMale = (pkt->gender == 0x00u);
 					DrawLabel(&painter, 10, isMale ? 0xFF2A72C4u : 0xFFC84B68u,
-						isMale ? "◀ ♂ オス ▶" : "◀ ♀ メス ▶", 686, ry + 19, mALIGN_RIGHT | mALIGN_VCENTER);
-					DrawLabel(&painter, 7, 0xFF60726Bu, "色違い・隠れ性格・テラスタイプを保持したまま切替", 332, ry + 43, mALIGN_LEFT | mALIGN_VCENTER);
+						isMale ? "◀ ♂ オス ▶" : "◀ ♀ メス ▶", 686, ry + 16, mALIGN_RIGHT | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF60726Bu, "色違い・隠れ性格・テラスタイプを保持したまま切替", 332, ry + 37, mALIGN_LEFT | mALIGN_VCENTER);
 				}
-			} else {
+			} else if (r == 3) {
 				const char* bName = (pkt->ball < 28u) ? sBallNames[pkt->ball] : sBallNames[1];
 				char valBuf[48];
 				snprintf(valBuf, sizeof(valBuf), "◀ %s ▶", bName);
-				DrawLabel(&painter, 8, 0xFF60726Bu, "ボール", 332, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
-				DrawLabel(&painter, 10, focused ? 0xFFF06824u : 0xFF1F6B58u, valBuf, 686, ry + 19, mALIGN_RIGHT | mALIGN_VCENTER);
-				DrawLabel(&painter, 7, 0xFF60726Bu, "モンスターボール〜プレシャスボール（27種・[X]で初期化）", 332, ry + 43, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabel(&painter, 8, 0xFF60726Bu, "ボール", 332, ry + 16, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabel(&painter, 10, focused ? 0xFFF06824u : 0xFF1F6B58u, valBuf, 686, ry + 16, mALIGN_RIGHT | mALIGN_VCENTER);
+				DrawLabel(&painter, 7, 0xFF60726Bu, "モンスターボール〜プレシャスボール（27種・[X]で初期化）", 332, ry + 37, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				char itBuf[32];
+				const char* itName = (pkt->heldItem != 0)
+					? LookupName(itTable, sItemNamesFallback, sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]), pkt->heldItem, itBuf, sizeof(itBuf), "ITEM")
+					: "なし";
+				DrawLabel(&painter, 8, 0xFF60726Bu, "もちもの", 332, ry + 16, mALIGN_LEFT | mALIGN_VCENTER);
+				if (pkt->heldItem != 0) {
+					struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, pkt->heldItem);
+					if (itemImg) {
+						mImageComposite(ext->canvas, itemImg, 392, ry + 2);
+					}
+				}
+				DrawLabel(&painter, 10, focused ? 0xFFF06824u : (pkt->heldItem != 0 ? 0xFF1F6B58u : 0xFF60726Bu),
+					itName, 686, ry + 16, mALIGN_RIGHT | mALIGN_VCENTER);
+				DrawLabel(&painter, 7, 0xFF60726Bu, "[A/左右/ZL] 所持品一覧から選択  [X/START] もちものを外す", 332, ry + 37, mALIGN_LEFT | mALIGN_VCENTER);
 			}
 		}
 	} else {
@@ -2393,6 +2514,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 			}
 		}
 	}
+	}
 
 	/* Status / Lock Feedback Banner (x=318..698, y=412..436) */
 	if (pkt->statusUtf8[0] != 0) {
@@ -2402,13 +2524,15 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 			isWarn ? 0xFFD4901Au : 0xFF2EA372u, 1);
 		DrawLabel(&painter, 8, isWarn ? 0xFF5A3B00u : 0xFF16533Du, (const char*) pkt->statusUtf8, 328, 424, mALIGN_LEFT | mALIGN_VCENTER);
 	} else {
-		const char* hint = (activeTab == POKE_STATUS_TAB_EV)
-			? "ヒント: [A] で 0 / 最大を即切替、[X/START] で 32/32/2 プリセット切替"
-			: ((activeTab == POKE_STATUS_TAB_IV_LV)
-				? "ヒント: 固定モードの解除はオプション画面の CUSTOM タブから切替可能"
-				: ((activeTab == POKE_STATUS_TAB_TRAITS)
-					? "ヒント: [Y] で手持ち・同一ボックス内の次個体へ即座に切替"
-					: "ヒント: ダイマックスは 0/10 切替、なつき度は [X/START] で 0↔255"));
+		const char* hint = inItemPicker
+			? "ヒント: [X/START] で分類切替、[L/R] でページ送り、[A] で即装備"
+			: ((activeTab == POKE_STATUS_TAB_EV)
+				? "ヒント: [A] で 0 / 最大を即切替、[X/START] で 32/32/2 プリセット切替"
+				: ((activeTab == POKE_STATUS_TAB_IV_LV)
+					? "ヒント: 固定モードの解除はオプション画面の CUSTOM タブから切替可能"
+					: ((activeTab == POKE_STATUS_TAB_TRAITS)
+						? "ヒント: [ZL] でどのタブからでももちもの選択、[ZR] で技編集へ切替"
+						: "ヒント: ダイマックスは 0/10 切替、なつき度は [X/START] で 0↔255")));
 		DrawBox(&painter, 318, 412, 380, 24, 0xFFEFF7F1u, 0xFFC5DDD0u, 1);
 		DrawLabel(&painter, 7, 0xFF60726Bu, hint, 328, 424, mALIGN_LEFT | mALIGN_VCENTER);
 	}
@@ -2416,13 +2540,15 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 	/* Dedicated Footer Controls Strip (y=454..480) */
 	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 26, 0xFF1F6B58u, 0, 0);
 	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
-	const char* footer = (activeTab == POKE_STATUS_TAB_EV)
-		? "[L/R]タブ [上下]選択 [左右]±1 [A]最大/0 [X/START]振分 [SELECT]クリア [Y]個体 [ZR]技編集 [B]終了"
-		: ((activeTab == POKE_STATUS_TAB_IV_LV)
-			? "[L/R]タブ [上下]選択 [左右]増減 [X/START]6V/Lv50 [A]0↔31 [Y]個体 [ZR]技編集 [B]終了"
-			: ((activeTab == POKE_STATUS_TAB_TRAITS)
-				? "[L/R]タブ [上下]選択 [左右/A]変更 [X/START]既定 [Y]個体 [ZR]技編集 [B]終了"
-				: "[L/R]タブ [上下]選択 [左右]変更 [X/START]0↔10/0↔255 [Y]個体 [ZR]技編集 [B]終了"));
+	const char* footer = inItemPicker
+		? "[十字]選択  [L/R]ページ  [X/START]分類切替  [SELECT]外す  [A]装備決定  [B/ZL]戻る"
+		: ((activeTab == POKE_STATUS_TAB_EV)
+			? "[L/R]タブ [十字]調整 [A]最大/0 [X/START]振分 [SEL]クリア [Y]個体 [ZL]道具 [ZR]技 [B]終了"
+			: ((activeTab == POKE_STATUS_TAB_IV_LV)
+				? "[L/R]タブ [十字]調整 [X/START]6V/Lv50 [A]0↔31 [Y]個体 [ZL]道具 [ZR]技 [B]終了"
+				: ((activeTab == POKE_STATUS_TAB_TRAITS)
+					? "[L/R]タブ [十字/A]変更 [X/START]既定/外す [Y]個体 [ZL]道具 [ZR]技 [B]終了"
+					: "[L/R]タブ [十字]変更 [X/START]0↔10/0↔255 [Y]個体 [ZL]道具 [ZR]技 [B]終了")));
 	DrawLabel(&painter, 8, 0xFFEAF7EEu, footer, 16, 467, mALIGN_LEFT | mALIGN_VCENTER);
 }
 
@@ -2738,56 +2864,118 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	/* Right Panel Body (x=308..708, y=82..446) */
 	DrawBox(&painter, 308, 82, 400, 364, 0xFFF7FBF8u, 0xFF1F6B58u, 2);
 
-	/* Context Subheader & Column Labels (y=88..108) */
-	DrawBox(&painter, 316, 88, 384, 21, 0xFFE6F3EBu, 0xFFA7C7B7u, 1);
+	/* Sort / Category / STAB Searchability Toolbar Strip (y=86..106) */
+	static const char* const sSortLabels[POKE_MOVE_SORT_COUNT] = {
+		"並替: 標準",
+		"並替: 威力",
+		"並替: タイプ",
+		"並替: 分類",
+	};
+	static const char* const sCatLabels[POKE_MOVE_CAT_COUNT] = {
+		"分類: 全て",
+		"分類: 物理",
+		"分類: 特殊",
+		"分類: 変化",
+	};
+	uint8_t sortIdx = (pkt->sortMode < POKE_MOVE_SORT_COUNT) ? pkt->sortMode : 0u;
+	uint8_t catIdx = (pkt->categoryFilter < POKE_MOVE_CAT_COUNT) ? pkt->categoryFilter : 0u;
+	bool stabActive = (pkt->stabOnly != 0);
+
 	char subLeft[48];
 	if (pkt->candidateTotal > 0) {
-		snprintf(subLeft, sizeof(subLeft), "枠%uへ習得  %u / %u 件",
+		snprintf(subLeft, sizeof(subLeft), "枠%u  %u/%u件",
 			(unsigned) pkt->slotCursor + 1u,
 			(unsigned) pkt->candidateCursor + 1u,
 			(unsigned) pkt->candidateTotal);
 	} else {
-		snprintf(subLeft, sizeof(subLeft), "枠%uへ習得  0 件", (unsigned) pkt->slotCursor + 1u);
+		snprintf(subLeft, sizeof(subLeft), "枠%u  0件", (unsigned) pkt->slotCursor + 1u);
 	}
-	DrawLabel(&painter, 7, 0xFF1F6B58u, subLeft, 323, 98, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawLabel(&painter, 7, 0xFF60726Bu, "タイプ", 505, 98, mALIGN_HCENTER | mALIGN_VCENTER);
-	DrawLabel(&painter, 7, 0xFF60726Bu, "分類", 551, 98, mALIGN_HCENTER | mALIGN_VCENTER);
-	DrawLabel(&painter, 7, 0xFF60726Bu, "威力", 596, 98, mALIGN_RIGHT | mALIGN_VCENTER);
-	DrawLabel(&painter, 7, 0xFF60726Bu, "命中", 625, 98, mALIGN_RIGHT | mALIGN_VCENTER);
-	DrawLabel(&painter, 7, 0xFF60726Bu, "PP", 650, 98, mALIGN_RIGHT | mALIGN_VCENTER);
-	DrawLabel(&painter, 7, 0xFF60726Bu, "状態", 670, 98, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabel(&painter, 7, 0xFF1F6B58u, subLeft, 318, 96, mALIGN_LEFT | mALIGN_VCENTER);
 
-	/* Scrollable Candidate Rows (y=113..403, 10 rows x 29px pitch, 26px height) */
+	DrawBox(&painter, 444, 87, 90, 18,
+		sortIdx != 0 ? 0xFFF6C038u : 0xFFE6F3EBu,
+		sortIdx != 0 ? 0xFFC57B00u : 0xFFA7C7B7u, 1);
+	DrawLabel(&painter, 7, sortIdx != 0 ? 0xFF382400u : 0xFF1F6B58u, sSortLabels[sortIdx], 489, 96, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	DrawBox(&painter, 538, 87, 78, 18,
+		catIdx != 0 ? 0xFFF6C038u : 0xFFE6F3EBu,
+		catIdx != 0 ? 0xFFC57B00u : 0xFFA7C7B7u, 1);
+	DrawLabel(&painter, 7, catIdx != 0 ? 0xFF382400u : 0xFF1F6B58u, sCatLabels[catIdx], 577, 96, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	DrawBox(&painter, 620, 87, 80, 18,
+		stabActive ? 0xFFF6C038u : 0xFFE6F3EBu,
+		stabActive ? 0xFFC57B00u : 0xFFA7C7B7u, 1);
+	DrawLabel(&painter, 7, stabActive ? 0xFF382400u : 0xFF1F6B58u, stabActive ? "タイプ一致" : "全タイプ", 660, 96, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* Column Labels Strip (y=109..126) */
+	DrawBox(&painter, 316, 109, 384, 17, 0xFFE6F3EBu, 0xFFA7C7B7u, 1);
+	DrawLabel(&painter, 7, 0xFF60726Bu, "わざ名", 350, 117, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabel(&painter, 7, 0xFF60726Bu, "タイプ", 505, 117, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabel(&painter, 7, 0xFF60726Bu, "分類", 551, 117, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabel(&painter, 7, 0xFF60726Bu, "威力", 596, 117, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawLabel(&painter, 7, 0xFF60726Bu, "命中", 625, 117, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawLabel(&painter, 7, 0xFF60726Bu, "PP", 650, 117, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawLabel(&painter, 7, 0xFF60726Bu, "状態", 670, 117, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* Scrollable Candidate Rows (y=129..399, 10 rows x 27px pitch, 24px height) */
 	if (pkt->candidateTotal == 0 || pkt->candidateVisibleCount == 0) {
-		DrawBox(&painter, 316, 113, 384, 287, 0xFFEFF7F1u, 0xFFC5DDD0u, 1);
-		DrawLabel(&painter, 9, 0xFF60726Bu, "この絞り込みに該当する候補技はありません", 508, 245, mALIGN_HCENTER | mALIGN_VCENTER);
-		DrawLabel(&painter, 8, 0xFF7A8E85u, "[L/R] で他のタブ（すべて・レベル・TM・教）へ切替できます", 508, 270, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawBox(&painter, 316, 129, 384, 270, 0xFFEFF7F1u, 0xFFC5DDD0u, 1);
+		DrawLabel(&painter, 9, 0xFF60726Bu, "この絞り込みに該当する候補技はありません", 508, 250, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabel(&painter, 7, 0xFF7A8E85u, "[L/R] 経路  [X/START] 分類  [SELECT] タイプ一致 を変更できます", 508, 274, mALIGN_HCENTER | mALIGN_VCENTER);
 	} else {
 		for (unsigned i = 0; i < pkt->candidateVisibleCount && i < POKE_MOVE_VISIBLE; ++i) {
 			const struct PoketopiaMoveCandidateView* c = &pkt->visibleCandidates[i];
-			int ry = 113 + (int) i * 29;
+			int ry = 129 + (int) i * 27;
 			uint16_t absIdx = (uint16_t) (pkt->candidateScroll + i);
 			bool focused = (inCandidates && pkt->candidateCursor == absIdx);
+
+			/* Row 0 virtual "Forget Move" entry (c->move == 0) */
+			if (c->move == 0) {
+				bool blocked = (pkt->moveCount <= 1u);
+				DrawBox(&painter, 316, ry, 374, 24,
+					focused ? 0xFFFFF4F0u : 0xFFFBF0ECu,
+					focused ? 0xFFF06824u : 0xFFD49A8Cu,
+					focused ? 2 : 1);
+				if (focused) {
+					DrawBox(&painter, 316, ry, 4, 24, 0xFFF06824u, 0, 0);
+				}
+				DrawBox(&painter, 322, ry + 3, 28, 18, blocked ? 0xFF8C7B72u : 0xFFB84A39u, 0xFF5A241Cu, 1);
+				DrawLabel(&painter, 7, 0xFFFFFFFFu, "忘却", 336, ry + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawLabel(&painter, 8, blocked ? 0xFF7A6B64u : 0xFF7A281Cu, "この枠の技をわすれる", 356, ry + 12, mALIGN_LEFT | mALIGN_VCENTER);
+
+				char forgetHint[24];
+				if (blocked) {
+					snprintf(forgetHint, sizeof(forgetHint), "最後1技は不可");
+				} else {
+					snprintf(forgetHint, sizeof(forgetHint), "枠%uを空ける", (unsigned) pkt->slotCursor + 1u);
+				}
+				DrawBox(&painter, 594, ry + 3, 90, 18,
+					blocked ? 0xFFEAE2D8u : 0xFFF5DCD5u,
+					blocked ? 0xFFB8A896u : 0xFFD49A8Cu, 1);
+				DrawLabel(&painter, 7, blocked ? 0xFF6E5840u : 0xFF8C2F20u, forgetHint, 639, ry + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+				continue;
+			}
+
 			bool known = (c->knownSlot < 4u);
 
 			uint32_t bg = focused ? 0xFFFFFFFFu : (known ? 0xFFE4F2EAu : 0xFFEFF7F1u);
 			uint32_t border = focused ? 0xFFF06824u : (known ? 0xFF8CB9A2u : 0xFFA7C7B7u);
-			DrawBox(&painter, 316, ry, 374, 26, bg, border, focused ? 2 : 1);
+			DrawBox(&painter, 316, ry, 374, 24, bg, border, focused ? 2 : 1);
 			if (focused) {
-				DrawBox(&painter, 316, ry, 4, 26, 0xFFF06824u, 0, 0);
+				DrawBox(&painter, 316, ry, 4, 24, 0xFFF06824u, 0, 0);
 			}
 
 			/* Learn-source pill */
-			DrawMoveSourceBadge(&painter, 322, ry + 4, 24, 18, c->sourceMask, activeFilter);
+			DrawMoveSourceBadge(&painter, 322, ry + 3, 24, 18, c->sourceMask, activeFilter);
 
 			/* Japanese Move Name */
 			char mvBuf[32];
 			const char* mvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), c->move, mvBuf, sizeof(mvBuf), "MV");
-			DrawLabel(&painter, 8, focused ? 0xFF1A5E4Cu : 0xFF242A27u, mvName, 350, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(&painter, 8, focused ? 0xFF1A5E4Cu : 0xFF242A27u, mvName, 350, ry + 12, mALIGN_LEFT | mALIGN_VCENTER);
 
 			/* Type + Category Badges */
-			DrawTypeBadge(&painter, 478, ry + 4, 54, 18, c->type, NULL, 0);
-			DrawMoveCategoryBadge(&painter, 535, ry + 4, 32, 18, c->category);
+			DrawTypeBadge(&painter, 478, ry + 3, 54, 18, c->type, NULL, 0);
+			DrawMoveCategoryBadge(&painter, 535, ry + 3, 32, 18, c->category);
 
 			/* Power / Accuracy / Base PP (pokeemerald uses power <= 1 for variable/OHKO moves) */
 			char numBuf[12];
@@ -2796,39 +2984,39 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 			} else {
 				snprintf(numBuf, sizeof(numBuf), "--");
 			}
-			DrawLabel(&painter, 7, 0xFF343836u, numBuf, 596, ry + 13, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF343836u, numBuf, 596, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
 
 			if (c->accuracy > 0) {
 				snprintf(numBuf, sizeof(numBuf), "%u", (unsigned) c->accuracy);
 			} else {
 				snprintf(numBuf, sizeof(numBuf), "--");
 			}
-			DrawLabel(&painter, 7, 0xFF60726Bu, numBuf, 625, ry + 13, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF60726Bu, numBuf, 625, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
 
 			snprintf(numBuf, sizeof(numBuf), "%u", (unsigned) c->basePp);
-			DrawLabel(&painter, 7, 0xFF60726Bu, numBuf, 650, ry + 13, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF60726Bu, numBuf, 650, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
 
 			/* Status Pill: Known Slot ("済1".."済4") or Move Priority ("+1", "-6") */
 			if (known) {
 				char knownBuf[8];
 				snprintf(knownBuf, sizeof(knownBuf), "済%u", (unsigned) c->knownSlot + 1u);
-				DrawBox(&painter, 654, ry + 4, 32, 18, 0xFF1F6B58u, 0xFF154E40u, 1);
-				DrawLabel(&painter, 7, 0xFFFFFFFFu, knownBuf, 670, ry + 13, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawBox(&painter, 654, ry + 3, 32, 18, 0xFF1F6B58u, 0xFF154E40u, 1);
+				DrawLabel(&painter, 7, 0xFFFFFFFFu, knownBuf, 670, ry + 12, mALIGN_HCENTER | mALIGN_VCENTER);
 			} else if (c->priority != 0) {
 				char prioBuf[8];
 				snprintf(prioBuf, sizeof(prioBuf), "%+d", (int) c->priority);
 				bool fast = (c->priority > 0);
-				DrawBox(&painter, 654, ry + 4, 32, 18,
+				DrawBox(&painter, 654, ry + 3, 32, 18,
 					fast ? 0xFFE3F5EAu : 0xFFEDE8F5u,
 					fast ? 0xFF62B48Bu : 0xFFA79BC7u, 1);
-				DrawLabel(&painter, 7, fast ? 0xFF1F6B58u : 0xFF5A4880u, prioBuf, 670, ry + 13, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawLabel(&painter, 7, fast ? 0xFF1F6B58u : 0xFF5A4880u, prioBuf, 670, ry + 12, mALIGN_HCENTER | mALIGN_VCENTER);
 			}
 		}
 
 		/* Scrollbar track & thumb when candidate list exceeds 10 visible rows */
 		int trackX = 694;
-		int trackY = 113;
-		int trackH = 287;
+		int trackY = 129;
+		int trackH = 267;
 		DrawBox(&painter, trackX, trackY, 6, trackH, 0xFFD9E8DFu, 0xFFA7C7B7u, 1);
 		if (pkt->candidateTotal > POKE_MOVE_VISIBLE) {
 			int thumbH = (int) (((uint32_t) POKE_MOVE_VISIBLE * (uint32_t) (trackH - 2)) / pkt->candidateTotal);
@@ -2853,8 +3041,8 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabel(&painter, 8, isWarn ? 0xFF5A3B00u : 0xFF16533Du, (const char*) pkt->statusUtf8, 326, 425, mALIGN_LEFT | mALIGN_VCENTER);
 	} else {
 		const char* hint = inCandidates
-			? "ヒント: [左右] で10件ページ送り、[L/R] で取得経路絞込、[A] で選択枠へ習得"
-			: "ヒント: [A] で技を変更、[X/START] でPPマックス、[SELECT] で全技PP最大";
+			? "ヒント: [Y]並替 [X/START]分類 [SEL]タイプ一致 [ZL]能力編集 [A]決定(先頭で忘却)"
+			: "ヒント: [A]候補から変更/忘却 [X/START]PP最大 [SEL]全PP [ZL]能力編集";
 		DrawBox(&painter, 316, 412, 384, 26, 0xFFEFF7F1u, 0xFFC5DDD0u, 1);
 		DrawLabel(&painter, 7, 0xFF60726Bu, hint, 326, 425, mALIGN_LEFT | mALIGN_VCENTER);
 	}
@@ -2863,8 +3051,8 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 26, 0xFF1F6B58u, 0, 0);
 	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
 	const char* footer = inCandidates
-		? "[上下]移動  [左右]10件送り  [L/R]絞込  [A]習得  [X/START]PP最大  [SELECT]全PP  [ZR]個体  [B]枠へ戻る"
-		: "[上下]枠  [A/右]技変更  [X/START]PP最大  [SELECT]全PP  [Y]入替  [ZL]忘れる  [L/R]絞込  [ZR]個体  [B]終了";
+		? "[上下]移動 [左右]10件 [L/R]経路 [Y]並替 [X]分類 [SEL]一致 [A]決定 [ZL]能力 [ZR]個体 [B]戻る"
+		: "[上下]枠 [A/右]変更・忘却 [X/START]PP最大 [SEL]全PP [Y]入替 [L/R]経路 [ZL]能力 [ZR]個体 [B]終了";
 	DrawLabel(&painter, 8, 0xFFEAF7EEu, footer, 16, 467, mALIGN_LEFT | mALIGN_VCENTER);
 }
 
