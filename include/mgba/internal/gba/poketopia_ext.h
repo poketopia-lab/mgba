@@ -27,11 +27,13 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_ACK_MAGIC           0x4844u     /* 'H','D' echoed by modified mGBA */
 #define POKE_EXT_PKT_MAGIC           0x31545048u /* "HPT1" */
 #define POKE_EXT_EDITOR_PKT_MAGIC    0x32545048u /* "HPT2" */
+#define POKE_EXT_STATUS_PKT_MAGIC    0x33545048u /* "HPT3" */
 #define POKE_EXT_ABI_VERSION         1u
 
-#define POKE_EXT_CMD_HIDE            0x0000u
-#define POKE_EXT_CMD_TEAM_PREVIEW_V4 0x0001u
-#define POKE_EXT_CMD_TEAM_EDITOR_V1  0x0002u
+#define POKE_EXT_CMD_HIDE             0x0000u
+#define POKE_EXT_CMD_TEAM_PREVIEW_V4  0x0001u
+#define POKE_EXT_CMD_TEAM_EDITOR_V1   0x0002u
+#define POKE_EXT_CMD_STATUS_EDITOR_V1 0x0003u
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
@@ -148,6 +150,81 @@ static_assert(sizeof(struct PoketopiaEditorTeamSlot) == 12, "PoketopiaEditorTeam
 static_assert(sizeof(struct PoketopiaEditorBoxCell) == 8, "PoketopiaEditorBoxCell ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaTeamEditorPacket) == 464, "PoketopiaTeamEditorPacket ABI size must be 464 B");
 
+enum PoketopiaStatusTab {
+	POKE_STATUS_TAB_EV = 0,
+	POKE_STATUS_TAB_IV_LV = 1,
+	POKE_STATUS_TAB_TRAITS = 2,
+	POKE_STATUS_TAB_GIMMICK = 3,
+	POKE_STATUS_TAB_COUNT = 4,
+};
+
+enum PoketopiaStatusSourceKind {
+	POKE_STATUS_SOURCE_PARTY = 0,
+	POKE_STATUS_SOURCE_BOX = 1,
+};
+
+/*
+ * 464-byte HPT3 v1 Status Editor packet mirrored symmetrically with
+ * emerald-poketopia include/custom/mgba_ext.h.
+ * Stat array order: [0] HP, [1] Atk, [2] Def, [3] SpA, [4] SpD, [5] Spe.
+ */
+struct PoketopiaStatusEditorPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint16_t species;
+	uint16_t heldItem;
+	uint16_t ability;
+	uint16_t speciesAbilities[3];
+
+	uint16_t stats[6];
+	uint16_t evTotal;
+	uint16_t evMaxPerStat;
+	uint16_t evMaxTotal;
+	uint16_t moves[4];
+
+	uint8_t baseStats[6];
+	uint8_t evs[6];
+	uint8_t ivs[6];
+
+	uint8_t abilitySlot;
+	uint8_t nature;
+	uint8_t originalNature;
+	uint8_t ball;
+	uint8_t gender;
+	uint8_t genderLocked;
+	uint8_t level;
+	uint8_t maxEditableLevel;
+	uint8_t teraType;
+	uint8_t teraLocked;
+	uint8_t dynamaxLevel;
+	uint8_t gmaxFactor;
+	uint8_t friendship;
+	uint8_t isShiny;
+	uint8_t type1;
+	uint8_t type2;
+
+	uint8_t evMode;
+	uint8_t ivFixed;
+	uint8_t levelFixed;
+	uint8_t activeTab;
+	uint8_t cursorRow;
+	uint8_t presetIndex;
+	uint8_t sourceKind;
+	uint8_t sourceSlot;
+	uint8_t sourceBoxId;
+	uint8_t targetOrdinal;
+	uint8_t targetTotal;
+	uint8_t statusCode;
+
+	uint8_t statusUtf8[48];
+	uint8_t reserved[320];
+};
+
+static_assert(sizeof(struct PoketopiaStatusEditorPacket) == 464, "PoketopiaStatusEditorPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -163,6 +240,7 @@ struct GBAPoketopiaExt {
 	uint32_t invalidPacketsRejected;
 	struct PoketopiaExtPacket packet;
 	struct PoketopiaTeamEditorPacket editorPacket;
+	struct PoketopiaStatusEditorPacket statusPacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct PoketopiaAssetStore* assets;
