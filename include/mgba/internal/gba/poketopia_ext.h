@@ -26,10 +26,15 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_PROBE_MAGIC         0x5054u     /* 'P','T' written by ROM */
 #define POKE_EXT_ACK_MAGIC           0x4844u     /* 'H','D' echoed by modified mGBA */
 #define POKE_EXT_PKT_MAGIC           0x31545048u /* "HPT1" */
+#define POKE_EXT_EDITOR_PKT_MAGIC    0x32545048u /* "HPT2" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE            0x0000u
 #define POKE_EXT_CMD_TEAM_PREVIEW_V4 0x0001u
+#define POKE_EXT_CMD_TEAM_EDITOR_V1  0x0002u
+
+#define POKE_EDITOR_BOX_SLOTS        30u
+#define POKE_EDITOR_ITEM_VISIBLE     10u
 
 /* Virtual button bitmask exposed at 0x04FFF808 (mapped via mCore keys bits 16..31). */
 #define POKE_EXT_VKEY_X              (1u << 0)
@@ -84,12 +89,72 @@ struct PoketopiaExtPacket {
 static_assert(sizeof(struct PoketopiaPreviewMon) == 32, "PoketopiaPreviewMon ABI size must be 32 B");
 static_assert(sizeof(struct PoketopiaExtPacket) == 464, "PoketopiaExtPacket ABI size must be 464 B");
 
+enum PoketopiaEditorPane {
+	POKE_EDITOR_PANE_TEAM = 0,
+	POKE_EDITOR_PANE_BOX = 1,
+	POKE_EDITOR_PANE_ITEM_PICKER = 2,
+};
+
+struct PoketopiaEditorTeamSlot {
+	uint16_t species;
+	uint16_t effectiveItem;
+	uint16_t overrideItem;
+	uint8_t level;
+	uint8_t boxId;
+	uint8_t boxPos;
+	uint8_t teraType;
+	uint8_t type1;
+	uint8_t type2;
+};
+
+struct PoketopiaEditorBoxCell {
+	uint16_t species;
+	uint16_t heldItem;
+	uint8_t teamMask;
+	uint8_t flags; /* bit 0 = isEgg, bit 1 = in activeTeam */
+	uint16_t reserved; /* explicit 8-byte stride matching ARM7TDMI struct alignment */
+};
+
+struct PoketopiaTeamEditorPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+	uint8_t activeTeam;
+	uint8_t pane;
+	uint8_t teamCursor;
+	uint8_t boxId;
+	uint8_t boxCursor;
+	uint8_t swapSourceSlot;
+	uint8_t ruleCode;
+	uint8_t ruleSlotA;
+	uint8_t ruleSlotB;
+	uint8_t boxOccupiedCount;
+	uint8_t teamCounts[6];
+	uint16_t itemTotalCount;
+	uint16_t itemCursor;
+	uint16_t itemScrollOffset;
+	uint8_t itemVisibleCount;
+	uint8_t boxCount;
+	uint16_t visibleItems[POKE_EDITOR_ITEM_VISIBLE];
+	uint8_t boxNameUtf8[16];
+	uint8_t statusUtf8[48];
+	struct PoketopiaEditorTeamSlot teamSlots[6];
+	struct PoketopiaEditorBoxCell boxCells[POKE_EDITOR_BOX_SLOTS];
+	struct PoketopiaPreviewMon focusedMon;
+};
+
+static_assert(sizeof(struct PoketopiaEditorTeamSlot) == 12, "PoketopiaEditorTeamSlot ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaEditorBoxCell) == 8, "PoketopiaEditorBoxCell ABI size must be 8 B");
+static_assert(sizeof(struct PoketopiaTeamEditorPacket) == 464, "PoketopiaTeamEditorPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
 	bool dirty;
 	bool fontChecked;
 	uint16_t lastCmd;
+	uint16_t activeScreen;
 	uint16_t seq;
 	uint32_t packetPtr;
 	uint16_t vkeys;
@@ -97,6 +162,7 @@ struct GBAPoketopiaExt {
 	uint32_t validPacketsReceived;
 	uint32_t invalidPacketsRejected;
 	struct PoketopiaExtPacket packet;
+	struct PoketopiaTeamEditorPacket editorPacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct PoketopiaAssetStore* assets;
