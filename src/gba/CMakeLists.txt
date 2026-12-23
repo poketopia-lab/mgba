@@ -61,3 +61,7 @@ export_directory(GBA_SIO SIO_FILES)
 export_directory(GBA_EXTRA EXTRA_FILES)
 export_directory(GBA_DEBUGGER DEBUGGER_FILES)
 export_directory(GBA_TEST TEST_FILES)
+
+set_source_files_properties(poketopia_ext.c
+	DIRECTORY ${CMAKE_SOURCE_DIR}
+	PROPERTIES COMPILE_DEFINITIONS "POKETOPIA_DEFAULT_ASSETS_DIR=\"${CMAKE_BINARY_DIR}/poketopia_assets\"")

@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+"""Generate Poketopia 720x480 HD UI sprite assets and Japanese name tables.
+
+Extracts every Species, Item, Ability, and Move directly from an
+emerald-poketopia checkout via the C preprocessor (matching compiled enum IDs
+and macro-expanded graphics paths with zero manual ID drift), converts GBA
+indexed PNG + JASC-PAL assets into transparent 1x RGBA PNGs, and builds UTF-8
+TSV name tables using official PokeAPI Japanese CSVs with exact ROM English
+names as fallback.
+
+Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
+  icons/<species_id>.png      32x32 RGBA 1x party icon (top frame, pal0..pal5 applied)
+  fronts/<species_id>.png     64x64 RGBA 1x front sprite (top frame, normal.pal applied)
+  items/<item_id>.png         24x24 RGBA 1x item icon (iconPalette applied)
+  hold_icon.png               8x8 RGBA 1x held-item indicator
+  names_species.tsv           <id>\t<utf8 name>
+  names_items.tsv             <id>\t<utf8 name>
+  names_abilities.tsv         <id>\t<utf8 name>
+  names_moves.tsv             <id>\t<utf8 name>
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+from PIL import Image
+
+
+POKEAPI_BASE = "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv"
+POKEAPI_FILES = (
+    "pokemon_species_names.csv",
+    "move_names.csv",
+    "ability_names.csv",
+    "item_names.csv",
+)
+
+# Concise Japanese form suffixes appended to base species names when distinct.
+# Intentionally omits Arceus plates and Silvally memories so TypeDisplayPolicy
+# never leaks hidden types through the species name string.
+FORM_SUFFIX_RULES: list[tuple[str, str]] = [
+    ("_MEGA_X", "(メガX)"),
+    ("_MEGA_Y", "(メガY)"),
+    ("_MEGA", "(メガ)"),
+    ("_PRIMAL", "(ゲンシ)"),
+    ("_ALOLA", "(アローラ)"),
+    ("_GALAR", "(ガラル)"),
+    ("_HISUI", "(ヒスイ)"),
+    ("_PALDEA_COMBAT", "(闘)"),
+    ("_PALDEA_BLAZE", "(炎)"),
+    ("_PALDEA_AQUA", "(水)"),
+    ("_PALDEA", "(パルデア)"),
+    ("_RAPID_STRIKE", "(連撃)"),
+    ("_SINGLE_STRIKE", "(一撃)"),
+    ("_THERIAN", "(れいじゅう)"),
+    ("_ORIGIN", "(オリジン)"),
+    ("_ICE", "(はくば)"),
+    ("_SHADOW", "(こくば)"),
+    ("_HEARTHFLAME", "(かまど)"),
+    ("_WELLSPRING", "(いど)"),
+    ("_CORNERSTONE", "(いしずえ)"),
+    ("_BLOODMOON", "(アカツキ)"),
+    ("_WASH", "(W)"),
+    ("_HEAT", "(H)"),
+    ("_MOW", "(C)"),
+    ("_FROST", "(F)"),
+    ("_FAN", "(S)"),
+    ("_BLACK", "(ブラック)"),
+    ("_WHITE", "(ホワイト)"),
+    ("_DUSK_MANE", "(日食)"),
+    ("_DAWN_WINGS", "(月食)"),
+    ("_ULTRA", "(ウルトラ)"),
+    ("_CROWNED", "(おう)"),
+    ("_STELLAR", "(ステラ)"),
+    ("_TERASTAL", "(テラスタル)"),
+    ("_ATTACK", "(アタック)"),
+    ("_DEFENSE", "(ディフェンス)"),
+    ("_SPEED", "(スピード)"),
+    ("_SKY", "(スカイ)"),
+    ("_ZEN", "(ダルマ)"),
+    ("_UNBOUND", "(いましめ解放)"),
+    ("_ASH", "(サトシ)"),
+    ("_COMPLETE", "(パーフェクト)"),
+    ("_10", "(10%)"),
+    ("_SCHOOL", "(むれた)"),
+    ("_DUSK", "(たそがれ)"),
+    ("_MIDNIGHT", "(まよなか)"),
+    ("_LOW_KEY", "(ロー)"),
+    ("_NOICE", "(ナイス)"),
+    ("_HANGED", ""),
+    ("_HERO", "(マイティ)"),
+    ("_ROAMING", "(とほ)"),
+]
+
+CUSTOM_ITEM_JA_OVERRIDES: dict[str, str] = {
+    "ITEM_NONE": "なし",
+    "ITEM_FIELD_KIT": "フィールドキット",
+}
+
+CUSTOM_MOVE_JA_OVERRIDES: dict[str, str] = {
+    "MOVE_NONE": "---",
+}
+
+CUSTOM_ABILITY_JA_OVERRIDES: dict[str, str] = {
+    "ABILITY_NONE": "---",
+}
+
+
+def find_cpp() -> str:
+    """Locate a C preprocessor capable of expanding pokeemerald headers."""
+    candidates = [
+        "/opt/devkitpro/devkitARM/bin/arm-none-eabi-gcc",
+        "arm-none-eabi-gcc",
+        "gcc",
+    ]
+    for cand in candidates:
+        if os.path.isabs(cand) and os.path.isfile(cand):
+            return cand
+        from shutil import which
+        found = which(cand)
+        if found:
+            return found
+    raise RuntimeError("No C preprocessor (arm-none-eabi-gcc or gcc) found on PATH")
+
+
+def run_cpp(cpp: str, emerald_root: Path, source_snippet: str, extra_defs: list[str] | None = None) -> str:
+    """Preprocess source_snippet against emerald_root include directories."""
+    cmd = [
+        cpp,
+        "-E",
+        "-P",
+        "-DMODERN=1",
+        "-DENGLISH=1",
+        "-DLANGUAGE=1",
+        "-DTRUE=1",
+        "-DFALSE=0",
+        f"-I{emerald_root / 'include'}",
+        f"-I{emerald_root / 'src'}",
+        f"-I{emerald_root / 'tools' / 'agbcc' / 'include'}",
+    ]
+    if extra_defs:
+        cmd.extend(extra_defs)
+    cmd.extend(["-x", "c", "-"])
+    proc = subprocess.run(cmd, input=source_snippet, text=True, capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"Preprocessor failed:\n{proc.stderr[:2000]}")
+    return proc.stdout
+
+
+def eval_c_int(expr: str, env: dict[str, int]) -> int:
+    """Safely evaluate a constant C integer expression using known enum symbols."""
+    expr = expr.strip()
+    # Strip trailing C integer suffixes (u, U, l, L) on numeric literals.
+    expr = re.sub(r"\b(0x[0-9a-fA-F]+|\d+)[uUlL]+\b", r"\1", expr)
+    # Replace known identifiers with their integer values.
+    def repl(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok in env:
+            return str(env[tok])
+        return tok
+
+    expr = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b", repl, expr)
+    return int(eval(expr, {"__builtins__": {}}, {}))
+
+
+def parse_enum_values(preprocessed: str, prefix: str) -> dict[str, int]:
+    """Parse all enum blocks containing identifiers starting with prefix."""
+    values: dict[str, int] = {}
+    for m in re.finditer(r"enum\b[^{};]*\{([^}]*)\}", preprocessed, re.DOTALL):
+        body = m.group(1)
+        if prefix not in body:
+            continue
+        cur = -1
+        for raw_item in body.split(","):
+            item = raw_item.strip()
+            if not item:
+                continue
+            if "=" in item:
+                name, expr = item.split("=", 1)
+                name = name.strip()
+                try:
+                    cur = eval_c_int(expr, values)
+                except Exception:
+                    continue
+            else:
+                name = item
+                cur += 1
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+                values[name] = cur
+    return {k: v for k, v in values.items() if k.startswith(prefix)}
+
+
+def parse_jasc_pal(pal_path: Path) -> list[tuple[int, int, int]] | None:
+    """Parse a 16-color JASC-PAL file into (R, G, B) tuples."""
+    if not pal_path.is_file():
+        return None
+    lines = [ln.strip() for ln in pal_path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+    if len(lines) < 4 or lines[0] != "JASC-PAL":
+        return None
+    try:
+        count = int(lines[2])
+    except ValueError:
+        return None
+    colors: list[tuple[int, int, int]] = []
+    for ln in lines[3:3 + count]:
+        parts = ln.split()
+        if len(parts) >= 3:
+            colors.append((int(parts[0]), int(parts[1]), int(parts[2])))
+    return colors if colors else None
+
+
+def export_gba_sprite(src_png: Path, dst_png: Path, crop_box: tuple[int, int, int, int] | None, pal_colors: list[tuple[int, int, int]] | None = None) -> bool:
+    """Convert a GBA indexed PNG (+ optional external JASC-PAL) into RGBA with index 0 transparent."""
+    if not src_png.is_file():
+        return False
+    im = Image.open(src_png)
+    if crop_box is not None:
+        w, h = im.size
+        x0, y0, x1, y1 = crop_box
+        if w >= x1 and h >= y1:
+            im = im.crop(crop_box)
+
+    if im.mode == "P":
+        idx_data = list(im.get_flattened_data() if hasattr(im, "get_flattened_data") else im.getdata())
+        if pal_colors is not None:
+            out_data = []
+            plen = len(pal_colors)
+            for idx in idx_data:
+                if idx == 0:
+                    out_data.append((0, 0, 0, 0))
+                else:
+                    r, g, b = pal_colors[idx % plen]
+                    out_data.append((r, g, b, 255))
+            rgba = Image.new("RGBA", im.size)
+            rgba.putdata(out_data)
+            im = rgba
+        else:
+            rgba = im.convert("RGBA")
+            rgba_data = list(rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata())
+            out_data = [
+                (0, 0, 0, 0) if idx == 0 else (r, g, b, 255)
+                for idx, (r, g, b, _) in zip(idx_data, rgba_data)
+            ]
+            rgba.putdata(out_data)
+            im = rgba
+    else:
+        im = im.convert("RGBA")
+
+    dst_png.parent.mkdir(parents=True, exist_ok=True)
+    im.save(dst_png, format="PNG", optimize=True)
+    return True
+
+
+def normalize_en_key(name: str) -> str:
+    """Normalize English names for reliable PokeAPI CSV lookup."""
+    s = name.strip().lower()
+    s = s.replace("é", "e").replace("’", "'").replace("`", "'")
+    s = s.replace("♀", "f").replace("♂", "m")
+    s = re.sub(r"[^a-z0-9]+", "", s)
+    return s
+
+
+def ensure_pokeapi_csvs(cache_dir: Path) -> None:
+    """Ensure PokeAPI CSV files exist in cache_dir, downloading only if absent."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for fname in POKEAPI_FILES:
+        dst = cache_dir / fname
+        if dst.is_file() and dst.stat().st_size > 1024:
+            continue
+        url = f"{POKEAPI_BASE}/{fname}"
+        print(f"Downloading {url} -> {dst}", flush=True)
+        urllib.request.urlretrieve(url, dst)
+
+
+def load_pokeapi_species_ja(csv_path: Path) -> dict[int, str]:
+    """Load National Dex ID -> Japanese species name (preferring language_id=11, fallback 1)."""
+    ja: dict[int, str] = {}
+    ja_hrkt: dict[int, str] = {}
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            sid = int(row["pokemon_species_id"])
+            lang = int(row["local_language_id"])
+            if lang == 11:
+                ja[sid] = row["name"]
+            elif lang == 1:
+                ja_hrkt[sid] = row["name"]
+    out = dict(ja_hrkt)
+    out.update(ja)
+    return out
+
+
+def load_pokeapi_en_to_ja(csv_path: Path, id_col: str) -> dict[str, str]:
+    """Build normalized English name -> Japanese name mapping from a PokeAPI *_names.csv."""
+    by_id: dict[int, dict[int, str]] = {}
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            oid = int(row[id_col])
+            lang = int(row["local_language_id"])
+            if lang in (1, 9, 11):
+                by_id.setdefault(oid, {})[lang] = row["name"]
+    en_to_ja: dict[str, str] = {}
+    for langs in by_id.values():
+        en = langs.get(9)
+        ja = langs.get(11) or langs.get(1)
+        if en and ja:
+            en_to_ja[normalize_en_key(en)] = ja
+    return en_to_ja
+
+
+def extract_c_string(expr: str) -> str:
+    """Concatenate adjacent C string literals inside a __STR__(...) macro body."""
+    parts = re.findall(r'"((?:[^"\\]|\\.)*)"', expr)
+    if not parts:
+        return ""
+    text = "".join(parts)
+    text = text.replace("\\n", " ").replace("\\l", " ").replace("\\p", " ")
+    text = text.replace("\\\"", "\"").replace("\\\\", "\\")
+    text = re.sub(r"\{[^}]*\}", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def extract_designated_entries(text: str, key_prefix: str) -> list[tuple[str, str]]:
+    """Extract top-level [KEY_PREFIX...] = { ... } initializer blocks."""
+    results: list[tuple[str, str]] = []
+    pat = re.compile(rf"\[\s*({re.escape(key_prefix)}[A-Z0-9_]+)\s*\]\s*=\s*\{{")
+    pos = 0
+    n = len(text)
+    while True:
+        m = pat.search(text, pos)
+        if not m:
+            break
+        key = m.group(1)
+        brace_start = m.end() - 1
+        depth = 0
+        i = brace_start
+        in_str = False
+        esc = False
+        while i < n:
+            ch = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            else:
+                if ch == '"':
+                    in_str = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        results.append((key, text[brace_start + 1:i]))
+                        pos = i + 1
+                        break
+            i += 1
+        else:
+            break
+    return results
+
+
+def parse_gfx_symbol_map(preprocessed: str) -> dict[str, str]:
+    """Parse `const ... gSym[] = __GFX__("graphics/...")` mappings."""
+    sym_map: dict[str, str] = {}
+    pat = re.compile(r"\b(g[A-Za-z0-9_]+)\s*\[\s*\]\s*=\s*__GFX__\(\s*\"([^\"]+)\"")
+    for m in pat.finditer(preprocessed):
+        sym_map[m.group(1)] = m.group(2)
+    return sym_map
+
+
+def parse_field_ident(block: str, field: str) -> str | None:
+    m = re.search(rf"\.{field}\s*=\s*(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)", block)
+    return m.group(1) if m else None
+
+
+def parse_field_int(block: str, field: str) -> int | None:
+    m = re.search(rf"\.{field}\s*=\s*([0-9]+)", block)
+    return int(m.group(1)) if m else None
+
+
+def parse_field_str(block: str, field: str) -> str:
+    m = re.search(rf"\.{field}\s*=\s*__STR__\(((?:[^()]|\([^()]*\))*)\)", block)
+    if m:
+        return extract_c_string(m.group(1))
+    m2 = re.search(rf"\.{field}\s*=\s*\"((?:[^\"\\]|\\.)*)\"", block)
+    if m2:
+        return extract_c_string(f'"{m2.group(1)}"')
+    return ""
+
+
+def format_species_ja(enum_name: str, nat_dex: int | None, en_name: str, dex_ja: dict[int, str]) -> str:
+    """Resolve Japanese species name from natDexNum plus form suffix (protecting Arceus/Silvally)."""
+    if enum_name == "SPECIES_NONE":
+        return "---"
+    if enum_name == "SPECIES_EGG":
+        return "タマゴ"
+    base = dex_ja.get(nat_dex, "") if nat_dex else ""
+    if not base:
+        return en_name or enum_name
+
+    # Never append Plate/Memory suffixes for Arceus or Silvally.
+    if enum_name.startswith("SPECIES_ARCEUS_") or enum_name.startswith("SPECIES_SILVALLY_"):
+        return base
+
+    # Check form suffix rules on enum_name.
+    for suf, ja_suf in FORM_SUFFIX_RULES:
+        if enum_name.endswith(suf) and ja_suf:
+            # Avoid false triggers like SPECIES_ICE... or base species ending in _ICE (Regice has no underscore).
+            if suf == "_ICE" and not enum_name.startswith("SPECIES_CALYREX_"):
+                continue
+            if suf == "_SHADOW" and not enum_name.startswith("SPECIES_CALYREX_"):
+                continue
+            if suf == "_10" and not enum_name.startswith("SPECIES_ZYGARDE_"):
+                continue
+            return f"{base}{ja_suf}"
+    return base
+
+
+def translate_item_ja(enum_name: str, en_name: str, item_en_ja: dict[str, str]) -> str:
+    if enum_name in CUSTOM_ITEM_JA_OVERRIDES:
+        return CUSTOM_ITEM_JA_OVERRIDES[enum_name]
+    m_tm = re.match(r"^TM(\d+)$", en_name)
+    if m_tm:
+        return f"わざマシン{m_tm.group(1)}"
+    m_hm = re.match(r"^HM(\d+)$", en_name)
+    if m_hm:
+        return f"ひでんマシン{m_hm.group(1)}"
+    hit = item_en_ja.get(normalize_en_key(en_name))
+    if hit:
+        return hit
+    # Fallback: try enum suffix (e.g. ITEM_CLEAR_AMULET -> clearamulet)
+    hit2 = item_en_ja.get(normalize_en_key(enum_name.removeprefix("ITEM_")))
+    if hit2:
+        return hit2
+    return en_name or enum_name
+
+
+def write_tsv(path: Path, mapping: dict[int, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as f:
+        for oid in sorted(mapping.keys()):
+            val = mapping[oid].replace("\t", " ").replace("\n", " ").strip()
+            if val:
+                f.write(f"{oid}\t{val}\n")
+
+
+def main() -> int:
+    repo_root = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(description="Generate Poketopia 720x480 HD UI asset pack & Japanese name tables.")
+    parser.add_argument("--emerald-root", type=Path, default=repo_root.parent / "emerald-poketopia")
+    parser.add_argument("--out-dir", type=Path, default=repo_root / "build" / "poketopia_assets")
+    parser.add_argument("--pokeapi-cache", type=Path, default=Path(__file__).resolve().parent / "pokeapi_cache")
+    args = parser.parse_args()
+
+    emerald = args.emerald_root.resolve()
+    out_dir = args.out_dir.resolve()
+    cpp = find_cpp()
+
+    print(f"[1/6] Checking PokeAPI Japanese CSV cache in {args.pokeapi_cache}...", flush=True)
+    ensure_pokeapi_csvs(args.pokeapi_cache)
+    species_dex_ja = load_pokeapi_species_ja(args.pokeapi_cache / "pokemon_species_names.csv")
+    move_en_ja = load_pokeapi_en_to_ja(args.pokeapi_cache / "move_names.csv", "move_id")
+    ability_en_ja = load_pokeapi_en_to_ja(args.pokeapi_cache / "ability_names.csv", "ability_id")
+    item_en_ja = load_pokeapi_en_to_ja(args.pokeapi_cache / "item_names.csv", "item_id")
+
+    print("[2/6] Resolving exact compiled enum IDs via C preprocessor...", flush=True)
+    enum_src = """
+    #include "constants/species.h"
+    #include "constants/pokedex.h"
+    #include "constants/items.h"
+    #include "constants/abilities.h"
+    #include "constants/moves.h"
+    """
+    enum_pp = run_cpp(cpp, emerald, enum_src)
+    species_ids = parse_enum_values(enum_pp, "SPECIES_")
+    natdex_ids = parse_enum_values(enum_pp, "NATIONAL_DEX_")
+    item_ids = parse_enum_values(enum_pp, "ITEM_")
+    ability_ids = parse_enum_values(enum_pp, "ABILITY_")
+    move_ids = parse_enum_values(enum_pp, "MOVE_")
+    print(f"      enums: species={len(species_ids)} natdex={len(natdex_ids)} items={len(item_ids)} abilities={len(ability_ids)} moves={len(move_ids)}", flush=True)
+
+    print("[3/6] Mapping graphics symbols (pokemon + items)...", flush=True)
+    gfx_defs = [
+        "-DINCGFX_U8(p,...)=__GFX__(p)",
+        "-DINCGFX_U16(p,...)=__GFX__(p)",
+        "-DINCGFX_U32(p,...)=__GFX__(p)",
+        "-DINCGFX_COMP(p,...)=__GFX__(p)",
+        "-DINCBIN_U8(p,...)=__GFX__(p)",
+        "-DINCBIN_U16(p,...)=__GFX__(p)",
+        "-DINCBIN_U32(p,...)=__GFX__(p)",
+    ]
+    gfx_pp = run_cpp(cpp, emerald, """
+    #include "config/general.h"
+    #include "config/overworld.h"
+    #include "config/pokemon.h"
+    #include "config/item.h"
+    #include "constants/pokemon.h"
+    #include "constants/species.h"
+    #include "data/graphics/pokemon.h"
+    #include "data/graphics/items.h"
+    """, extra_defs=gfx_defs)
+    gfx_map = parse_gfx_symbol_map(gfx_pp)
+    print(f"      graphics symbols mapped: {len(gfx_map)}", flush=True)
+
+    # Load shared GBA party icon palettes pal0..pal5.
+    icon_pals: dict[int, list[tuple[int, int, int]]] = {}
+    for idx in range(6):
+        pal = parse_jasc_pal(emerald / "graphics" / "pokemon" / "icon_palettes" / f"pal{idx}.pal")
+        if pal:
+            icon_pals[idx] = pal
+
+    print("[4/6] Expanding gSpeciesInfo & exporting 32x32 icons + 64x64 front sprites...", flush=True)
+    str_defs = [
+        "-D_(x)=__STR__(x)",
+        "-DCOMPOUND_STRING(x)=__STR__(x)",
+        "-DITEM_NAME(x)=__STR__(x)",
+    ]
+    species_pp = run_cpp(cpp, emerald, """
+    #include "config/general.h"
+    #include "config/pokemon.h"
+    #include "config/battle.h"
+    #include "config/overworld.h"
+    #include "constants/global.h"
+    #include "constants/pokemon.h"
+    #include "constants/species.h"
+    #include "constants/pokedex.h"
+    #include "constants/items.h"
+    #include "constants/moves.h"
+    #include "constants/abilities.h"
+    #include "constants/cries.h"
+    #include "data/pokemon/species_info.h"
+    """, extra_defs=str_defs)
+    species_entries = extract_designated_entries(species_pp, "SPECIES_")
+
+    species_names_out: dict[int, str] = {0: "---"}
+    icons_ok = 0
+    fronts_ok = 0
+    for enum_name, block in species_entries:
+        sid = species_ids.get(enum_name)
+        if sid is None or sid == 0:
+            continue
+        nat_ident = parse_field_ident(block, "natDexNum")
+        nat_num = natdex_ids.get(nat_ident) if nat_ident else None
+        en_name = parse_field_str(block, "speciesName")
+        species_names_out[sid] = format_species_ja(enum_name, nat_num, en_name, species_dex_ja)
+
+        icon_sym = parse_field_ident(block, "iconSprite")
+        icon_pal_idx = parse_field_int(block, "iconPalIndex")
+        if icon_sym and icon_sym in gfx_map:
+            src = emerald / gfx_map[icon_sym]
+            pal = icon_pals.get(icon_pal_idx) if icon_pal_idx is not None else None
+            if export_gba_sprite(src, out_dir / "icons" / f"{sid}.png", (0, 0, 32, 32), pal_colors=pal):
+                icons_ok += 1
+
+        front_sym = parse_field_ident(block, "frontPic")
+        pal_sym = parse_field_ident(block, "palette")
+        if front_sym and front_sym in gfx_map:
+            src = emerald / gfx_map[front_sym]
+            pal = parse_jasc_pal(emerald / gfx_map[pal_sym]) if (pal_sym and pal_sym in gfx_map) else None
+            if export_gba_sprite(src, out_dir / "fronts" / f"{sid}.png", (0, 0, 64, 64), pal_colors=pal):
+                fronts_ok += 1
+
+    print(f"      species names={len(species_names_out)}, icons={icons_ok}, fronts={fronts_ok}", flush=True)
+
+    print("[5/6] Expanding gItemsInfo, gAbilitiesInfo, gMovesInfo & exporting 24x24 item icons...", flush=True)
+    items_pp = run_cpp(cpp, emerald, """
+    #include "config/general.h"
+    #include "config/item.h"
+    #include "config/battle.h"
+    #include "config/pokemon.h"
+    #include "constants/items.h"
+    #include "constants/item.h"
+    #include "constants/hold_effects.h"
+    #include "constants/battle.h"
+    #include "constants/pokemon.h"
+    #include "data/items.h"
+    """, extra_defs=str_defs)
+    item_entries = extract_designated_entries(items_pp, "ITEM_")
+
+    item_names_out: dict[int, str] = {0: "なし"}
+    items_ok = 0
+    for enum_name, block in item_entries:
+        iid = item_ids.get(enum_name)
+        if iid is None:
+            continue
+        en_name = parse_field_str(block, "name")
+        item_names_out[iid] = translate_item_ja(enum_name, en_name, item_en_ja)
+        if iid == 0:
+            continue
+        pic_sym = parse_field_ident(block, "iconPic")
+        pal_sym = parse_field_ident(block, "iconPalette")
+        if pic_sym and pic_sym in gfx_map:
+            src = emerald / gfx_map[pic_sym]
+            pal = parse_jasc_pal(emerald / gfx_map[pal_sym]) if (pal_sym and pal_sym in gfx_map) else None
+            if export_gba_sprite(src, out_dir / "items" / f"{iid}.png", (0, 0, 24, 24), pal_colors=pal):
+                items_ok += 1
+
+    abilities_pp = run_cpp(cpp, emerald, """
+    #include "config/general.h"
+    #include "config/battle.h"
+    #include "constants/abilities.h"
+    #include "data/abilities.h"
+    """, extra_defs=str_defs)
+    ability_entries = extract_designated_entries(abilities_pp, "ABILITY_")
+    ability_names_out: dict[int, str] = {0: "---"}
+    for enum_name, block in ability_entries:
+        aid = ability_ids.get(enum_name)
+        if aid is None:
+            continue
+        en_name = parse_field_str(block, "name")
+        if enum_name in CUSTOM_ABILITY_JA_OVERRIDES:
+            ability_names_out[aid] = CUSTOM_ABILITY_JA_OVERRIDES[enum_name]
+        else:
+            ability_names_out[aid] = (
+                ability_en_ja.get(normalize_en_key(en_name))
+                or ability_en_ja.get(normalize_en_key(enum_name.removeprefix("ABILITY_")))
+                or en_name
+                or enum_name
+            )
+
+    moves_pp = run_cpp(cpp, emerald, """
+    #include "config/general.h"
+    #include "config/battle.h"
+    #include "config/pokemon.h"
+    #include "constants/moves.h"
+    #include "constants/battle.h"
+    #include "constants/pokemon.h"
+    #include "data/moves_info.h"
+    """, extra_defs=str_defs)
+    move_entries = extract_designated_entries(moves_pp, "MOVE_")
+    move_names_out: dict[int, str] = {0: "---"}
+    for enum_name, block in move_entries:
+        mid = move_ids.get(enum_name)
+        if mid is None:
+            continue
+        en_name = parse_field_str(block, "name")
+        if enum_name in CUSTOM_MOVE_JA_OVERRIDES:
+            move_names_out[mid] = CUSTOM_MOVE_JA_OVERRIDES[enum_name]
+        else:
+            move_names_out[mid] = (
+                move_en_ja.get(normalize_en_key(en_name))
+                or move_en_ja.get(normalize_en_key(enum_name.removeprefix("MOVE_")))
+                or en_name
+                or enum_name
+            )
+
+    # Export 8x8 held item indicator icon.
+    hold_src = emerald / "graphics" / "party_menu" / "hold_icons.png"
+    export_gba_sprite(hold_src, out_dir / "hold_icon.png", (0, 0, 8, 8))
+
+    print("[6/6] Writing UTF-8 TSV Japanese name tables...", flush=True)
+    write_tsv(out_dir / "names_species.tsv", species_names_out)
+    write_tsv(out_dir / "names_items.tsv", item_names_out)
+    write_tsv(out_dir / "names_abilities.tsv", ability_names_out)
+    write_tsv(out_dir / "names_moves.tsv", move_names_out)
+
+    print(
+        f"DONE -> {out_dir}\n"
+        f"  species:   {len(species_names_out)} names, {icons_ok} icons (32x32), {fronts_ok} fronts (64x64)\n"
+        f"  items:     {len(item_names_out)} names, {items_ok} icons (24x24)\n"
+        f"  abilities: {len(ability_names_out)} names\n"
+        f"  moves:     {len(move_names_out)} names",
+        flush=True,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

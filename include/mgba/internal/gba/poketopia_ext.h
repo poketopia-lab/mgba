@@ -12,6 +12,7 @@
 CXX_GUARD_START
 
 struct GBA;
+struct PoketopiaAssetStore;
 
 /* Unused GBA I/O register offsets (0x04FFF800..0x04FFF80F), right after mGBA debug regs. */
 #define POKE_EXT_REG_BASE            0xFFF800u
@@ -98,6 +99,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaExtPacket packet;
 	struct mImage* canvas;
 	struct mFont* font;
+	struct PoketopiaAssetStore* assets;
 };
 
 static inline bool GBAPoketopiaIsExtAddr(uint32_t address) {
