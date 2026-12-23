@@ -8,6 +8,7 @@
 #include "ConfigController.h"
 #include "input/Gamepad.h"
 #include "input/GamepadButtonEvent.h"
+#include "input/PoketopiaXInputBridge.h"
 #ifdef BUILD_SDL
 #include "input/SDLInputDriver.h"
 #endif
@@ -42,6 +43,9 @@ InputController::InputController(QWidget* topLevel, QObject* parent)
 	, m_focusParent(topLevel)
 {
 	mInputMapInit(&m_inputMap, &GBAInputInfo);
+	if (m_playerId == 0) {
+		m_xinputBridge = std::make_unique<PoketopiaXInputBridge>(this);
+	}
 
 	connect(&m_gamepadTimer, &QTimer::timeout, [this]() {
 		for (auto& driver : m_inputDrivers) {
@@ -374,6 +378,9 @@ void InputController::update() {
 
 int InputController::pollEvents() {
 	int activeButtons = 0;
+	if (m_xinputBridge) {
+		activeButtons |= static_cast<int>(m_xinputBridge->activeKeys());
+	}
 	for (auto& pad : gamepads()) {
 		InputMapper im(mapper(pad.get()));
 		auto buttons = pad->currentButtons();

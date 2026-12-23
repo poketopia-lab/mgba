@@ -42,6 +42,7 @@ namespace QGBA {
 class ConfigController;
 class Gamepad;
 class InputSource;
+class PoketopiaXInputBridge;
 
 class InputController : public QObject {
 Q_OBJECT
@@ -205,6 +206,7 @@ private:
 
 	QSet<int> m_pendingEvents;
 	QReadWriteLock m_eventsLock;
+	std::unique_ptr<PoketopiaXInputBridge> m_xinputBridge;
 };
 
 }

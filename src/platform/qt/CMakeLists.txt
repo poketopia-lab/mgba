@@ -136,6 +136,7 @@ set(SOURCE_FILES
 	input/InputSource.cpp
 	input/InputMapper.cpp
 	input/KeySource.cpp
+	input/PoketopiaXInputBridge.cpp
 	InputController.cpp
 	InputProfile.cpp
 	KeyEditor.cpp

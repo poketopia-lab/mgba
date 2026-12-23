@@ -1,0 +1,44 @@
+/* Copyright (c) 2026 Poketopia Lab
+ *
+ * Non-blocking QProcess reader for the Windows XInput pipe bridge under WSL2.
+ * Receives 16-byte PXI1 binary packets from poketopia_xinput_bridge.exe and
+ * exposes a lock-free 32-bit key mask (GBA bits 0..9 + Poketopia virtual keys
+ * bits 16..19 -> 0x04FFF808) for InputController::pollEvents().
+ */
+#pragma once
+
+#include <QByteArray>
+#include <QObject>
+#include <QProcess>
+
+#include <atomic>
+#include <cstdint>
+
+namespace QGBA {
+
+class PoketopiaXInputBridge : public QObject {
+Q_OBJECT
+
+public:
+	explicit PoketopiaXInputBridge(QObject* parent = nullptr);
+	~PoketopiaXInputBridge() override;
+
+	uint32_t activeKeys() const { return m_activeMask.load(std::memory_order_relaxed); }
+	bool isConnected() const { return m_connected.load(std::memory_order_relaxed); }
+	bool isRunning() const { return m_proc.state() == QProcess::Running; }
+
+private slots:
+	void onReadyRead();
+	void onProcessEnded();
+
+private:
+	static QString resolveBridgePath();
+	static uint32_t decodePacket(const uint8_t pkt[16], bool* outConnected);
+
+	QProcess m_proc;
+	QByteArray m_rxBuf;
+	std::atomic<uint32_t> m_activeMask{0};
+	std::atomic<bool> m_connected{false};
+};
+
+}
