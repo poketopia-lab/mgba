@@ -1687,10 +1687,10 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 	const char* footer = inPicker
 		? "[十字] 道具選択   [L/R] ページ   [A] 上書き決定   [B] キャンセル"
 		: (inBox
-			? "[十字] 移動   [L/R] ボックス切替   [A] チームへ登録   [ZL/X/START] 能力編集   [B] チームへ戻る"
+			? "[十字] 移動  [L/R] ボックス  [A] チーム登録  [ZL/X/START] 能力編集  [ZR] 技編集  [B] 戻る"
 			: (swapping
 				? "[十字] 移動先選択   [A/Y] 入れ替え確定   [B] 並替キャンセル"
-				: "[十字]移動  [A]登録  [X]道具上書  [Y]並替  [ZL]能力編集  [SELECT]外す  [L/R]チーム  [B]終了"));
+				: "[十字]移動 [A]登録 [X]道具 [Y]並替 [ZL]能力 [ZR]技 [SELECT]外す [L/R]チーム [B]終了"));
 	DrawLabel(&painter, 8, 0xFFEAF7EEu, footer, 16, 467, mALIGN_LEFT | mALIGN_VCENTER);
 }
 
