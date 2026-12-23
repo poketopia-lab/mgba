@@ -1000,6 +1000,69 @@ static bool SnapshotBattleHudPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 
 	memcpy(pkt->playerMoveMaxPp, raw + 0x100, sizeof(pkt->playerMoveMaxPp));
 	memcpy(pkt->playerMoveTypes, raw + 0x108, sizeof(pkt->playerMoveTypes));
+	for (unsigned s = 0; s < 2u; ++s) {
+		for (unsigned m = 0; m < 4u; ++m) {
+			pkt->playerMovePower[s][m] = ReadLE16(raw + 0x110 + (s * 4u + m) * 2u);
+		}
+	}
+	memcpy(pkt->playerMoveCategory, raw + 0x120, sizeof(pkt->playerMoveCategory));
+	memcpy(pkt->playerMoveEffVsOpp, raw + 0x128, sizeof(pkt->playerMoveEffVsOpp));
+	pkt->oppKnownAbility[0] = ReadLE16(raw + 0x130);
+	pkt->oppKnownAbility[1] = ReadLE16(raw + 0x132);
+	for (unsigned o = 0; o < 2u; ++o) {
+		for (unsigned m = 0; m < 4u; ++m) {
+			pkt->oppKnownMoves[o][m] = ReadLE16(raw + 0x134 + (o * 4u + m) * 2u);
+		}
+	}
+	memcpy(pkt->oppKnownMoveTypes, raw + 0x144, sizeof(pkt->oppKnownMoveTypes));
+
+	ext->validPacketsReceived++;
+	return true;
+}
+
+/*
+ * Snapshots and validates a 32-byte HPT6 v1 non-modal live battle HUD packet
+ * from GBA EWRAM describing Doubles opponent HP% badge coordinates and values.
+ */
+static bool SnapshotBattleLivePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	uint32_t ptr = ext->packetPtr;
+	if (ptr < GBA_BASE_EWRAM) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+	uint32_t offset = ptr - GBA_BASE_EWRAM;
+	if (offset > GBA_SIZE_EWRAM - sizeof(struct PoketopiaBattleLivePacket)) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	const uint8_t* raw = (const uint8_t*) gba->memory.wram + offset;
+	uint32_t magic = ReadLE32(raw + 0);
+	uint16_t version = ReadLE16(raw + 4);
+	uint16_t screenId = ReadLE16(raw + 6);
+	if (magic != POKE_EXT_BATTLE_LIVE_MAGIC || version != POKE_EXT_ABI_VERSION || screenId != POKE_EXT_CMD_BATTLE_LIVE_V1) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	struct PoketopiaBattleLivePacket* pkt = &ext->battleLivePacket;
+	memset(pkt, 0, sizeof(*pkt));
+	pkt->magic = magic;
+	pkt->version = version;
+	pkt->screenId = screenId;
+	pkt->sequence = ReadLE32(raw + 0x08);
+	pkt->active = raw[0x0C];
+	pkt->isDoubles = raw[0x0D];
+	pkt->reserved = ReadLE16(raw + 0x0E);
+
+	for (unsigned k = 0; k < 2u; ++k) {
+		const uint8_t* b = raw + 0x10 + k * 8u;
+		pkt->oppBadges[k].visible = b[0];
+		pkt->oppBadges[k].hpPercent = b[1];
+		pkt->oppBadges[k].gbaX = (int16_t) ReadLE16(b + 2);
+		pkt->oppBadges[k].gbaY = (int16_t) ReadLE16(b + 4);
+		pkt->oppBadges[k].reserved = ReadLE16(b + 6);
+	}
 
 	ext->validPacketsReceived++;
 	return true;
@@ -1012,6 +1075,7 @@ void GBAPoketopiaInit(struct GBAPoketopiaExt* ext) {
 void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	ext->probed = false;
 	ext->overlayActive = false;
+	ext->liveHudActive = false;
 	ext->dirty = true;
 	ext->lastCmd = POKE_EXT_CMD_HIDE;
 	ext->activeScreen = POKE_EXT_CMD_HIDE;
@@ -1026,6 +1090,7 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	memset(&ext->statusPacket, 0, sizeof(ext->statusPacket));
 	memset(&ext->movePacket, 0, sizeof(ext->movePacket));
 	memset(&ext->battleHudPacket, 0, sizeof(ext->battleHudPacket));
+	memset(&ext->battleLivePacket, 0, sizeof(ext->battleLivePacket));
 }
 
 void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext) {
@@ -1088,6 +1153,11 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 				ext->activeScreen = POKE_EXT_CMD_BATTLE_HUD_V1;
 				ext->overlayActive = true;
 				ext->dirty = true;
+			}
+		} else if (value == POKE_EXT_CMD_BATTLE_LIVE_V1) {
+			ext->lastCmd = value;
+			if (SnapshotBattleLivePacketFromEwram(gba, ext)) {
+				ext->liveHudActive = (ext->battleLivePacket.active != 0);
 			}
 		} else {
 			ext->lastCmd = value;
@@ -3078,7 +3148,7 @@ static void DrawBattleMonCard(struct GBAPoketopiaExt* ext, struct mPainter* p, c
 	if (!isOpp) {
 		snprintf(hpBuf, sizeof(hpBuf), "%u/%u (%u%%)", (unsigned) mon->hp, (unsigned) mon->maxHp, (unsigned) pct);
 	} else {
-		snprintf(hpBuf, sizeof(hpBuf), "約 %u%%", (unsigned) pct);
+		snprintf(hpBuf, sizeof(hpBuf), "%u%%", (unsigned) pct);
 	}
 	DrawLabel(p, 8, 0xFF242A27u, hpBuf, x + w - 8, y + 33, mALIGN_RIGHT | mALIGN_VCENTER);
 
@@ -3166,6 +3236,124 @@ static void DrawBattleMonCard(struct GBAPoketopiaExt* ext, struct mPainter* p, c
 		DrawLabel(p, 7, 0xFFFFFFFFu, chipBuf, maxCx - 12, cy + 9, mALIGN_HCENTER | mALIGN_VCENTER);
 	} else if (shown == 0) {
 		DrawLabel(p, 7, 0xFF7A8E85u, "ランク変化・状態変化なし", x + 78, cy + 9, mALIGN_LEFT | mALIGN_VCENTER);
+	}
+}
+
+/*
+ * Draws one compact public type-effectiveness pill (x4, x2, x1, 1/2, 1/4, 0, ?).
+ */
+static void DrawBattleEffChip(struct mPainter* p, int x, int y, int w, int h, uint8_t effCode, bool foeHidden) {
+	uint32_t bg = 0xFFE4EFE9u;
+	uint32_t bd = 0xFF9AB5A6u;
+	uint32_t fg = 0xFF4B5C55u;
+	const char* label = "×1";
+
+	switch (effCode) {
+	case POKE_EFF_QUAD:
+		bg = 0xFFC8321Eu; bd = 0xFF8C1F10u; fg = 0xFFFFFFFFu; label = "×4";
+		break;
+	case POKE_EFF_SUPER:
+		bg = 0xFFE06B1Fu; bd = 0xFFA3490Fu; fg = 0xFFFFFFFFu; label = "×2";
+		break;
+	case POKE_EFF_NEUTRAL:
+		bg = 0xFFE4EFE9u; bd = 0xFF9AB5A6u; fg = 0xFF4B5C55u; label = "×1";
+		break;
+	case POKE_EFF_HALF:
+		bg = 0xFF5B738Au; bd = 0xFF3E5061u; fg = 0xFFFFFFFFu; label = "半減";
+		break;
+	case POKE_EFF_QUARTER:
+		bg = 0xFF3F5266u; bd = 0xFF273442u; fg = 0xFFFFFFFFu; label = "1/4";
+		break;
+	case POKE_EFF_IMMUNE:
+		bg = 0xFF374151u; bd = 0xFF1F2937u; fg = 0xFFFFFFFFu; label = "無効";
+		break;
+	case POKE_EFF_NONE:
+	default:
+		if (!foeHidden) {
+			return;
+		}
+		bg = 0xFF6E7A74u; bd = 0xFF47524Cu; fg = 0xFFFFFFFFu; label = "？";
+		break;
+	}
+
+	DrawBox(p, x, y, w, h, bg, bd, 1);
+	DrawLabel(p, 7, fg, label, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+}
+
+/*
+ * Draws compact 1-kanji category badge ("物" / "特" / "変") for HPT5 move cards.
+ */
+static void DrawBattleCatMiniBadge(struct mPainter* p, int x, int y, int w, int h, uint8_t cat) {
+	uint32_t bg = 0xFF6B7280u;
+	const char* label = "変";
+	if (cat == 1u) {
+		bg = 0xFFD9532Fu;
+		label = "物";
+	} else if (cat == 2u) {
+		bg = 0xFF3B76B8u;
+		label = "特";
+	}
+	DrawBox(p, x, y, w, h, bg, 0xFF1F2937u, 1);
+	DrawLabel(p, 7, 0xFFFFFFFFu, label, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+}
+
+/*
+ * Draws non-modal Champions-style opponent HP percentage badges directly next
+ * to settled Doubles GBA healthboxes on top of the 3x upscaled battle frame.
+ */
+static void DrawBattleLiveBadges(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
+	if (!ext->liveHudActive || !ext->battleLivePacket.active || !ext->battleLivePacket.isDoubles) {
+		return;
+	}
+#ifdef USE_FREETYPE
+	EnsureFontLoaded(ext);
+#endif
+	struct mImage frameImg = {
+		.data = out720x480,
+		.palette = NULL,
+		.width = POKE_EXT_WIDTH,
+		.height = POKE_EXT_HEIGHT,
+		.stride = (unsigned) outStride,
+		.depth = BYTES_PER_PIXEL,
+		.palSize = 0,
+		.format = mCOLOR_NATIVE,
+	};
+	struct mPainter painter;
+	mPainterInit(&painter, &frameImg);
+	painter.blend = true;
+	painter.font = ext->font;
+
+	for (unsigned k = 0; k < 2u; ++k) {
+		const struct PoketopiaBattleLiveBadge* b = &ext->battleLivePacket.oppBadges[k];
+		if (!b->visible) {
+			continue;
+		}
+		int bw = 46;
+		int bh = 20;
+		int bx = ((int) b->gbaX + 61) * 3;
+		int by = ((int) b->gbaY + 1) * 3;
+		if (bx < 4) {
+			bx = 4;
+		} else if (bx > (int) POKE_EXT_WIDTH - bw - 4) {
+			bx = (int) POKE_EXT_WIDTH - bw - 4;
+		}
+		if (by < 4) {
+			by = 4;
+		} else if (by > (int) POKE_EXT_HEIGHT - bh - 4) {
+			by = (int) POKE_EXT_HEIGHT - bh - 4;
+		}
+
+		uint8_t pct = (b->hpPercent <= 100u) ? b->hpPercent : 100u;
+		uint32_t accentCol = (pct > 50u) ? 0xFF2EA372u : ((pct > 20u) ? 0xFFE6A817u : 0xFFD64545u);
+		uint32_t textCol = (pct <= 20u) ? 0xFFB83B34u : 0xFF343836u;
+
+		/* Authentic Emerald healthbox cream surface with dark pine frame + HP color edge */
+		DrawBox(&painter, bx, by, bw, bh, 0xFFF8F8D8u, 0xFF506860u, 2);
+		DrawBox(&painter, bx + 2, by + 2, 4, bh - 4, accentCol, 0, 0);
+
+		char pctBuf[8];
+		snprintf(pctBuf, sizeof(pctBuf), "%u%%", (unsigned) pct);
+		DrawLabel(&painter, 8, textCol, pctBuf, bx + 6 + (bw - 8) / 2, by + bh / 2, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 }
 
@@ -3375,14 +3563,23 @@ static void RenderBattleHudOverlay(struct GBAPoketopiaExt* ext) {
 			snprintf(fHdrBuf, sizeof(fHdrBuf), "選択中（自分）: %s  Lv.%u   特性: %s   持ち物: %s",
 				fSpName, (unsigned) fMon->level, abName, itName);
 			DrawLabel(&painter, 8, 0xFFFFFFFFu, fHdrBuf, 20, 345, mALIGN_LEFT | mALIGN_VCENTER);
+			const char* effLegend = pkt->isDoubles
+				? "相性: [相手上 / 相手下]（公開タイプ）"
+				: "相性: 公開タイプ基準";
+			DrawLabel(&painter, 7, 0xFFD9F5E5u, effLegend, 700, 345, mALIGN_RIGHT | mALIGN_VCENTER);
 		} else {
 			snprintf(fHdrBuf, sizeof(fHdrBuf), "選択中（相手）: %s  Lv.%u", fSpName, (unsigned) fMon->level);
 			DrawLabel(&painter, 8, 0xFFFFFFFFu, fHdrBuf, 20, 345, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawLabel(&painter, 7, 0xFFFFE5E2u, "※ HP実数値・特性・持ち物・技・未発動テラスは非公開", 700, 345, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFFFFE5E2u, "※ HP実数値・未確認の特性/技・持ち物・未発動テラスは非公開", 700, 345, mALIGN_RIGHT | mALIGN_VCENTER);
 		}
 
 		/* Left Sub-Pane (x=20..364, y=362..442) */
 		if (!fIsOpp && fSlot < 2u) {
+			bool opp0Present = ((pkt->battlers[2].flags & POKE_BATTLE_MON_FLAG_PRESENT) != 0 && pkt->battlers[2].species != 0);
+			bool opp1Present = (pkt->isDoubles != 0 && (pkt->battlers[3].flags & POKE_BATTLE_MON_FLAG_PRESENT) != 0 && pkt->battlers[3].species != 0);
+			bool opp0Hidden = (opp0Present && pkt->battlers[2].typeDisplayPolicy != POKE_TYPE_DISPLAY_PUBLIC);
+			bool opp1Hidden = (opp1Present && pkt->battlers[3].typeDisplayPolicy != POKE_TYPE_DISPLAY_PUBLIC);
+
 			for (unsigned m = 0; m < 4u; ++m) {
 				int mx = 20 + (int) (m & 1u) * 174;
 				int my = 362 + (int) (m >> 1u) * 40;
@@ -3391,31 +3588,88 @@ static void RenderBattleHudOverlay(struct GBAPoketopiaExt* ext) {
 				if (mv == 0) {
 					DrawLabel(&painter, 8, 0xFF7A8E85u, "---", mx + 84, my + 18, mALIGN_HCENTER | mALIGN_VCENTER);
 				} else {
-					char mvBuf[32], ppBuf[20];
+					char mvBuf[32], powBuf[12], ppBuf[16];
 					const char* mvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), mv, mvBuf, sizeof(mvBuf), "MV");
 					uint8_t mvType = pkt->playerMoveTypes[fSlot][m];
+					uint16_t mvPow = pkt->playerMovePower[fSlot][m];
+					uint8_t mvCat = pkt->playerMoveCategory[fSlot][m];
+					uint8_t effPacked = pkt->playerMoveEffVsOpp[fSlot][m];
+					uint8_t eff0 = effPacked & 0x0Fu;
+					uint8_t eff1 = (effPacked >> 4) & 0x0Fu;
 					uint8_t curPp = fMon->movePp[m];
 					uint8_t maxPp = pkt->playerMoveMaxPp[fSlot][m];
-					DrawLabel(&painter, 8, 0xFF242A27u, mvName, mx + 6, my + 12, mALIGN_LEFT | mALIGN_VCENTER);
-					DrawTypeBadge(&painter, mx + 114, my + 4, 50, 16, mvType, NULL, 0);
-					if (maxPp > 0) {
-						snprintf(ppBuf, sizeof(ppBuf), "PP %u / %u", (unsigned) curPp, (unsigned) maxPp);
+
+					/* Row 1: Move Name + Colored Type Badge */
+					DrawLabel(&painter, 8, 0xFF242A27u, mvName, mx + 5, my + 10, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawTypeBadge(&painter, mx + 112, my + 3, 52, 15, mvType, NULL, 0);
+
+					/* Row 2: Category Micro-Badge + Power + PP + Public Effectiveness vs Opp(s) */
+					DrawBattleCatMiniBadge(&painter, mx + 5, my + 20, 16, 13, mvCat);
+					if (mvPow > 1u) {
+						snprintf(powBuf, sizeof(powBuf), "%u", (unsigned) mvPow);
 					} else {
-						snprintf(ppBuf, sizeof(ppBuf), "PP %u", (unsigned) curPp);
+						snprintf(powBuf, sizeof(powBuf), "--");
+					}
+					DrawLabel(&painter, 7, 0xFF4B5C55u, powBuf, mx + 24, my + 26, mALIGN_LEFT | mALIGN_VCENTER);
+
+					if (maxPp > 0) {
+						snprintf(ppBuf, sizeof(ppBuf), "%u/%u", (unsigned) curPp, (unsigned) maxPp);
+					} else {
+						snprintf(ppBuf, sizeof(ppBuf), "%u", (unsigned) curPp);
 					}
 					uint32_t ppCol = (curPp == 0) ? 0xFFC83C34u : ((maxPp > 0 && curPp * 4u <= maxPp) ? 0xFFB8740Cu : 0xFF4B5C55u);
-					DrawLabel(&painter, 7, ppCol, ppBuf, mx + 6, my + 27, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, ppCol, ppBuf, mx + 52, my + 26, mALIGN_LEFT | mALIGN_VCENTER);
+
+					if (mvCat != 3u) { /* Damaging move: show public type matchups */
+						if (pkt->isDoubles) {
+							if (opp0Present) {
+								DrawBattleEffChip(&painter, mx + 104, my + 19, 28, 14, eff0, opp0Hidden);
+							}
+							if (opp1Present) {
+								DrawBattleEffChip(&painter, mx + 135, my + 19, 29, 14, eff1, opp1Hidden);
+							}
+						} else if (opp0Present) {
+							DrawBattleEffChip(&painter, mx + 130, my + 19, 34, 14, eff0, opp0Hidden);
+						}
+					}
 				}
 			}
 		} else {
+			uint8_t oppIdx = (fSlot >= 2u && fSlot < 4u) ? (uint8_t) (fSlot - 2u) : 0u;
+			uint16_t knownAb = pkt->oppKnownAbility[oppIdx];
 			DrawBox(&painter, 20, 362, 344, 78, 0xFFFAF2F0u, 0xFFD4A29Cu, 1);
-			DrawLabel(&painter, 8, 0xFF8C3B34u, "相手ポケモンの公開情報", 30, 376, mALIGN_LEFT | mALIGN_VCENTER);
-			char oppHpBuf[32];
-			snprintf(oppHpBuf, sizeof(oppHpBuf), "HP残量: 約 %u%%", (unsigned) fMon->hpPercent);
-			DrawLabel(&painter, 8, 0xFF343836u, oppHpBuf, 354, 376, mALIGN_RIGHT | mALIGN_VCENTER);
-			DrawBox(&painter, 28, 388, 328, 1, 0xFFE4C6C1u, 0, 0);
-			DrawLabel(&painter, 7, 0xFF6E5754u, "・フェアプレイ規則により非公開情報は表示されません", 30, 404, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawLabel(&painter, 7, 0xFF6E5754u, "・ランク変化、状態変化、発動済みギミックは右側とカードに表示", 30, 422, mALIGN_LEFT | mALIGN_VCENTER);
+
+			/* Top Line: Revealed Ability + HP% */
+			if (knownAb != 0) {
+				char abBuf[32], abLine[64];
+				const char* abName = LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), knownAb, abBuf, sizeof(abBuf), "AB");
+				snprintf(abLine, sizeof(abLine), "既出特性: %s", abName);
+				DrawLabel(&painter, 8, 0xFF1F6B58u, abLine, 28, 374, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				DrawLabel(&painter, 8, 0xFF8A7370u, "既出特性: 未確認", 28, 374, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+			char oppHpBuf[24];
+			snprintf(oppHpBuf, sizeof(oppHpBuf), "HP: %u%%", (unsigned) fMon->hpPercent);
+			DrawLabel(&painter, 8, 0xFF343836u, oppHpBuf, 356, 374, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawBox(&painter, 28, 385, 328, 1, 0xFFE4C6C1u, 0, 0);
+
+			/* Observed Moves 2x2 Grid (strictly player-observed moves only) */
+			DrawLabel(&painter, 7, 0xFF8C3B34u, "既出技（バトル中に確認済み）", 28, 394, mALIGN_LEFT | mALIGN_VCENTER);
+			for (unsigned m = 0; m < 4u; ++m) {
+				int ox = 28 + (int) (m & 1u) * 166;
+				int oy = 402 + (int) (m >> 1u) * 18;
+				uint16_t omv = pkt->oppKnownMoves[oppIdx][m];
+				if (omv != 0) {
+					char omvBuf[32];
+					const char* omvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), omv, omvBuf, sizeof(omvBuf), "MV");
+					DrawBox(&painter, ox, oy, 162, 16, 0xFFFFFFFFu, 0xFFD4A29Cu, 1);
+					DrawLabel(&painter, 7, 0xFF242A27u, omvName, ox + 5, oy + 8, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawTypeBadge(&painter, ox + 109, oy + 1, 52, 14, pkt->oppKnownMoveTypes[oppIdx][m], NULL, 0);
+				} else {
+					DrawBox(&painter, ox, oy, 162, 16, 0xFFF3E6E3u, 0xFFDFBDB8u, 1);
+					DrawLabel(&painter, 7, 0xFF9A827Eu, "--- 未確認 ---", ox + 81, oy + 8, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
+			}
 		}
 
 		/* Right Sub-Pane Row 1 (x=374..700, y=362..396): Full 7-Stat Rank Stage Grid */
@@ -3542,4 +3796,7 @@ void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColo
 		memcpy(dstRow0 + outStride, dstRow0, POKE_EXT_WIDTH * sizeof(mColor));
 		memcpy(dstRow0 + outStride * 2u, dstRow0, POKE_EXT_WIDTH * sizeof(mColor));
 	}
+
+	/* Overlay Champions-style live Doubles opponent HP% badges when active. */
+	DrawBattleLiveBadges(ext, out720x480, outStride);
 }

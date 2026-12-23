@@ -30,6 +30,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_STATUS_PKT_MAGIC    0x33545048u /* "HPT3" */
 #define POKE_EXT_MOVE_PKT_MAGIC      0x34545048u /* "HPT4" */
 #define POKE_EXT_BATTLE_HUD_MAGIC    0x35545048u /* "HPT5" */
+#define POKE_EXT_BATTLE_LIVE_MAGIC   0x36545048u /* "HPT6" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -38,6 +39,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_CMD_STATUS_EDITOR_V1 0x0003u
 #define POKE_EXT_CMD_MOVE_EDITOR_V1   0x0004u
 #define POKE_EXT_CMD_BATTLE_HUD_V1    0x0005u
+#define POKE_EXT_CMD_BATTLE_LIVE_V1   0x0006u
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
@@ -465,16 +467,54 @@ struct PoketopiaBattleHudPacket {
 	struct PoketopiaBattleMonView battlers[4];
 	uint8_t playerMoveMaxPp[2][4];
 	uint8_t playerMoveTypes[2][4];
-	uint8_t reserved[192];
+	uint16_t playerMovePower[2][4];
+	uint8_t playerMoveCategory[2][4];
+	uint8_t playerMoveEffVsOpp[2][4];
+	uint16_t oppKnownAbility[2];
+	uint16_t oppKnownMoves[2][4];
+	uint8_t oppKnownMoveTypes[2][4];
+	uint8_t reserved[132];
+};
+
+enum PoketopiaTypeEffCode {
+	POKE_EFF_NONE = 0,
+	POKE_EFF_IMMUNE = 1,
+	POKE_EFF_QUARTER = 2,
+	POKE_EFF_HALF = 3,
+	POKE_EFF_NEUTRAL = 4,
+	POKE_EFF_SUPER = 5,
+	POKE_EFF_QUAD = 6,
+};
+
+struct PoketopiaBattleLiveBadge {
+	uint8_t visible;
+	uint8_t hpPercent;
+	int16_t gbaX;
+	int16_t gbaY;
+	uint16_t reserved;
+};
+
+struct PoketopiaBattleLivePacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+	uint8_t active;
+	uint8_t isDoubles;
+	uint16_t reserved;
+	struct PoketopiaBattleLiveBadge oppBadges[2];
 };
 
 static_assert(sizeof(struct PoketopiaBattleSideState) == 16, "PoketopiaBattleSideState ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaBattleMonView) == 48, "PoketopiaBattleMonView ABI size must be 48 B");
 static_assert(sizeof(struct PoketopiaBattleHudPacket) == 464, "PoketopiaBattleHudPacket ABI size must be 464 B");
+static_assert(sizeof(struct PoketopiaBattleLiveBadge) == 8, "PoketopiaBattleLiveBadge ABI size must be 8 B");
+static_assert(sizeof(struct PoketopiaBattleLivePacket) == 32, "PoketopiaBattleLivePacket ABI size must be 32 B");
 
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
+	bool liveHudActive;
 	bool dirty;
 	bool fontChecked;
 	uint16_t lastCmd;
@@ -490,6 +530,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaStatusEditorPacket statusPacket;
 	struct PoketopiaMoveEditorPacket movePacket;
 	struct PoketopiaBattleHudPacket battleHudPacket;
+	struct PoketopiaBattleLivePacket battleLivePacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct PoketopiaAssetStore* assets;
