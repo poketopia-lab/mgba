@@ -28,15 +28,18 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_PKT_MAGIC           0x31545048u /* "HPT1" */
 #define POKE_EXT_EDITOR_PKT_MAGIC    0x32545048u /* "HPT2" */
 #define POKE_EXT_STATUS_PKT_MAGIC    0x33545048u /* "HPT3" */
+#define POKE_EXT_MOVE_PKT_MAGIC      0x34545048u /* "HPT4" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
 #define POKE_EXT_CMD_TEAM_PREVIEW_V4  0x0001u
 #define POKE_EXT_CMD_TEAM_EDITOR_V1   0x0002u
 #define POKE_EXT_CMD_STATUS_EDITOR_V1 0x0003u
+#define POKE_EXT_CMD_MOVE_EDITOR_V1   0x0004u
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
+#define POKE_MOVE_VISIBLE            10u
 
 /* Virtual button bitmask exposed at 0x04FFF808 (mapped via mCore keys bits 16..31). */
 #define POKE_EXT_VKEY_X              (1u << 0)
@@ -225,6 +228,97 @@ struct PoketopiaStatusEditorPacket {
 
 static_assert(sizeof(struct PoketopiaStatusEditorPacket) == 464, "PoketopiaStatusEditorPacket ABI size must be 464 B");
 
+enum PoketopiaMovePane {
+	POKE_MOVE_PANE_SLOTS = 0,
+	POKE_MOVE_PANE_CANDIDATES = 1,
+};
+
+enum PoketopiaMoveFilter {
+	POKE_MOVE_FILTER_ALL = 0,
+	POKE_MOVE_FILTER_LEVEL = 1,
+	POKE_MOVE_FILTER_TM_TUTOR = 2,
+	POKE_MOVE_FILTER_EGG = 3,
+	POKE_MOVE_FILTER_COUNT = 4,
+};
+
+struct PoketopiaMoveSlotView {
+	uint16_t move;
+	uint16_t power;
+	uint8_t type;
+	uint8_t category;
+	uint8_t accuracy;
+	uint8_t pp;
+	uint8_t maxPp;
+	uint8_t ppBonus;
+	int8_t priority;
+	uint8_t flags;
+};
+
+struct PoketopiaMoveCandidateView {
+	uint16_t move;
+	uint16_t power;
+	uint8_t type;
+	uint8_t category;
+	uint8_t accuracy;
+	uint8_t basePp;
+	uint8_t sourceMask;
+	uint8_t knownSlot;
+	int8_t priority;
+	uint8_t reserved;
+};
+
+/*
+ * 464-byte HPT4 v1 Move Editor packet mirrored symmetrically with
+ * emerald-poketopia include/custom/mgba_ext.h.
+ */
+struct PoketopiaMoveEditorPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint16_t species;
+	uint16_t heldItem;
+	uint16_t ability;
+	uint8_t level;
+	uint8_t gender;
+	uint8_t isShiny;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t teraType;
+
+	uint16_t candidateTotal;
+	uint16_t candidateCursor;
+	uint16_t candidateScroll;
+	uint16_t allCandidateTotal;
+
+	uint8_t candidateVisibleCount;
+	uint8_t pane;
+	uint8_t slotCursor;
+	uint8_t swapSourceSlot;
+	uint8_t activeFilter;
+	uint8_t moveCount;
+	uint8_t sourceKind;
+	uint8_t sourceSlot;
+	uint8_t sourceBoxId;
+	uint8_t targetOrdinal;
+	uint8_t targetTotal;
+	uint8_t statusCode;
+	uint8_t nature;
+	uint8_t abilitySlot;
+	uint16_t headerReserved;
+
+	uint16_t stats[6];
+	uint8_t statusUtf8[48];
+	struct PoketopiaMoveSlotView moveSlots[4];
+	struct PoketopiaMoveCandidateView visibleCandidates[POKE_MOVE_VISIBLE];
+	uint8_t reserved[188];
+};
+
+static_assert(sizeof(struct PoketopiaMoveSlotView) == 12, "PoketopiaMoveSlotView ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaMoveCandidateView) == 12, "PoketopiaMoveCandidateView ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaMoveEditorPacket) == 464, "PoketopiaMoveEditorPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -241,6 +335,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaExtPacket packet;
 	struct PoketopiaTeamEditorPacket editorPacket;
 	struct PoketopiaStatusEditorPacket statusPacket;
+	struct PoketopiaMoveEditorPacket movePacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct PoketopiaAssetStore* assets;
