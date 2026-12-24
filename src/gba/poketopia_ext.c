@@ -44,6 +44,15 @@ struct PoketopiaNameTable {
 	size_t capacity;
 };
 
+/* Per-move metadata loaded from moves_meta.tsv (compiled ROM enum values). */
+#define POKE_MOVE_META_CAPACITY 4096u
+struct PoketopiaMoveMeta {
+	uint8_t valid;
+	uint8_t type;     /* enum Type */
+	uint8_t category; /* enum DamageCategory: 1 = Physical, 2 = Special, 3 = Status */
+	uint8_t power;    /* 0 = variable / status */
+};
+
 struct PoketopiaSpriteCacheEntry {
 	enum PoketopiaSpriteKind kind;
 	uint16_t id;
@@ -60,6 +69,7 @@ struct PoketopiaAssetStore {
 	struct PoketopiaNameTable itemNames;
 	struct PoketopiaNameTable abilityNames;
 	struct PoketopiaNameTable moveNames;
+	struct PoketopiaMoveMeta moveMeta[POKE_MOVE_META_CAPACITY];
 	struct PoketopiaSpriteCacheEntry cache[POKE_SPRITE_CACHE_SIZE];
 	uint64_t cacheTick;
 };
@@ -393,6 +403,32 @@ static void LoadNameTableTsv(struct PoketopiaNameTable* table, const char* dir, 
 	fclose(f);
 }
 
+/*
+ * Loads moves_meta.tsv ("<id>\t<type> <category> <power>") into store->moveMeta.
+ * Missing or malformed files leave every entry invalid so move cards fall back to
+ * name-only rendering.
+ */
+static void LoadMoveMetaTsv(struct PoketopiaAssetStore* store) {
+	char path[640];
+	snprintf(path, sizeof(path), "%s/moves_meta.tsv", store->assetsDir);
+	FILE* f = fopen(path, "r");
+	if (!f) {
+		return;
+	}
+	char line[128];
+	while (fgets(line, sizeof(line), f)) {
+		unsigned id = 0, type = 0, category = 0, power = 0;
+		if (sscanf(line, "%u %u %u %u", &id, &type, &category, &power) != 4 || id >= POKE_MOVE_META_CAPACITY) {
+			continue;
+		}
+		store->moveMeta[id].valid = 1;
+		store->moveMeta[id].type = (uint8_t) type;
+		store->moveMeta[id].category = (uint8_t) category;
+		store->moveMeta[id].power = (uint8_t) (power > 255u ? 255u : power);
+	}
+	fclose(f);
+}
+
 static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 	if (!ext->assets) {
 		ext->assets = calloc(1, sizeof(*ext->assets));
@@ -411,6 +447,7 @@ static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 		LoadNameTableTsv(&store->itemNames, store->assetsDir, "names_items.tsv");
 		LoadNameTableTsv(&store->abilityNames, store->assetsDir, "names_abilities.tsv");
 		LoadNameTableTsv(&store->moveNames, store->assetsDir, "names_moves.tsv");
+		LoadMoveMetaTsv(store);
 	}
 }
 
@@ -524,10 +561,11 @@ static uint16_t ResolveDisplaySpriteSpecies(const struct PoketopiaPreviewMon* mo
 	}
 	/* Protect Plate/Memory identity visually on opponent side. */
 	if (isOpponent) {
-		if (mon->typeDisplayPolicy == POKE_TYPE_DISPLAY_HIDDEN) {
+		uint8_t pol = POKE_PREVIEW_POLICY(mon->typeDisplayPolicy);
+		if (pol == POKE_TYPE_DISPLAY_HIDDEN) {
 			return POKE_SPECIES_ARCEUS_NORMAL;
 		}
-		if (mon->typeDisplayPolicy == POKE_TYPE_DISPLAY_BASE_ONLY) {
+		if (pol == POKE_TYPE_DISPLAY_BASE_ONLY) {
 			return POKE_SPECIES_SILVALLY_NORMAL;
 		}
 	}
@@ -1511,6 +1549,354 @@ static void DrawTypeBadge(struct mPainter* p, int x, int y, int w, int h, uint8_
 	DrawLabel(p, 7, 0xFFFFFFFFu, label, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
 }
 
+/*
+ * ---------------------------------------------------------------------------
+ * Shared HD UI components: controller button glyphs, control guides, move cards
+ * ---------------------------------------------------------------------------
+ * Every HPT screen draws its footer and inline key hints through
+ * DrawControlGuide() so key names, glyph shapes, and spacing stay identical.
+ * Shapes follow input type: face buttons (A/B/X/Y) are discs, shoulders and
+ * triggers (L/R/ZL/ZR) are short slabs, START/SELECT are pills, and the D-Pad
+ * is a cross whose highlighted arms show the usable directions. All glyphs use
+ * a flat 1px bevel (bright top edge, dark offset shadow) instead of blur.
+ */
+
+#define POKE_GLYPH_FILL    0xFFEFF7F1u
+#define POKE_GLYPH_EDGE    0xFF0E3B30u
+#define POKE_GLYPH_INK     0xFF1F6B58u
+#define POKE_GLYPH_HILITE  0xFFFFFFFFu
+#define POKE_GLYPH_DIR     0xFFF6C038u
+
+static void DrawMoveCategoryBadge(struct mPainter* p, int x, int y, int w, int h, uint8_t category);
+
+/*
+ * Measures the pixel advance of UTF-8 text at the given point size.
+ *
+ * Returns:
+ *   Width in whole pixels, or 0 when the font is unavailable or text is empty.
+ */
+static int TextWidthPx(struct mPainter* p, int pt, const char* text) {
+#ifdef USE_FREETYPE
+	if (!p->font || !text || !text[0]) {
+		return 0;
+	}
+	struct mTextRunMetrics metrics;
+	mFontSetSize(p->font, (unsigned) pt << mFONT_FRACT_BITS);
+	mFontRunMetrics(p->font, text, &metrics);
+	return metrics.width >> 6;
+#else
+	(void) p;
+	return text ? (int) strlen(text) * pt / 2 : 0;
+#endif
+}
+
+/* D-Pad arm highlight bits for DrawButtonGlyph(). */
+enum {
+	POKE_DPAD_UP = 1 << 0,
+	POKE_DPAD_DOWN = 1 << 1,
+	POKE_DPAD_LEFT = 1 << 2,
+	POKE_DPAD_RIGHT = 1 << 3,
+};
+
+/*
+ * Resolves a guide key token to a D-Pad highlight mask.
+ *
+ * Returns:
+ *   Non-zero arm mask for D-Pad tokens (十字/上下/左右/上/下/左/右), 0 otherwise.
+ */
+static unsigned DpadMaskForToken(const char* token) {
+	if (!strcmp(token, "十字")) return POKE_DPAD_UP | POKE_DPAD_DOWN | POKE_DPAD_LEFT | POKE_DPAD_RIGHT;
+	if (!strcmp(token, "上下")) return POKE_DPAD_UP | POKE_DPAD_DOWN;
+	if (!strcmp(token, "左右")) return POKE_DPAD_LEFT | POKE_DPAD_RIGHT;
+	if (!strcmp(token, "上")) return POKE_DPAD_UP;
+	if (!strcmp(token, "下")) return POKE_DPAD_DOWN;
+	if (!strcmp(token, "左")) return POKE_DPAD_LEFT;
+	if (!strcmp(token, "右")) return POKE_DPAD_RIGHT;
+	return 0;
+}
+
+/*
+ * Draws (or only measures, when draw == false) one controller button glyph
+ * vertically centered on cy.
+ *
+ * Params:
+ *   token - Key name: A/B/X/Y, L/R/ZL/ZR, START/SELECT (SEL accepted), or a D-Pad token.
+ *
+ * Returns:
+ *   Glyph width in pixels.
+ */
+static int DrawButtonGlyph(struct mPainter* p, int x, int cy, const char* token, bool draw) {
+	if (!strcmp(token, "SEL")) {
+		token = "SELECT";
+	}
+
+	unsigned dpad = DpadMaskForToken(token);
+	if (dpad) {
+		if (draw) {
+			/* Dark offset cross (shadow + outline), cream arms, gold active arms. */
+			DrawBox(p, x + 4, cy - 7, 7, 17, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x - 1, cy - 2, 17, 7, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 5, cy - 7, 5, 15, POKE_GLYPH_FILL, 0, 0);
+			DrawBox(p, x, cy - 2, 15, 5, POKE_GLYPH_FILL, 0, 0);
+			if (dpad & POKE_DPAD_UP) DrawBox(p, x + 5, cy - 7, 5, 5, POKE_GLYPH_DIR, 0, 0);
+			if (dpad & POKE_DPAD_DOWN) DrawBox(p, x + 5, cy + 3, 5, 5, POKE_GLYPH_DIR, 0, 0);
+			if (dpad & POKE_DPAD_LEFT) DrawBox(p, x, cy - 2, 5, 5, POKE_GLYPH_DIR, 0, 0);
+			if (dpad & POKE_DPAD_RIGHT) DrawBox(p, x + 10, cy - 2, 5, 5, POKE_GLYPH_DIR, 0, 0);
+			DrawBox(p, x + 6, cy - 1, 3, 3, POKE_GLYPH_EDGE, 0, 0);
+		}
+		return 15;
+	}
+
+	bool face = (!strcmp(token, "A") || !strcmp(token, "B") || !strcmp(token, "X") || !strcmp(token, "Y"));
+	if (face) {
+		if (draw) {
+			/* Pixel-crisp 16x16 rounded disc with 1px drop shadow, dark outline, cream fill, top bevel. */
+			DrawBox(p, x + 3, cy - 7, 10, 16, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 1, cy - 5, 14, 12, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x, cy - 3, 16, 8, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 3, cy - 8, 10, 16, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 1, cy - 6, 14, 12, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x, cy - 4, 16, 8, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 3, cy - 7, 10, 14, POKE_GLYPH_FILL, 0, 0);
+			DrawBox(p, x + 1, cy - 5, 14, 10, POKE_GLYPH_FILL, 0, 0);
+			DrawBox(p, x + 4, cy - 7, 8, 1, POKE_GLYPH_HILITE, 0, 0);
+			DrawLabel(p, 7, POKE_GLYPH_INK, token, x + 8, cy - 1, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+		return 16;
+	}
+
+	bool pill = (!strcmp(token, "START") || !strcmp(token, "SELECT"));
+	if (pill) {
+		int textW = TextWidthPx(p, 6, token);
+		int w = textW + 12;
+		if (draw) {
+			/* Pixel-crisp rounded pill with 1px drop shadow, dark outline, cream fill, top bevel. */
+			DrawBox(p, x + 3, cy - 5, w - 6, 12, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 1, cy - 3, w - 2, 8, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 3, cy - 6, w - 6, 12, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 1, cy - 4, w - 2, 8, POKE_GLYPH_EDGE, 0, 0);
+			DrawBox(p, x + 3, cy - 5, w - 6, 10, POKE_GLYPH_FILL, 0, 0);
+			DrawBox(p, x + 1, cy - 3, w - 2, 6, POKE_GLYPH_FILL, 0, 0);
+			DrawBox(p, x + 3, cy - 5, w - 6, 1, POKE_GLYPH_HILITE, 0, 0);
+			DrawLabel(p, 6, POKE_GLYPH_INK, token, x + w / 2, cy - 1, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+		return w;
+	}
+
+	/* Shoulder / trigger slab (L, R, ZL, ZR) and generic fallback for unknown tokens. */
+	bool shoulder = (!strcmp(token, "L") || !strcmp(token, "R"));
+	bool trigger = (!strcmp(token, "ZL") || !strcmp(token, "ZR"));
+	int w = shoulder ? 18 : (trigger ? 24 : TextWidthPx(p, 6, token) + 10);
+	if (draw) {
+		DrawBox(p, x, cy - 6, w, 14, POKE_GLYPH_EDGE, 0, 0);
+		DrawBox(p, x, cy - 7, w, 13, POKE_GLYPH_FILL, POKE_GLYPH_EDGE, 1);
+		DrawBox(p, x + 1, cy - 6, w - 2, 1, POKE_GLYPH_HILITE, 0, 0);
+		DrawLabel(p, (shoulder || trigger) ? 7 : 6, POKE_GLYPH_INK, token, x + w / 2, cy - 1, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+	return w;
+}
+
+#define POKE_GUIDE_MAX_ITEMS 16
+#define POKE_GUIDE_MAX_KEYS  4
+
+struct PoketopiaGuideItem {
+	char keys[POKE_GUIDE_MAX_KEYS][16];
+	unsigned keyCount;
+	char label[64];
+};
+
+/*
+ * Parses a guide spec such as "[十字]移動 [L/R]ボックス [A]登録" into items.
+ * Text before the first '[' becomes a key-less label item. Key groups may hold
+ * several keys separated by '/' or '・' (drawn as adjacent glyphs).
+ *
+ * Returns:
+ *   Number of parsed items (at most POKE_GUIDE_MAX_ITEMS).
+ */
+static unsigned ParseControlGuide(const char* spec, struct PoketopiaGuideItem* items) {
+	unsigned count = 0;
+	const char* s = spec;
+	while (*s && count < POKE_GUIDE_MAX_ITEMS) {
+		while (*s == ' ') {
+			s++;
+		}
+		if (!*s) {
+			break;
+		}
+		struct PoketopiaGuideItem* item = &items[count];
+		memset(item, 0, sizeof(*item));
+		if (*s == '[') {
+			const char* close = strchr(s, ']');
+			if (!close) {
+				break;
+			}
+			char group[64];
+			size_t glen = (size_t) (close - s - 1);
+			if (glen >= sizeof(group)) {
+				glen = sizeof(group) - 1;
+			}
+			memcpy(group, s + 1, glen);
+			group[glen] = '\0';
+			/* Split on '/' and the UTF-8 middle dot (E3 83 BB). */
+			char* tok = group;
+			while (tok && *tok && item->keyCount < POKE_GUIDE_MAX_KEYS) {
+				char* slash = strchr(tok, '/');
+				char* dot = strstr(tok, "・");
+				char* sep = slash;
+				size_t sepLen = 1;
+				if (dot && (!sep || dot < sep)) {
+					sep = dot;
+					sepLen = strlen("・");
+				}
+				if (sep) {
+					*sep = '\0';
+				}
+				while (*tok == ' ') tok++;
+				size_t tl = strlen(tok);
+				while (tl > 0 && tok[tl - 1] == ' ') tok[--tl] = '\0';
+				if (tl > 0) {
+					snprintf(item->keys[item->keyCount++], sizeof(item->keys[0]), "%s", tok);
+				}
+				tok = sep ? sep + sepLen : NULL;
+			}
+			s = close + 1;
+		}
+		const char* next = strstr(s, " [");
+		const char* bracket = (*s == '[') ? s : NULL;
+		const char* end = bracket ? bracket : (next ? next : s + strlen(s));
+		size_t llen = (size_t) (end - s);
+		while (llen > 0 && s[llen - 1] == ' ') llen--;
+		while (llen > 0 && *s == ' ') { s++; llen--; }
+		if (llen >= sizeof(item->label)) {
+			llen = sizeof(item->label) - 1;
+		}
+		memcpy(item->label, s, llen);
+		item->label[llen] = '\0';
+		s = end;
+		if (item->keyCount > 0 || item->label[0]) {
+			count++;
+		}
+	}
+	return count;
+}
+
+/*
+ * Lays out parsed guide items left to right (draw == false only measures).
+ *
+ * Returns:
+ *   Total width in pixels.
+ */
+static int LayoutControlGuide(struct mPainter* p, const struct PoketopiaGuideItem* items, unsigned count, int x, int cy, int pt, int gap, uint32_t textColor, bool draw) {
+	int cx = x;
+	for (unsigned i = 0; i < count; ++i) {
+		if (i > 0) {
+			cx += gap;
+		}
+		for (unsigned k = 0; k < items[i].keyCount; ++k) {
+			if (k > 0) {
+				cx += 2;
+			}
+			cx += DrawButtonGlyph(p, cx, cy, items[i].keys[k], draw);
+		}
+		if (items[i].label[0]) {
+			if (items[i].keyCount > 0) {
+				cx += 4;
+			}
+			if (draw) {
+				DrawLabel(p, pt, textColor, items[i].label, cx, cy, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+			cx += TextWidthPx(p, pt, items[i].label);
+		}
+	}
+	return cx - x;
+}
+
+/*
+ * Draws a control guide spec with consistent glyphs, shrinking label size and
+ * spacing until it fits between x and maxRight.
+ *
+ * Params:
+ *   align - mALIGN_LEFT draws from x; mALIGN_HCENTER centers within [x, maxRight].
+ */
+static void DrawControlGuide(struct mPainter* p, const char* spec, int x, int cy, int maxRight, uint32_t textColor, int basePt, enum mAlignment align) {
+	struct PoketopiaGuideItem items[POKE_GUIDE_MAX_ITEMS];
+	unsigned count = ParseControlGuide(spec, items);
+	static const int sGaps[] = { 14, 10, 7, 5 };
+	int pt = basePt;
+	int gap = sGaps[0];
+	int width = 0;
+	bool fits = false;
+	for (int ptStep = 0; ptStep < 2 && !fits; ++ptStep) {
+		pt = basePt - ptStep;
+		for (size_t g = 0; g < sizeof(sGaps) / sizeof(sGaps[0]); ++g) {
+			gap = sGaps[g];
+			width = LayoutControlGuide(p, items, count, x, cy, pt, gap, textColor, false);
+			if (x + width <= maxRight) {
+				fits = true;
+				break;
+			}
+		}
+	}
+	int startX = x;
+	if ((align & mALIGN_HCENTER) && width < maxRight - x) {
+		startX = x + (maxRight - x - width) / 2;
+	}
+	LayoutControlGuide(p, items, count, startX, cy, pt, gap, textColor, true);
+}
+
+/* Draws the shared 26px footer strip and its control guide. */
+static void DrawFooterGuide(struct mPainter* p, const char* spec) {
+	DrawBox(p, 0, 454, POKE_EXT_WIDTH, 26, 0xFF1F6B58u, 0, 0);
+	DrawBox(p, 0, 454, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
+	DrawControlGuide(p, spec, 16, 467, POKE_EXT_WIDTH - 12, 0xFFEAF7EEu, 8, mALIGN_LEFT);
+}
+
+/*
+ * Draws a base-only type badge ("<type>(基本)") using the badge colour of type.
+ */
+static void DrawBaseOnlyTypeBadge(struct mPainter* p, int x, int y, int w, int h, uint8_t typeId) {
+	uint8_t idx = (typeId < 21u) ? typeId : 1u;
+	char label[32];
+	snprintf(label, sizeof(label), "%s(基本)", sTypes[idx].name);
+	DrawTypeBadge(p, x, y, w, h, idx, label, sTypes[idx].bg);
+}
+
+/*
+ * Draws one move card shared by HPT1 / HPT2 detail bands: type-coloured left
+ * strip, move name (auto-shrunk to fit), and damage-category badge.
+ *
+ * Params:
+ *   store  - Asset store with optional moves_meta.tsv data (may be NULL).
+ *   hidden - TRUE draws a concealed "???" card (opponent side).
+ */
+static void DrawMoveCard(const struct PoketopiaAssetStore* store, struct mPainter* p, int x, int y, int w, int h, uint16_t moveId, const char* name, bool hidden) {
+	const struct PoketopiaMoveMeta* meta = (store && moveId < POKE_MOVE_META_CAPACITY && store->moveMeta[moveId].valid)
+		? &store->moveMeta[moveId] : NULL;
+	bool empty = (moveId == 0);
+
+	DrawBox(p, x, y, w, h, (hidden || empty) ? 0xFFF1F6F3u : 0xFFFFFFFFu, 0xFF9ABBA8u, 1);
+	if (hidden || empty) {
+		DrawLabel(p, 8, 0xFF7A8C82u, hidden ? "???" : "---", x + 12, y + h / 2, mALIGN_LEFT | mALIGN_VCENTER);
+		return;
+	}
+
+	int nameX = x + 12;
+	int nameMaxW = w - 20;
+	if (meta) {
+		uint8_t tIdx = (meta->type < 21u) ? meta->type : 10u;
+		DrawBox(p, x + 1, y + 1, 6, h - 2, sTypes[tIdx].bg, 0, 0);
+		nameX = x + 14;
+		nameMaxW = w - 14 - 42;
+		DrawMoveCategoryBadge(p, x + w - 38, y + h / 2 - 8, 32, 16, meta->category);
+	}
+
+	int pt = 8;
+	while (pt > 6 && TextWidthPx(p, pt, name) > nameMaxW) {
+		pt--;
+	}
+	DrawLabel(p, pt, 0xFF343A37u, name, nameX, y + h / 2, mALIGN_LEFT | mALIGN_VCENTER);
+}
+
 static unsigned CountActiveMons(const struct PoketopiaPreviewMon* party) {
 	unsigned count = 0;
 	for (int i = 0; i < 6; ++i) {
@@ -1663,11 +2049,12 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 			}
 			DrawLabel(&painter, 7, 0xFF637068u, subBuf, textX, y + 26, mALIGN_LEFT | mALIGN_VCENTER);
 
-			/* Type badges respecting TypeDisplayPolicy */
-			if (mon->typeDisplayPolicy == POKE_TYPE_DISPLAY_HIDDEN) {
+			/* Type badges respecting TypeDisplayPolicy (lower 2 bits; upper bits hold player nature) */
+			uint8_t monPol = POKE_PREVIEW_POLICY(mon->typeDisplayPolicy);
+			if (monPol == POKE_TYPE_DISPLAY_HIDDEN) {
 				DrawTypeBadge(&painter, baseX + 216, y + 9, 118, 18, 10, "？ タイプ非公開", 0xFF6E7A74u);
-			} else if (mon->typeDisplayPolicy == POKE_TYPE_DISPLAY_BASE_ONLY) {
-				DrawTypeBadge(&painter, baseX + 240, y + 9, 94, 18, 1, "ノーマル(基本)", 0xFF8C8C78u);
+			} else if (monPol == POKE_TYPE_DISPLAY_BASE_ONLY) {
+				DrawBaseOnlyTypeBadge(&painter, baseX + 240, y + 9, 94, 18, mon->type1);
 			} else {
 				int badgeRightX = (side == 0) ? (baseX + 264) : (baseX + 278);
 				int badgeLeftX = badgeRightX - 58;
@@ -1738,9 +2125,10 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabel(&painter, 8, 0xFF1F6B58u, "テラス:", 102, 426, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawTypeBadge(&painter, 148, 417, 64, 18, teraIdx, NULL, 0);
 		} else {
-			const char* polText = (focusMon->typeDisplayPolicy == POKE_TYPE_DISPLAY_HIDDEN)
+			uint8_t focusPol = POKE_PREVIEW_POLICY(focusMon->typeDisplayPolicy);
+			const char* polText = (focusPol == POKE_TYPE_DISPLAY_HIDDEN)
 				? "公開方針: タイプ非公開（アルセウス）"
-				: (focusMon->typeDisplayPolicy == POKE_TYPE_DISPLAY_BASE_ONLY)
+				: (focusPol == POKE_TYPE_DISPLAY_BASE_ONLY)
 					? "公開方針: 基本タイプのみ（シルヴァディ）"
 					: "公開方針: 実タイプ公開";
 			DrawLabel(&painter, 8, 0xFFA6433Bu, polText, 102, 382, mALIGN_LEFT | mALIGN_VCENTER);
@@ -1764,18 +2152,25 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 				const char* mvName = (fSide == 0)
 					? LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), focusMon->moves[m], mvBuf, sizeof(mvBuf), "MOVE")
 					: "???";
-				DrawBox(&painter, mx, my, 186, 34, 0xFFFFFFFFu, 0xFF9ABBA8u, 1);
-				DrawLabel(&painter, 8, 0xFF343A37u, mvName, mx + 10, my + 17, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawMoveCard(store, &painter, mx, my, 186, 34, (fSide == 0) ? focusMon->moves[m] : 0u, mvName, fSide != 0);
 			}
 		} else {
 			static const char* sStatLabels[6] = { "HP", "こうげき", "ぼうぎょ", "とくこう", "とくぼう", "すばやさ" };
+			uint8_t natUp = (fSide == 0) ? POKE_PREVIEW_NATURE_UP(focusMon->typeDisplayPolicy) : 0u;
+			uint8_t natDown = (fSide == 0) ? POKE_PREVIEW_NATURE_DOWN(focusMon->typeDisplayPolicy) : 0u;
 			for (int s = 0; s < 6; ++s) {
 				int col = s / 3;
 				int row = s % 3;
 				int sx = 314 + col * 194;
 				int sy = 356 + row * 28;
 				uint16_t val = (fSide == 0) ? focusMon->stats[s] : 0;
-				DrawLabel(&painter, 8, 0xFF44524Au, sStatLabels[s], sx, sy + 10, mALIGN_LEFT | mALIGN_VCENTER);
+				bool isUp = (s > 0 && natUp == (uint8_t) s);
+				bool isDown = (s > 0 && natDown == (uint8_t) s);
+				uint32_t lblColor = isUp ? 0xFFB84336u : (isDown ? 0xFF2D62B5u : 0xFF44524Au);
+				uint32_t valColor = isUp ? 0xFFB84336u : (isDown ? 0xFF2D62B5u : 0xFF343A37u);
+				char lblBuf[24];
+				snprintf(lblBuf, sizeof(lblBuf), "%s%s", sStatLabels[s], isUp ? "↑" : (isDown ? "↓" : ""));
+				DrawLabel(&painter, 8, lblColor, lblBuf, sx, sy + 10, mALIGN_LEFT | mALIGN_VCENTER);
 				DrawBox(&painter, sx + 62, sy + 4, 88, 12, 0xFFD9E8DFu, 0xFF9BBAA8u, 1);
 				int barW = (int) ((val * 86u) / 250u);
 				if (barW > 86) barW = 86;
@@ -1788,15 +2183,13 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 				} else {
 					snprintf(valBuf, sizeof(valBuf), "???");
 				}
-				DrawLabel(&painter, 8, 0xFF343A37u, valBuf, sx + 156, sy + 10, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabel(&painter, 8, valColor, valBuf, sx + 156, sy + 10, mALIGN_LEFT | mALIGN_VCENTER);
 			}
 		}
 	}
 
 	/* Dedicated Footer controls strip (y=454..480) */
-	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 26, 0xFF1F6B58u, 0, 0);
-	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
-	DrawLabel(&painter, 8, 0xFFEAF7EEu, "[十字] カーソル   [A] 選出   [B] 戻す   [L/R・X] 技/能力   [Y] 並替   [START] 決定", 16, 467, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawFooterGuide(&painter, "[十字]カーソル [A]選出 [B]戻す [L/R・X]技/能力 [Y]並替 [START]決定");
 }
 
 static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
@@ -2122,8 +2515,7 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 			int my = 358 + row * 40;
 			char mvBuf[32];
 			const char* mvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), fMon->moves[m], mvBuf, sizeof(mvBuf), "MOVE");
-			DrawBox(&painter, mx, my, 186, 33, 0xFFFFFFFFu, 0xFF9ABBA8u, 1);
-			DrawLabel(&painter, 8, 0xFF343A37u, mvName, mx + 10, my + 16, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawMoveCard(store, &painter, mx, my, 186, 33, fMon->moves[m], mvName, false);
 		}
 	}
 
@@ -2134,16 +2526,14 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 	}
 
 	/* Context-sensitive Footer controls strip (y=454..480) */
-	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 26, 0xFF1F6B58u, 0, 0);
-	DrawBox(&painter, 0, 454, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
 	const char* footer = inPicker
 		? "[十字]選択 [L/R]ページ [X/START]分類切替 [SELECT]解除 [A]上書き決定 [B]戻る"
 		: (inBox
-			? "[十字] 移動  [L/R] ボックス  [A] チーム登録  [ZL/X/START] 能力編集  [ZR] 技編集  [B] 戻る"
+			? "[十字]移動 [L/R]ボックス [A]チーム登録 [ZL/X/START]能力編集 [ZR]技編集 [B]戻る"
 			: (swapping
-				? "[十字] 移動先選択   [A/Y] 入れ替え確定   [B] 並替キャンセル"
+				? "[十字]移動先選択 [A/Y]入れ替え確定 [B]並替キャンセル"
 				: "[十字]移動 [A]登録 [X]道具 [Y]並替 [ZL]能力 [ZR]技 [SELECT]外す [L/R]チーム [B]終了"));
-	DrawLabel(&painter, 8, 0xFFEAF7EEu, footer, 16, 467, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawFooterGuide(&painter, footer);
 }
 
 static void DrawLockedPill(struct mPainter* p, int x, int y, int w, int h) {
@@ -2792,6 +3182,7 @@ static void DrawMoveCategoryBadge(struct mPainter* p, int x, int y, int w, int h
 	DrawLabel(p, 7, 0xFFFFFFFFu, label, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
 }
 
+
 /*
  * Draws a compact move-learn-source pill ("ス"/"固"/"Lv"/"卵"/"TM"/"教"/"前").
  * Prefers the tag matching the active filter tab so filtered views (such as the
@@ -2850,6 +3241,7 @@ static void DrawMoveSourceBadge(struct mPainter* p, int x, int y, int w, int h, 
 	DrawBox(p, x, y, w, h, bg, 0xFF1F2937u, 1);
 	DrawLabel(p, 7, 0xFFFFFFFFu, label, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
 }
+
 
 /*
  * Renders the 720x480 HD Move Editor (HPT4 v1) using the unified Emerald
@@ -3706,6 +4098,7 @@ static void DrawBattleCatMiniBadge(struct mPainter* p, int x, int y, int w, int 
 	DrawBox(p, x, y, w, h, bg, 0xFF1F2937u, 1);
 	DrawLabel(p, 7, 0xFFFFFFFFu, label, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
 }
+
 
 /*
  * Draws non-modal Champions-style opponent HP percentage badges directly next
@@ -5012,6 +5405,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 	bool isWild = (pkt->isWild != 0);
 	bool isDoubles = (pkt->isDoubles != 0);
 	bool bagOn = (pkt->bagEnabled != 0);
+	bool canForfeit = ((pkt->uiFlags & POKE_BATTLE_UI_FLAG_CAN_FORFEIT) != 0);
 	const char* surrenderVerb = isWild ? "逃げる" : "降参";
 
 	/* =====================================================================
@@ -5020,7 +5414,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 	DrawBox(&painter, 0, 0, POKE_EXT_WIDTH, 28, 0xFF1F6B58u, 0, 0);
 	DrawBox(&painter, 0, 26, POKE_EXT_WIDTH, 2, 0xFF62B48Bu, 0, 0);
 
-	if (pkt->surrenderHoldPct > 0) {
+	if (canForfeit && pkt->surrenderHoldPct > 0) {
 		/* Hold gauge expands cleanly INSIDE top bar (zero overlap with opponent healthbox!) */
 		uint8_t pct = (pkt->surrenderHoldPct <= 100u) ? pkt->surrenderHoldPct : 100u;
 		DrawBox(&painter, 8, 2, 388, 22, 0xFF154E40u, 0xFFF06824u, 2);
@@ -5036,17 +5430,19 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			(pkt->surrenderMode == 1u) ? "長押しで確定..." : "長押しで確認を開く...");
 		DrawLabel(&painter, 8, 0xFFFFFFFFu, holdBuf, 52, 13, mALIGN_LEFT | mALIGN_VCENTER);
 	} else {
-		/* Compact Top-Left Surrender / Run Button Chip */
-		DrawBox(&painter, 8, 2, 140, 22, 0xFF175546u, 0xFF62B48Bu, 1);
-		DrawBox(&painter, 12, 5, 34, 16, 0xFF103B30u, 0xFF62B48Bu, 1);
-		DrawLabel(&painter, 7, 0xFFF6C038u, "L3/F", 29, 13, mALIGN_HCENTER | mALIGN_VCENTER);
-		char chipBuf[24];
-		if (pkt->surrenderMode == 0u) {
-			snprintf(chipBuf, sizeof(chipBuf), "%s", surrenderVerb);
-		} else {
-			snprintf(chipBuf, sizeof(chipBuf), "%s(長押)", surrenderVerb);
+		/* Compact Top-Left Surrender / Run Button Chip (hidden in non-forfeitable battles) */
+		if (canForfeit) {
+			DrawBox(&painter, 8, 2, 140, 22, 0xFF175546u, 0xFF62B48Bu, 1);
+			DrawBox(&painter, 12, 5, 34, 16, 0xFF103B30u, 0xFF62B48Bu, 1);
+			DrawLabel(&painter, 7, 0xFFF6C038u, "L3/F", 29, 13, mALIGN_HCENTER | mALIGN_VCENTER);
+			char chipBuf[24];
+			if (pkt->surrenderMode == 0u) {
+				snprintf(chipBuf, sizeof(chipBuf), "%s", surrenderVerb);
+			} else {
+				snprintf(chipBuf, sizeof(chipBuf), "%s(長押)", surrenderVerb);
+			}
+			DrawLabel(&painter, 8, 0xFFFFFFFFu, chipBuf, 52, 13, mALIGN_LEFT | mALIGN_VCENTER);
 		}
-		DrawLabel(&painter, 8, 0xFFFFFFFFu, chipBuf, 52, 13, mALIGN_LEFT | mALIGN_VCENTER);
 
 		/* Center Battle Format & Turn Badge */
 		char fmtBuf[48];
@@ -5168,8 +5564,14 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			DrawLabel(&painter, 8, 0xFF60726Bu, partySub, 550, 430, mALIGN_LEFT | mALIGN_VCENTER);
 
 			footerText = pkt->canCancelPartner
-				? "[◀/▶] 選択  [A] 決定  [B] 1体目へ戻る  [ZL] 場の状態  [L3/F] 降参"
-				: "[◀/▶] 選択  [A] 決定  [ZL] 場の状態  [L3/F] 降参  [START] HP%切替";
+				? (canForfeit
+					? "[◀/▶] 選択  [A] 決定  [B] 1体目へ戻る  [ZL] 場の状態  [L3/F] 降参"
+					: "[◀/▶] 選択  [A] 決定  [B] 1体目へ戻る  [ZL] 場の状態")
+				: (canForfeit
+					? (isWild
+						? "[◀/▶] 選択  [A] 決定  [ZL] 場の状態  [L3/F] 逃げる"
+						: "[◀/▶] 選択  [A] 決定  [ZL] 場の状態  [L3/F] 降参  [START] HP%切替")
+					: "[◀/▶] 選択  [A] 決定  [ZL] 場の状態  [START] HP%切替");
 		} else if (!isWild) {
 			/* Normal Mode Trainer (Bag ON, !isWild): FIGHT (Large) + POKEMON + BAG */
 			bool fFight = (pkt->actionCursor == 0u);
@@ -5201,8 +5603,12 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			DrawLabel(&painter, 7, 0xFF60726Bu, "道具を使う", 652, 428, mALIGN_HCENTER | mALIGN_VCENTER);
 
 			footerText = pkt->canCancelPartner
-				? "[◀/▶] 選択  [A] 決定  [B] 1体目へ戻る  [ZL] 場の状態  [L3/F] 降参"
-				: "[◀/▶] 選択  [A] 決定  [ZL] 場の状態  [L3/F] 降参  [START] HP%切替";
+				? (canForfeit
+					? "[◀/▶] 選択  [A] 決定  [B] 1体目へ戻る  [ZL] 場の状態  [L3/F] 降参"
+					: "[◀/▶] 選択  [A] 決定  [B] 1体目へ戻る  [ZL] 場の状態")
+				: (canForfeit
+					? "[◀/▶] 選択  [A] 決定  [ZL] 場の状態  [L3/F] 降参  [START] HP%切替"
+					: "[◀/▶] 選択  [A] 決定  [ZL] 場の状態  [START] HP%切替");
 		} else {
 			/* Normal Mode Wild (Bag ON, isWild): FIGHT + POKEMON + BAG + RUN */
 			bool fFight = (pkt->actionCursor == 0u);
@@ -5393,9 +5799,13 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 		if (candCount > 1u) {
 			footerText = "[十字] 技選択  [A] 決定  [B] 戻る  [START] ギミック  [R/SEL] 候補切替  [ZL] 場の状態";
 		} else if (candCount == 1u) {
-			footerText = "[十字] 技選択  [A] 決定  [B] 戻る  [START] ギミックON/OFF  [ZL] 場の状態  [L3/F] 降参";
+			footerText = canForfeit
+				? "[十字] 技選択  [A] 決定  [B] 戻る  [START] ギミックON/OFF  [ZL] 場の状態  [L3/F] 降参"
+				: "[十字] 技選択  [A] 決定  [B] 戻る  [START] ギミックON/OFF  [ZL] 場の状態";
 		} else {
-			footerText = "[十字] 技選択  [A] 決定  [B] 戻る  [L] 技説明  [ZL] 場の状態  [L3/F] 降参";
+			footerText = canForfeit
+				? "[十字] 技選択  [A] 決定  [B] 戻る  [L] 技説明  [ZL] 場の状態  [L3/F] 降参"
+				: "[十字] 技選択  [A] 決定  [B] 戻る  [L] 技説明  [ZL] 場の状態";
 		}
 	} else {
 		/* Target Select Phase (TARGET_SINGLE / TARGET_MULTI / TARGET_ALL_FIELD) */
@@ -5476,7 +5886,9 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			}
 		}
 
-		footerText = "[十字] 対象切替  [A] 攻撃確定  [B] 技選択へ戻る  [ZL] 場の状態  [L3/F] 降参";
+		footerText = canForfeit
+			? "[十字] 対象切替  [A] 攻撃確定  [B] 技選択へ戻る  [ZL] 場の状態  [L3/F] 降参"
+			: "[十字] 対象切替  [A] 攻撃確定  [B] 技選択へ戻る  [ZL] 場の状態";
 	}
 
 	/* Bottom Footer Strip (y=458..480) */
@@ -5490,7 +5902,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 	 *    - Cursor 1 (Left = はい): ONLY はい turns coral warning (#B8564E)!
 	 *    - Cursor 2 (Right = いいえ): neutral calm Emerald pine border (NO warning color)
 	 * ===================================================================== */
-	if (pkt->surrenderDialogOpen != 0) {
+	if (canForfeit && pkt->surrenderDialogOpen != 0) {
 		/* Translucent Emerald dark scrim across full 720x480 frame */
 		DrawBox(&painter, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0xAA0A201Au, 0, 0);
 

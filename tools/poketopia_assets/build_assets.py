@@ -17,6 +17,7 @@ Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   names_items.tsv             <id>\t<utf8 name>
   names_abilities.tsv         <id>\t<utf8 name>
   names_moves.tsv             <id>\t<utf8 name>
+  moves_meta.tsv              <id>\t<type>\t<category>\t<power>  (compiled enum values)
 """
 
 from __future__ import annotations
@@ -166,6 +167,46 @@ def eval_c_int(expr: str, env: dict[str, int]) -> int:
 
     expr = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b", repl, expr)
     return int(eval(expr, {"__builtins__": {}}, {}))
+
+
+def eval_c_expr(expr: str, env: dict[str, int]) -> int:
+    """Evaluate a constant C expression that may contain a top-level ternary and && / || / !."""
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        depth = 0
+        balanced = True
+        for i, ch in enumerate(expr):
+            depth += (ch == "(") - (ch == ")")
+            if depth == 0 and i != len(expr) - 1:
+                balanced = False
+                break
+        if not balanced:
+            break
+        expr = expr[1:-1].strip()
+    depth = 0
+    for i, ch in enumerate(expr):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "?" and depth == 0:
+            inner = 0
+            for j in range(i + 1, len(expr)):
+                cj = expr[j]
+                if cj == "(":
+                    inner += 1
+                elif cj == ")":
+                    inner -= 1
+                elif cj == "?" and inner == 0:
+                    inner += 100
+                elif cj == ":" and inner >= 100:
+                    inner -= 100
+                elif cj == ":" and inner == 0:
+                    cond = eval_c_expr(expr[:i], env)
+                    return eval_c_expr(expr[i + 1:j] if cond else expr[j + 1:], env)
+    py = expr.replace("&&", " and ").replace("||", " or ")
+    py = re.sub(r"!(?!=)", " not ", py)
+    return eval_c_int(py, env)
 
 
 def parse_enum_values(preprocessed: str, prefix: str) -> dict[str, int]:
@@ -477,6 +518,7 @@ def main() -> int:
     #include "constants/items.h"
     #include "constants/abilities.h"
     #include "constants/moves.h"
+    #include "constants/pokemon.h"
     """
     enum_pp = run_cpp(cpp, emerald, enum_src)
     species_ids = parse_enum_values(enum_pp, "SPECIES_")
@@ -484,6 +526,8 @@ def main() -> int:
     item_ids = parse_enum_values(enum_pp, "ITEM_")
     ability_ids = parse_enum_values(enum_pp, "ABILITY_")
     move_ids = parse_enum_values(enum_pp, "MOVE_")
+    type_ids = parse_enum_values(enum_pp, "TYPE_")
+    category_ids = parse_enum_values(enum_pp, "DAMAGE_CATEGORY_")
     print(f"      enums: species={len(species_ids)} natdex={len(natdex_ids)} items={len(item_ids)} abilities={len(ability_ids)} moves={len(move_ids)}", flush=True)
 
     print("[3/6] Mapping graphics symbols (pokemon + items)...", flush=True)
@@ -636,10 +680,20 @@ def main() -> int:
     """, extra_defs=str_defs)
     move_entries = extract_designated_entries(moves_pp, "MOVE_")
     move_names_out: dict[int, str] = {0: "---"}
+    move_meta_out: dict[int, str] = {}
+    meta_env = {**type_ids, **category_ids}
     for enum_name, block in move_entries:
         mid = move_ids.get(enum_name)
         if mid is None:
             continue
+        meta_vals = []
+        for field in ("type", "category", "power"):
+            fm = re.search(rf"\.{field}\s*=\s*([^,\n]+)", block)
+            try:
+                meta_vals.append(eval_c_expr(fm.group(1), meta_env) if fm else 0)
+            except Exception:
+                meta_vals.append(0)
+        move_meta_out[mid] = "\t".join(str(v) for v in meta_vals)
         en_name = parse_field_str(block, "name")
         if enum_name in CUSTOM_MOVE_JA_OVERRIDES:
             move_names_out[mid] = CUSTOM_MOVE_JA_OVERRIDES[enum_name]
@@ -660,6 +714,7 @@ def main() -> int:
     write_tsv(out_dir / "names_items.tsv", item_names_out)
     write_tsv(out_dir / "names_abilities.tsv", ability_names_out)
     write_tsv(out_dir / "names_moves.tsv", move_names_out)
+    write_tsv(out_dir / "moves_meta.tsv", move_meta_out)
 
     print(
         f"DONE -> {out_dir}\n"

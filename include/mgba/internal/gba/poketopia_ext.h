@@ -83,10 +83,15 @@ struct PoketopiaPreviewMon {
 	uint8_t teraType;
 	uint8_t type1;
 	uint8_t type2;
-	uint8_t typeDisplayPolicy;
+	uint8_t typeDisplayPolicy; /* bits 0-1: policy; bits 2-4 / 5-7: nature up / down stat (UI order, 0 = neutral) */
 	uint8_t selectionOrder;
 	uint16_t stats[6];
 };
+
+/* Accessors for PoketopiaPreviewMon.typeDisplayPolicy (mirrors ROM CUSTOM_MGBA_PREVIEW_* macros). */
+#define POKE_PREVIEW_POLICY(packed)      ((uint8_t) ((packed) & 0x03u))
+#define POKE_PREVIEW_NATURE_UP(packed)   ((uint8_t) (((packed) >> 2) & 0x07u))
+#define POKE_PREVIEW_NATURE_DOWN(packed) ((uint8_t) (((packed) >> 5) & 0x07u))
 
 struct PoketopiaExtPacket {
 	uint32_t magic;
