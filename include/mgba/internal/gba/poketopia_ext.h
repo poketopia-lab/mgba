@@ -31,6 +31,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_MOVE_PKT_MAGIC      0x34545048u /* "HPT4" */
 #define POKE_EXT_BATTLE_HUD_MAGIC    0x35545048u /* "HPT5" */
 #define POKE_EXT_BATTLE_LIVE_MAGIC   0x36545048u /* "HPT6" */
+#define POKE_EXT_COLOSSEUM_MAGIC     0x37545048u /* "HPT7" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -40,10 +41,13 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_CMD_MOVE_EDITOR_V1   0x0004u
 #define POKE_EXT_CMD_BATTLE_HUD_V1    0x0005u
 #define POKE_EXT_CMD_BATTLE_LIVE_V1   0x0006u
+#define POKE_EXT_CMD_COLOSSEUM_V1     0x0007u
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
 #define POKE_MOVE_VISIBLE            10u
+#define POKE_COLOSSEUM_CUP_COUNT     5u
+#define POKE_COLOSSEUM_SHOP_COUNT    9u
 
 /* Virtual button bitmask exposed at 0x04FFF808 (mapped via mCore keys bits 16..31). */
 #define POKE_EXT_VKEY_X              (1u << 0)
@@ -548,6 +552,96 @@ static_assert(sizeof(struct PoketopiaBattleHudPacket) == 464, "PoketopiaBattleHu
 static_assert(sizeof(struct PoketopiaBattleLiveBadge) == 8, "PoketopiaBattleLiveBadge ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaBattleLivePacket) == 32, "PoketopiaBattleLivePacket ABI size must be 32 B");
 
+enum PoketopiaColosseumMode {
+	POKE_COLOSSEUM_MODE_LOBBY = 0,
+	POKE_COLOSSEUM_MODE_INTERMISSION = 1,
+	POKE_COLOSSEUM_MODE_RESULT = 2,
+};
+
+enum PoketopiaColosseumTab {
+	POKE_COLOSSEUM_TAB_CUPS = 0,
+	POKE_COLOSSEUM_TAB_SETUP = 1,
+	POKE_COLOSSEUM_TAB_SHOP = 2,
+	POKE_COLOSSEUM_TAB_RECORDS = 3,
+	POKE_COLOSSEUM_TAB_COUNT = 4,
+};
+
+#define POKE_COLOSSEUM_NEW_MASTER   (1u << 0)
+#define POKE_COLOSSEUM_NEW_CASTLE   (1u << 1)
+#define POKE_COLOSSEUM_NEW_STARVIEW (1u << 2)
+
+struct PoketopiaColosseumCupView {
+	uint8_t unlocked;
+	uint8_t masterUnlocked;
+	uint8_t restrictedPolicy;
+	uint8_t gimmickMask;
+	uint8_t rentalOnly;
+	uint8_t singlesClearRank;
+	uint8_t doublesClearRank;
+	uint8_t singlesBestWins;
+	uint8_t doublesBestWins;
+	uint8_t bpClearStd;
+	uint16_t totalClears;
+};
+
+struct PoketopiaColosseumMonSlot {
+	uint16_t species;
+	uint16_t heldItem;
+};
+
+struct PoketopiaColosseumPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint8_t screenMode;
+	uint8_t activeTab;
+	uint8_t selectedCup;
+	uint8_t selectedFormat;
+	uint8_t selectedRank;
+	uint8_t entrySource;
+	uint8_t entryIndex;
+	uint8_t setupCursor;
+	uint8_t shopCursor;
+	uint8_t sandboxUnlocked;
+	uint8_t entryValid;
+	uint8_t entryViolation;
+
+	uint16_t battlePoints;
+	uint16_t totalWins;
+	uint16_t totalLosses;
+	uint16_t currentStreak;
+	uint32_t lifetimeBp;
+	uint32_t shopPurchasedMask;
+	uint8_t rentalUnlockedMask;
+	uint8_t rentalEligibleMask;
+	uint8_t battleIndex;
+	uint8_t battlesWonInRun;
+	uint16_t bpEarnedInRun;
+	uint16_t lastBattleBpAwarded;
+	uint8_t runCleared;
+	uint8_t opponentIsLeader;
+	uint8_t previewCount;
+	uint8_t oppPreviewCount;
+	uint8_t newlyUnlockedMask;
+	uint8_t retireConfirm;
+	uint8_t headerReserved[2];
+
+	struct PoketopiaColosseumCupView cups[POKE_COLOSSEUM_CUP_COUNT];
+	struct PoketopiaColosseumMonSlot previewTeam[6];
+	struct PoketopiaColosseumMonSlot oppPreview[6];
+	uint8_t opponentNameUtf8[32];
+	uint8_t opponentThemeUtf8[64];
+	uint8_t teamLabelUtf8[48];
+	uint8_t statusUtf8[96];
+	uint8_t reserved[60];
+};
+
+static_assert(sizeof(struct PoketopiaColosseumCupView) == 12, "PoketopiaColosseumCupView ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaColosseumMonSlot) == 4, "PoketopiaColosseumMonSlot ABI size must be 4 B");
+static_assert(sizeof(struct PoketopiaColosseumPacket) == 464, "PoketopiaColosseumPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -568,6 +662,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaMoveEditorPacket movePacket;
 	struct PoketopiaBattleHudPacket battleHudPacket;
 	struct PoketopiaBattleLivePacket battleLivePacket;
+	struct PoketopiaColosseumPacket colosseumPacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct PoketopiaAssetStore* assets;
