@@ -402,6 +402,9 @@ int InputController::pollEvents() {
 			if (axes.size() > SDL_CONTROLLER_AXIS_TRIGGERRIGHT && axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] >= im.axisThreshold(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) && im.mapAxis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, axes[SDL_CONTROLLER_AXIS_TRIGGERRIGHT]) == -1) {
 				activeButtons |= 1 << 19;
 			}
+			if (buttons.size() > SDL_CONTROLLER_BUTTON_LEFTSTICK && buttons[SDL_CONTROLLER_BUTTON_LEFTSTICK] && im.mapKey(SDL_CONTROLLER_BUTTON_LEFTSTICK) == -1) {
+				activeButtons |= 1 << 20;
+			}
 		}
 #endif
 	}

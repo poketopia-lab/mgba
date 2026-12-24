@@ -25,6 +25,7 @@ constexpr uint16_t kXInputDpadLeft      = 0x0004u;
 constexpr uint16_t kXInputDpadRight     = 0x0008u;
 constexpr uint16_t kXInputStart         = 0x0010u;
 constexpr uint16_t kXInputBack          = 0x0020u;
+constexpr uint16_t kXInputLeftThumb     = 0x0040u;
 constexpr uint16_t kXInputLeftShoulder  = 0x0100u;
 constexpr uint16_t kXInputRightShoulder = 0x0200u;
 constexpr uint16_t kXInputA             = 0x1000u;
@@ -134,11 +135,12 @@ uint32_t PoketopiaXInputBridge::decodePacket(const uint8_t pkt[16], bool* outCon
 	if (btns & kXInputRightShoulder) mask |= (1u << GBA_KEY_R);
 	if (btns & kXInputLeftShoulder)  mask |= (1u << GBA_KEY_L);
 
-	/* Poketopia virtual extra buttons -> 0x04FFF808 bits 0..3 */
+	/* Poketopia virtual extra buttons -> 0x04FFF808 bits 0..4 */
 	if (btns & kXInputX)             mask |= (1u << 16);
 	if (btns & kXInputY)             mask |= (1u << 17);
 	if (lt >= kTriggerThreshold)     mask |= (1u << 18);
 	if (rt >= kTriggerThreshold)     mask |= (1u << 19);
+	if (btns & kXInputLeftThumb)     mask |= (1u << 20);
 	return mask;
 }
 

@@ -32,6 +32,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_BATTLE_HUD_MAGIC    0x35545048u /* "HPT5" */
 #define POKE_EXT_BATTLE_LIVE_MAGIC   0x36545048u /* "HPT6" */
 #define POKE_EXT_COLOSSEUM_MAGIC     0x37545048u /* "HPT7" */
+#define POKE_EXT_BATTLE_UI_MAGIC     0x38545048u /* "HPT8" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -42,6 +43,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_CMD_BATTLE_HUD_V1    0x0005u
 #define POKE_EXT_CMD_BATTLE_LIVE_V1   0x0006u
 #define POKE_EXT_CMD_COLOSSEUM_V1     0x0007u
+#define POKE_EXT_CMD_BATTLE_UI_V1     0x0008u
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
@@ -54,6 +56,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_VKEY_Y              (1u << 1)
 #define POKE_EXT_VKEY_ZL             (1u << 2)
 #define POKE_EXT_VKEY_ZR             (1u << 3)
+#define POKE_EXT_VKEY_SURRENDER      (1u << 4)
 #define POKE_EXT_VKEYS_CORE_SHIFT    16u
 
 /* Fixed 3:2 output canvas (exact 3x integer multiple of GBA 240x160). */
@@ -642,10 +645,126 @@ static_assert(sizeof(struct PoketopiaColosseumCupView) == 12, "PoketopiaColosseu
 static_assert(sizeof(struct PoketopiaColosseumMonSlot) == 4, "PoketopiaColosseumMonSlot ABI size must be 4 B");
 static_assert(sizeof(struct PoketopiaColosseumPacket) == 464, "PoketopiaColosseumPacket ABI size must be 464 B");
 
+enum PoketopiaBattleUiPhase {
+	POKE_BATTLE_UI_PHASE_NONE = 0,
+	POKE_BATTLE_UI_PHASE_ACTION = 1,
+	POKE_BATTLE_UI_PHASE_MOVE = 2,
+	POKE_BATTLE_UI_PHASE_TARGET_SINGLE = 3,
+	POKE_BATTLE_UI_PHASE_TARGET_MULTI = 4,
+	POKE_BATTLE_UI_PHASE_TARGET_ALL_FIELD = 5,
+};
+
+enum PoketopiaBattleUiTargetClass {
+	POKE_TARGET_SELECTED = 0,
+	POKE_TARGET_ALL_FOES = 1,
+	POKE_TARGET_ALL_OTHERS = 2,
+	POKE_TARGET_SELF = 3,
+	POKE_TARGET_ALLY_OR_USER = 4,
+	POKE_TARGET_FIELD = 5,
+};
+
+#define POKE_BATTLE_UI_FLAG_CAN_FORFEIT    (1u << 0)
+#define POKE_BATTLE_UI_FLAG_IS_COLOSSEUM   (1u << 1)
+#define POKE_BATTLE_UI_FLAG_IS_FRONTIER    (1u << 2)
+#define POKE_BATTLE_UI_FLAG_LAST_BALL_OK   (1u << 3)
+
+#define POKE_BATTLE_MOVE_FLAG_NO_PP        (1u << 0)
+#define POKE_BATTLE_MOVE_FLAG_ZMOVE_OK     (1u << 1)
+#define POKE_BATTLE_MOVE_FLAG_STAB         (1u << 2)
+
+struct PoketopiaBattleUiSlot {
+	uint16_t species;
+	uint16_t hp;
+	uint16_t maxHp;
+	uint16_t heldItem;
+	uint8_t hpPercent;
+	uint8_t level;
+	uint8_t status1Code;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t typeDisplayPolicy;
+	uint8_t activeGimmick;
+	uint8_t teraType;
+	uint8_t flags;
+	uint8_t reserved[3];
+};
+
+struct PoketopiaBattleUiMove {
+	uint16_t move;
+	uint16_t baseMove;
+	uint16_t power;
+	uint8_t type;
+	uint8_t category;
+	uint8_t accuracy;
+	uint8_t pp;
+	uint8_t maxPp;
+	uint8_t targetClass;
+	uint8_t effVsOpp0;
+	uint8_t effVsOpp1;
+	uint8_t moveFlags;
+	uint8_t reserved;
+};
+
+/*
+ * 464-byte HPT8 v1 720x480 HD Battle Command UI & Surrender Dialog packet
+ * mirrored symmetrically with emerald-poketopia include/custom/mgba_ext.h.
+ */
+struct PoketopiaBattleUiPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint8_t active;
+	uint8_t phase;
+	uint8_t isDoubles;
+	uint8_t isWild;
+	uint8_t bagEnabled;
+	uint8_t canCancelPartner;
+	uint8_t actionCursor;
+	uint8_t moveCursor;
+	uint8_t moveCount;
+	uint8_t actingSlot;
+	uint8_t targetMask;
+	uint8_t primaryTargetSlot;
+	uint8_t surrenderMode;
+	uint8_t surrenderDialogOpen;
+	uint8_t surrenderCursor;
+	uint8_t surrenderHoldPct;
+
+	uint16_t turnNumber;
+	uint8_t playerAliveCount;
+	uint8_t playerTotalCount;
+	uint8_t oppAliveCount;
+	uint8_t oppTotalCount;
+	uint8_t weather;
+	uint8_t terrain;
+	uint8_t usableGimmickMask;
+	uint8_t selectedGimmick;
+	uint8_t gimmickArmed;
+	uint8_t zmoveViable;
+	uint8_t zmoveViewing;
+	uint8_t actingTeraType;
+	uint8_t uiFlags;
+	uint8_t headerReserved;
+	uint16_t lastUsedBallItem;
+	uint16_t headerReserved2;
+
+	struct PoketopiaBattleUiSlot battlers[4];
+	struct PoketopiaBattleUiMove moves[4];
+	uint8_t promptUtf8[64];
+	uint8_t reserved[208];
+};
+
+static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");
+static_assert(sizeof(struct PoketopiaBattleUiMove) == 16, "PoketopiaBattleUiMove ABI size must be 16 B");
+static_assert(sizeof(struct PoketopiaBattleUiPacket) == 464, "PoketopiaBattleUiPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
 	bool liveHudActive;
+	bool battleUiActive;
 	bool dirty;
 	bool fontChecked;
 	uint16_t lastCmd;
@@ -663,6 +782,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaBattleHudPacket battleHudPacket;
 	struct PoketopiaBattleLivePacket battleLivePacket;
 	struct PoketopiaColosseumPacket colosseumPacket;
+	struct PoketopiaBattleUiPacket battleUiPacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct PoketopiaAssetStore* assets;
