@@ -365,7 +365,8 @@ struct PoketopiaMoveEditorPacket {
 	uint8_t categoryFilter;
 	uint8_t stabOnly;
 	uint8_t hasForgetEntry;
-	uint8_t reserved[184];
+	uint8_t detailOpen;
+	uint8_t reserved[183];
 };
 
 static_assert(sizeof(struct PoketopiaMoveSlotView) == 12, "PoketopiaMoveSlotView ABI size must be 12 B");

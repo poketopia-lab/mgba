@@ -19,6 +19,7 @@ Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   names_abilities.tsv         <id>\t<utf8 name>
   names_moves.tsv             <id>\t<utf8 name>
   moves_meta.tsv              <id>\t<type>\t<category>\t<power>  (compiled enum values)
+  moves_detail.tsv            <id>\t<target_ja>\t<contact>\t<tags>\t<effect_ja>
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ import sys
 import urllib.request
 from pathlib import Path
 from PIL import Image
+
+from move_detail_gen import build_move_detail_row
 
 
 POKEAPI_BASE = "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv"
@@ -494,6 +497,14 @@ def write_tsv(path: Path, mapping: dict[int, str]) -> None:
                 f.write(f"{oid}\t{val}\n")
 
 
+def write_multi_tsv(path: Path, mapping: dict[int, tuple[str, ...]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as f:
+        for oid in sorted(mapping.keys()):
+            cols = [c.replace("\t", " ").replace("\n", " ").strip() for c in mapping[oid]]
+            f.write(f"{oid}\t" + "\t".join(cols) + "\n")
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="Generate Poketopia 720x480 HD UI asset pack & Japanese name tables.")
@@ -683,7 +694,9 @@ def main() -> int:
     move_entries = extract_designated_entries(moves_pp, "MOVE_")
     move_names_out: dict[int, str] = {0: "---"}
     move_meta_out: dict[int, str] = {}
+    move_detail_out: dict[int, tuple[str, ...]] = {}
     meta_env = {**type_ids, **category_ids}
+    eval_detail = lambda expr: eval_c_expr(expr, meta_env)
     for enum_name, block in move_entries:
         mid = move_ids.get(enum_name)
         if mid is None:
@@ -696,6 +709,8 @@ def main() -> int:
             except Exception:
                 meta_vals.append(0)
         move_meta_out[mid] = "\t".join(str(v) for v in meta_vals)
+        t_ja, c_code, tags_s, eff_ja = build_move_detail_row(enum_name, block, eval_detail)
+        move_detail_out[mid] = (t_ja, str(c_code), tags_s, eff_ja)
         en_name = parse_field_str(block, "name")
         if enum_name in CUSTOM_MOVE_JA_OVERRIDES:
             move_names_out[mid] = CUSTOM_MOVE_JA_OVERRIDES[enum_name]
@@ -740,6 +755,7 @@ def main() -> int:
     write_tsv(out_dir / "names_abilities.tsv", ability_names_out)
     write_tsv(out_dir / "names_moves.tsv", move_names_out)
     write_tsv(out_dir / "moves_meta.tsv", move_meta_out)
+    write_multi_tsv(out_dir / "moves_detail.tsv", move_detail_out)
 
     print(
         f"DONE -> {out_dir}\n"

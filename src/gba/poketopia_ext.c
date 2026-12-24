@@ -126,6 +126,20 @@ struct PoketopiaMoveMeta {
 	uint8_t power;    /* 0 = variable / status */
 };
 
+/* Concrete Champions-style move detail loaded from moves_detail.tsv. */
+struct PoketopiaMoveDetailEntry {
+	char* target;    /* UTF-8 target scope (e.g. "相手1体", "相手全体", "自分") */
+	char* tags;      /* Pipe-delimited battle tags (e.g. "反動1/3|こおり解除") or NULL */
+	char* effect;    /* Concrete Japanese battle effect with exact % probabilities */
+	uint8_t contact; /* 1 = 接触, 0 = 非接触, 2 = - (self/field status) */
+	uint8_t valid;   /* 1 = populated from moves_detail.tsv */
+};
+
+struct PoketopiaMoveDetailTable {
+	struct PoketopiaMoveDetailEntry* entries;
+	size_t capacity;
+};
+
 struct PoketopiaSpriteCacheEntry {
 	enum PoketopiaSpriteKind kind;
 	uint16_t id;
@@ -143,6 +157,7 @@ struct PoketopiaAssetStore {
 	struct PoketopiaNameTable abilityNames;
 	struct PoketopiaNameTable moveNames;
 	struct PoketopiaMoveMeta moveMeta[POKE_MOVE_META_CAPACITY];
+	struct PoketopiaMoveDetailTable moveDetails;
 	struct PoketopiaSpriteCacheEntry cache[POKE_SPRITE_CACHE_SIZE];
 	struct PoketopiaUiSpriteSlot uiSprites[POKE_UI_ASSET_COUNT];
 	uint64_t cacheTick;
@@ -503,6 +518,122 @@ static void LoadMoveMetaTsv(struct PoketopiaAssetStore* store) {
 	fclose(f);
 }
 
+/*
+ * Allocates a NUL-terminated copy of s[0..len), or returns NULL when empty or OOM.
+ * Ownership transfers to the caller (released by FreeMoveDetailTable).
+ */
+static char* DupStringLen(const char* s, size_t len) {
+	if (!s || len == 0) {
+		return NULL;
+	}
+	char* out = malloc(len + 1u);
+	if (!out) {
+		return NULL;
+	}
+	memcpy(out, s, len);
+	out[len] = '\0';
+	return out;
+}
+
+/*
+ * Releases all heap-owned strings and the entry array of a PoketopiaMoveDetailTable.
+ */
+static void FreeMoveDetailTable(struct PoketopiaMoveDetailTable* table) {
+	if (!table || !table->entries) {
+		return;
+	}
+	for (size_t i = 0; i < table->capacity; ++i) {
+		free(table->entries[i].target);
+		free(table->entries[i].tags);
+		free(table->entries[i].effect);
+	}
+	free(table->entries);
+	table->entries = NULL;
+	table->capacity = 0;
+}
+
+/*
+ * Loads moves_detail.tsv ("<id>\t<target>\t<contact>\t<tags_pipe>\t<effect>")
+ * into store->moveDetails. Splits strictly on '\t' so empty tag columns never
+ * shift the effect column. Missing files leave the table empty for safe fallback.
+ */
+static void LoadMoveDetailTsv(struct PoketopiaAssetStore* store) {
+	if (!store || !store->assetsDir[0]) {
+		return;
+	}
+	char path[640];
+	snprintf(path, sizeof(path), "%s/moves_detail.tsv", store->assetsDir);
+	FILE* f = fopen(path, "r");
+	if (!f) {
+		return;
+	}
+
+	struct PoketopiaMoveDetailTable* table = &store->moveDetails;
+	char line[768];
+	while (fgets(line, sizeof(line), f)) {
+		/* Locate the 4 required tab delimiters without skipping empty column 4 (tags). */
+		char* tab1 = strchr(line, '\t');
+		if (!tab1) {
+			continue;
+		}
+		char* tab2 = strchr(tab1 + 1, '\t');
+		if (!tab2) {
+			continue;
+		}
+		char* tab3 = strchr(tab2 + 1, '\t');
+		if (!tab3) {
+			continue;
+		}
+		char* tab4 = strchr(tab3 + 1, '\t');
+		if (!tab4) {
+			continue;
+		}
+		*tab1 = '\0';
+		*tab2 = '\0';
+		*tab3 = '\0';
+		*tab4 = '\0';
+
+		unsigned long id = strtoul(line, NULL, 10);
+		if (id >= POKE_MOVE_META_CAPACITY) {
+			continue;
+		}
+
+		const char* targetStr = tab1 + 1;
+		unsigned long contactCode = strtoul(tab2 + 1, NULL, 10);
+		const char* tagsStr = tab3 + 1;
+		char* effectStr = tab4 + 1;
+		size_t effectLen = strlen(effectStr);
+		while (effectLen > 0 && (effectStr[effectLen - 1] == '\n' || effectStr[effectLen - 1] == '\r')) {
+			effectStr[--effectLen] = '\0';
+		}
+
+		if (id >= table->capacity) {
+			size_t newCap = table->capacity ? table->capacity : 512u;
+			while (newCap <= id) {
+				newCap *= 2u;
+			}
+			struct PoketopiaMoveDetailEntry* grown = realloc(table->entries, newCap * sizeof(*grown));
+			if (!grown) {
+				break;
+			}
+			memset(grown + table->capacity, 0, (newCap - table->capacity) * sizeof(*grown));
+			table->entries = grown;
+			table->capacity = newCap;
+		}
+
+		struct PoketopiaMoveDetailEntry* ent = &table->entries[id];
+		free(ent->target);
+		free(ent->tags);
+		free(ent->effect);
+		ent->target = DupStringLen(targetStr, strlen(targetStr));
+		ent->tags = DupStringLen(tagsStr, strlen(tagsStr));
+		ent->effect = DupStringLen(effectStr, effectLen);
+		ent->contact = (contactCode <= 2ul) ? (uint8_t) contactCode : 2u;
+		ent->valid = 1u;
+	}
+	fclose(f);
+}
+
 static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 	if (!ext->assets) {
 		ext->assets = calloc(1, sizeof(*ext->assets));
@@ -522,6 +653,7 @@ static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 		LoadNameTableTsv(&store->abilityNames, store->assetsDir, "names_abilities.tsv");
 		LoadNameTableTsv(&store->moveNames, store->assetsDir, "names_moves.tsv");
 		LoadMoveMetaTsv(store);
+		LoadMoveDetailTsv(store);
 	}
 }
 
@@ -534,6 +666,7 @@ static void DestroyAssets(struct GBAPoketopiaExt* ext) {
 	FreeNameTable(&store->itemNames);
 	FreeNameTable(&store->abilityNames);
 	FreeNameTable(&store->moveNames);
+	FreeMoveDetailTable(&store->moveDetails);
 	for (size_t i = 0; i < POKE_SPRITE_CACHE_SIZE; ++i) {
 		if (store->cache[i].image) {
 			mImageDestroy(store->cache[i].image);
@@ -1291,6 +1424,7 @@ static bool SnapshotMovePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	pkt->categoryFilter = raw[0x115];
 	pkt->stabOnly = raw[0x116];
 	pkt->hasForgetEntry = raw[0x117];
+	pkt->detailOpen = raw[0x118];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -4998,6 +5132,436 @@ static void DrawEditorMoveSlotCard(
 }
 
 /*
+ * Returns the UTF-8 byte length of the codepoint starting at *s (1..4).
+ */
+static size_t Utf8StepBytes(const char* s) {
+	unsigned char c = (unsigned char) s[0];
+	if (c < 0x80u) {
+		return 1u;
+	}
+	if ((c & 0xE0u) == 0xC0u && s[1]) {
+		return 2u;
+	}
+	if ((c & 0xF0u) == 0xE0u && s[1] && s[2]) {
+		return 3u;
+	}
+	if ((c & 0xF8u) == 0xF0u && s[1] && s[2] && s[3]) {
+		return 4u;
+	}
+	return 1u;
+}
+
+/*
+ * Returns true if the UTF-8 codepoint at s is a Japanese closing punctuation
+ * mark that should stay attached to the end of the current line when possible.
+ */
+static bool IsJapaneseLineEndPunct(const char* s) {
+	static const char* const sPuncts[] = { "。", "、", "）", "・", "」", "』" };
+	for (size_t i = 0; i < sizeof(sPuncts) / sizeof(sPuncts[0]); ++i) {
+		size_t plen = strlen(sPuncts[i]);
+		if (strncmp(s, sPuncts[i], plen) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Draws UTF-8 text wrapped cleanly across at most `maxLines` lines inside `maxW`
+ * pixels using real FreeType glyph metrics (never splits mid-UTF-8 codepoint).
+ *
+ * Params:
+ *   p, pt, color - Painter, font point size, and ARGB ink color.
+ *   text         - NUL-terminated UTF-8 paragraph.
+ *   x, y         - Top-left origin of the first line box.
+ *   maxW         - Maximum line width in pixels.
+ *   lineH        - Vertical pitch per line in pixels.
+ *   maxLines     - Maximum lines to draw before truncating with ellipsis.
+ * Returns:
+ *   Number of rendered lines in [0, maxLines].
+ */
+static int DrawWrappedLabel(
+	struct mPainter* p, int pt, uint32_t color, const char* text,
+	int x, int y, int maxW, int lineH, int maxLines) {
+	if (!p || !text || !text[0] || maxW <= 0 || maxLines <= 0) {
+		return 0;
+	}
+
+	const char* cur = text;
+	int linesDrawn = 0;
+
+	while (*cur && linesDrawn < maxLines) {
+		char lineBuf[320];
+		size_t used = 0;
+		const char* scan = cur;
+		bool isLastLine = (linesDrawn + 1 == maxLines);
+
+		while (*scan) {
+			if (*scan == '\n') {
+				scan++;
+				break;
+			}
+			size_t step = Utf8StepBytes(scan);
+			if (used + step + 4u >= sizeof(lineBuf)) {
+				break;
+			}
+
+			char trial[320];
+			memcpy(trial, lineBuf, used);
+			memcpy(trial + used, scan, step);
+			trial[used + step] = '\0';
+
+			int w = TextWidthPx(p, pt, trial);
+			int limit = maxW;
+			if (isLastLine && scan[step] != '\0') {
+				/* Reserve room for trailing ellipsis on the final allowed line. */
+				limit = maxW - 14;
+			} else if (used > 0 && IsJapaneseLineEndPunct(scan)) {
+				/* Allow modest right-margin kinsoku slack so "。"/"、" never starts a line. */
+				limit = maxW + 12;
+			}
+
+			if (w > limit && used > 0) {
+				break;
+			}
+			memcpy(lineBuf + used, scan, step);
+			used += step;
+			scan += step;
+		}
+
+		/* Ensure progress even for an extremely narrow maxW. */
+		if (used == 0 && *scan) {
+			size_t step = Utf8StepBytes(scan);
+			if (step < sizeof(lineBuf)) {
+				memcpy(lineBuf, scan, step);
+				used = step;
+				scan += step;
+			}
+		}
+
+		if (isLastLine && *scan && used + 4u < sizeof(lineBuf)) {
+			memcpy(lineBuf + used, "…", 3u);
+			used += 3u;
+		}
+		lineBuf[used] = '\0';
+		DrawLabel(p, pt, color, lineBuf, x, y + linesDrawn * lineH + lineH / 2, mALIGN_LEFT | mALIGN_VCENTER);
+		linesDrawn++;
+		cur = scan;
+	}
+
+	return linesDrawn;
+}
+
+/*
+ * Draws one auto-sized Champions move-property tag pill inside [minX..maxX]
+ * with clean 2-row flow wrapping.
+ */
+static void DrawMoveDetailTagPill(
+	struct GBAPoketopiaExt* ext, struct mPainter* p,
+	int* ioX, int* ioY, int minX, int maxX, int maxRows, int* ioRow,
+	uint32_t bg, uint32_t border, uint32_t fg, const char* label) {
+	if (!label || !label[0] || *ioRow >= maxRows) {
+		return;
+	}
+	int w = TextWidthPxBold(ext, p, 7, label) + 14;
+	if (w < 32) {
+		w = 32;
+	}
+	if (*ioX + w > maxX) {
+		if (*ioRow + 1 >= maxRows) {
+			return;
+		}
+		(*ioRow)++;
+		*ioX = minX;
+		*ioY += 24;
+	}
+	DrawRoundedRectFill(p, *ioX, *ioY, w, 20, 4, bg);
+	DrawRoundedRectBorder(p, *ioX, *ioY, w, 20, 4, border, 1);
+	DrawLabelBold(ext, p, 7, fg, label, *ioX + w / 2, *ioY + 10, mALIGN_HCENTER | mALIGN_VCENTER);
+	*ioX += w + 6;
+}
+
+/*
+ * Renders the Pokemon Champions-style Move Detail Modal over HPT4 when
+ * pkt->detailOpen != 0, showing exact power/accuracy/PP/target, explicit
+ * contact judgment, live STAB badge, competitive property tags, and concrete
+ * probability-explicit effect specifications from moves_detail.tsv.
+ */
+static void DrawEditorMoveDetailModal(
+	struct GBAPoketopiaExt* ext, struct mPainter* p, struct mImage* frameImg,
+	const struct PoketopiaMoveEditorPacket* pkt,
+	const struct PoketopiaAssetStore* store,
+	const struct PoketopiaNameTable* mvTable) {
+	if (!pkt || pkt->detailOpen == 0) {
+		return;
+	}
+
+	bool inCandidates = (pkt->pane == POKE_MOVE_PANE_CANDIDATES);
+	uint16_t moveId = 0;
+	uint16_t power = 0;
+	uint8_t typeId = 0;
+	uint8_t category = 0;
+	uint8_t accuracy = 0;
+	int8_t priority = 0;
+	uint8_t curPp = 0;
+	uint8_t maxPp = 0;
+	uint8_t ppBonus = 0;
+	uint8_t basePp = 0;
+
+	/* Extract focused move metadata from either Candidates or Slots pane. */
+	if (inCandidates) {
+		if (pkt->candidateCursor < pkt->candidateScroll) {
+			return;
+		}
+		unsigned rel = (unsigned) (pkt->candidateCursor - pkt->candidateScroll);
+		if (rel >= pkt->candidateVisibleCount || rel >= POKE_MOVE_VISIBLE) {
+			return;
+		}
+		const struct PoketopiaMoveCandidateView* c = &pkt->visibleCandidates[rel];
+		if (c->move == 0) {
+			return;
+		}
+		moveId = c->move;
+		power = c->power;
+		typeId = c->type;
+		category = c->category;
+		accuracy = c->accuracy;
+		priority = c->priority;
+		basePp = c->basePp;
+		maxPp = (basePp <= 1u) ? basePp : (uint8_t) ((basePp * 8u) / 5u);
+	} else {
+		if (pkt->slotCursor >= 4u) {
+			return;
+		}
+		const struct PoketopiaMoveSlotView* s = &pkt->moveSlots[pkt->slotCursor];
+		if (s->move == 0) {
+			return;
+		}
+		moveId = s->move;
+		power = s->power;
+		typeId = s->type;
+		category = s->category;
+		accuracy = s->accuracy;
+		priority = s->priority;
+		curPp = s->pp;
+		maxPp = s->maxPp;
+		ppBonus = s->ppBonus;
+	}
+
+	uint8_t tIdx = (typeId >= 1u && typeId <= 20u) ? typeId : 10u;
+	const struct PoketopiaMoveDetailEntry* detail = NULL;
+	if (store && store->moveDetails.entries && moveId < store->moveDetails.capacity && store->moveDetails.entries[moveId].valid) {
+		detail = &store->moveDetails.entries[moveId];
+	}
+
+	/* Semi-transparent dark stadium veil */
+	DrawBox(p, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0xAC0B101Au, 0, 0);
+
+	/* Centered Stadium Data Lab Modal Frame (592x376 at x=64, y=50) */
+	const int dx = 64, dy = 50, dw = 592, dh = 376;
+	DrawRoundedRectFill(p, dx + 4, dy + 5, dw, dh, 10, 0x9905070Cu);
+	DrawRoundedRectFill(p, dx, dy, dw, dh, 10, 0xFFF3F6F9u);
+	DrawRoundedRectBorder(p, dx, dy, dw, dh, 10, 0xFF161A22u, 3);
+
+	/* 1. Top Obsidian Header Bar (h=54) with Move-Type Accent Slab */
+	DrawBox(p, dx + 3, dy + 3, dw - 6, 54, 0xFF161A22u, 0, 0);
+	DrawSlantedSlab(p, dx + 3, dy + 3, 22, 54, 0, -10, sTypes[tIdx].bg, 0, 0);
+	DrawBox(p, dx + 3, dy + 55, (dw - 6) / 2, 2, sTypes[tIdx].bg, 0, 0);
+	DrawBox(p, dx + 3 + (dw - 6) / 2, dy + 55, (dw - 6) - (dw - 6) / 2, 2, 0xFF1E9E76u, 0, 0);
+
+	char mvBuf[32];
+	const char* mvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), moveId, mvBuf, sizeof(mvBuf), "MV");
+	DrawLabelBoldFit(ext, p, 13, 9, 246, 0xFFFFFFFFu, mvName, dx + 32, dy + 30, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Type Capsule + Category Pill + Priority Badge */
+	DrawEditorTypeCapsule(ext, p, frameImg, dx + 286, dy + 20, 88, tIdx);
+
+	const char* catName = (category == 1u) ? "物理" : ((category == 2u) ? "特殊" : "変化");
+	uint32_t catBorder = (category == 1u) ? 0xFFF06824u : ((category == 2u) ? 0xFF60A5FAu : 0xFF94A3B8u);
+	DrawRoundedRectFill(p, dx + 382, dy + 17, 82, 26, 5, 0xFF232B3Cu);
+	DrawRoundedRectBorder(p, dx + 382, dy + 17, 82, 26, 5, catBorder, 1);
+	DrawCategoryIconSprite(ext, p, frameImg, category, dx + 389, dy + 22);
+	DrawLabelBold(ext, p, 8, 0xFFFFFFFFu, catName, dx + 438, dy + 30, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	char prioBuf[24];
+	uint32_t prioBg = 0xFF232B3Cu;
+	uint32_t prioBd = 0xFF475569u;
+	uint32_t prioFg = 0xFFCBD5E1u;
+	if (priority > 0) {
+		snprintf(prioBuf, sizeof(prioBuf), "優先度 +%d", (int) priority);
+		prioBg = 0xFF0F2E26u;
+		prioBd = 0xFF4AD4A6u;
+		prioFg = 0xFF4AD4A6u;
+	} else if (priority < 0) {
+		snprintf(prioBuf, sizeof(prioBuf), "優先度 %d", (int) priority);
+		prioBg = 0xFF231B38u;
+		prioBd = 0xFFA78BFAu;
+		prioFg = 0xFFC4B5FDu;
+	} else {
+		snprintf(prioBuf, sizeof(prioBuf), "優先度 0");
+	}
+	DrawRoundedRectFill(p, dx + 472, dy + 17, 108, 26, 5, prioBg);
+	DrawRoundedRectBorder(p, dx + 472, dy + 17, 108, 26, 5, prioBd, 1);
+	DrawLabelBold(ext, p, 8, prioFg, prioBuf, dx + 526, dy + 30, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* 2. 4-Column Core Combat Spec Strip (Power / Accuracy / PP / Target) */
+	const int specY = dy + 68;
+	const int specH = 54;
+	const int colX[4] = { dx + 18, dx + 144, dx + 270, dx + 434 };
+	const int colW[4] = { 118, 118, 156, 140 };
+	static const char* const sSpecTitles[4] = { "威力", "命中", "PP", "対象" };
+	static const uint32_t sSpecAccents[4] = { 0xFFE62845u, 0xFF2563EBu, 0xFF1E9E76u, 0xFF475569u };
+
+	for (int c = 0; c < 4; ++c) {
+		DrawRoundedRectFill(p, colX[c], specY, colW[c], specH, 5, 0xFFFFFFFFu);
+		DrawBox(p, colX[c] + 1, specY + 1, colW[c] - 2, 3, sSpecAccents[c], 0, 0);
+		DrawRoundedRectBorder(p, colX[c], specY, colW[c], specH, 5, 0xFFCBD5E1u, 1);
+		DrawLabelBold(ext, p, 7, 0xFF64748Bu, sSpecTitles[c], colX[c] + colW[c] / 2, specY + 15, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Col 0: Power */
+	if (power > 1u) {
+		char powBuf[16];
+		snprintf(powBuf, sizeof(powBuf), "%u", (unsigned) power);
+		DrawLabelBold(ext, p, 13, 0xFF161A22u, powBuf, colX[0] + colW[0] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else if (category == 3u) {
+		DrawLabelBold(ext, p, 11, 0xFF94A3B8u, "—", colX[0] + colW[0] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		DrawLabelBold(ext, p, 10, 0xFFB45309u, "変動", colX[0] + colW[0] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Col 1: Accuracy */
+	if (accuracy > 0u) {
+		char accBuf[16];
+		snprintf(accBuf, sizeof(accBuf), "%u%%", (unsigned) accuracy);
+		DrawLabelBold(ext, p, 13, 0xFF161A22u, accBuf, colX[1] + colW[1] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else if (category == 3u) {
+		DrawLabelBold(ext, p, 11, 0xFF94A3B8u, "—", colX[1] + colW[1] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		DrawLabelBold(ext, p, 11, 0xFF0E7C5Bu, "必中", colX[1] + colW[1] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Col 2: PP (Current/Max + MAX badge in Slots; Base & PP-Max in Candidates) */
+	if (!inCandidates) {
+		char ppBuf[20];
+		snprintf(ppBuf, sizeof(ppBuf), "%u / %u", (unsigned) curPp, (unsigned) maxPp);
+		if (ppBonus >= 3u) {
+			DrawLabelBold(ext, p, 11, 0xFF161A22u, ppBuf, colX[2] + 54, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawRoundedRectFill(p, colX[2] + 106, specY + 28, 40, 18, 3, 0xFFF6C038u);
+			DrawRoundedRectBorder(p, colX[2] + 106, specY + 28, 40, 18, 3, 0xFFC57B00u, 1);
+			DrawLabelBold(ext, p, 6, 0xFF161A22u, "MAX", colX[2] + 126, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			DrawLabelBold(ext, p, 12, 0xFF161A22u, ppBuf, colX[2] + colW[2] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+	} else {
+		char ppBuf[28];
+		snprintf(ppBuf, sizeof(ppBuf), "%u (最大 %u)", (unsigned) basePp, (unsigned) maxPp);
+		DrawLabelBoldFit(ext, p, 10, 8, colW[2] - 12, 0xFF161A22u, ppBuf, colX[2] + colW[2] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Col 3: Target Scope */
+	const char* targetLabel = (detail && detail->target) ? detail->target : "—";
+	DrawLabelBoldFit(ext, p, 10, 7, colW[3] - 12, 0xFF161A22u, targetLabel, colX[3] + colW[3] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* 3. Contact Judgment + Live STAB + Competitive Property Tags Strip (1..2 rows) */
+	int tagX = dx + 18;
+	int tagY = dy + 132;
+	int tagRow = 0;
+	const int tagMaxX = dx + dw - 18;
+
+	if (detail) {
+		if (detail->contact == 1u) {
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+				0xFFFFE4E8u, 0xFFE62845u, 0xFF9E162Bu, "直接攻撃 (接触)");
+		} else if (detail->contact == 0u) {
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+				0xFFE8F1FBu, 0xFF3B82F6u, 0xFF1E40AFu, "非接触");
+		} else {
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+				0xFFE2E8F0u, 0xFF94A3B8u, 0xFF475569u, "接触なし");
+		}
+	}
+
+	/* Live STAB indicator for the currently edited Pokemon (damaging moves only) */
+	if (category != 3u && pkt->species != 0) {
+		bool nativeStab = (typeId == pkt->type1 || typeId == pkt->type2);
+		bool teraStab = (pkt->teraType >= 1u && pkt->teraType <= 19u && typeId == pkt->teraType);
+		if (nativeStab && teraStab) {
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+				0xFFE3F7EEu, 0xFF1E9E76u, 0xFF0E5A42u, "タイプ一致 (テラス時×2.0)");
+		} else if (nativeStab) {
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+				0xFFE3F7EEu, 0xFF1E9E76u, 0xFF0E5A42u, "タイプ一致 ×1.5");
+		} else if (teraStab) {
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+				0xFFE0F7FAu, 0xFF0891B2u, 0xFF155E75u, "テラス一致 ×1.5");
+		}
+	}
+
+	/* Pipe-delimited battle property tags from moves_detail.tsv */
+	if (detail && detail->tags && detail->tags[0]) {
+		const char* s = detail->tags;
+		while (*s) {
+			const char* sep = strchr(s, '|');
+			size_t tlen = sep ? (size_t) (sep - s) : strlen(s);
+			if (tlen > 0 && tlen < 48u) {
+				char tagBuf[48];
+				memcpy(tagBuf, s, tlen);
+				tagBuf[tlen] = '\0';
+
+				uint32_t bg = 0xFF1B2230u;
+				uint32_t bd = 0xFF4AD4A6u;
+				uint32_t fg = 0xFFEAF7EEu;
+				if (strstr(tagBuf, "急所")) {
+					bg = 0xFFFFF4CCu; bd = 0xFFD97706u; fg = 0xFF78350Fu;
+				} else if (strstr(tagBuf, "反動")) {
+					bg = 0xFFFFEDE6u; bd = 0xFFEA580Cu; fg = 0xFF9A3412u;
+				} else if (strstr(tagBuf, "吸収") || strstr(tagBuf, "回復")) {
+					bg = 0xFFE3F7EEu; bd = 0xFF1E9E76u; fg = 0xFF0E5A42u;
+				} else if (strstr(tagBuf, "貫通") || strstr(tagBuf, "特性無視")) {
+					bg = 0xFFF3E8FFu; bd = 0xFF7C3AEDu; fg = 0xFF5B21B6u;
+				}
+				DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow, bg, bd, fg, tagBuf);
+			}
+			if (!sep) {
+				break;
+			}
+			s = sep + 1;
+		}
+	}
+
+	/* 4. Concrete Champions Effect Specification Box */
+	int effY = (tagRow > 0) ? (dy + 182) : (dy + 162);
+	int effH = (dy + dh - 38) - effY;
+	const int effX = dx + 18;
+	const int effW = dw - 36;
+	DrawRoundedRectFill(p, effX, effY, effW, effH, 6, 0xFFFFFFFFu);
+	DrawRoundedRectBorder(p, effX, effY, effW, effH, 6, 0xFFCBD5E1u, 1);
+	DrawBox(p, effX + 1, effY + 2, 5, effH - 4, 0xFF1E9E76u, 0, 0);
+
+	DrawLabelBold(ext, p, 9, 0xFF0E5A42u, "わざの効果（詳細・確率）", effX + 16, effY + 17, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabel(p, 7, 0xFF64748Bu, "具体仕様・確率明記", effX + effW - 14, effY + 17, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawBox(p, effX + 14, effY + 31, effW - 28, 1, 0xFFE2E8F0u, 0, 0);
+
+	const char* effectText = (detail && detail->effect && detail->effect[0])
+		? detail->effect
+		: "わざ詳細データ（moves_detail.tsv）が未読込のため、基本スペックのみ表示しています。";
+	int maxLines = (effH - 42) / 24;
+	if (maxLines < 3) {
+		maxLines = 3;
+	}
+	DrawWrappedLabel(p, 10, 0xFF161A22u, effectText, effX + 18, effY + 39, effW - 36, 24, maxLines);
+
+	/* 5. Bottom Obsidian Modal Action Guide */
+	DrawBox(p, dx + 3, dy + dh - 31, dw - 6, 28, 0xFF161A22u, 0, 0);
+	DrawBox(p, dx + 3, dy + dh - 31, dw - 6, 1, 0xFF1E9E76u, 0, 0);
+	const char* modalGuide = inCandidates
+		? "[上下] 別の候補技   [A] この技を習得   [X/START/B] 閉じる"
+		: "[上下] 別の技枠   [X/B] 閉じる";
+	DrawUiChipGuide(p, modalGuide, dx + 16, dy + dh - 17, dx + dw - 16, 0xFFE2E8F0u, 8, mALIGN_HCENTER, NULL, NULL);
+}
+
+/*
  * Renders the 720x480 HD Move Editor (HPT4 v1) using the unified Poketopia
  * Stadium Data Lab sprites, SwSh-style slanted active move slot cards, full
  * [icon + JP type] capsules on both slots and candidate rows, 4 category tabs
@@ -5321,8 +5885,8 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBoldFit(ext, &painter, 8, 6, 366, isWarn ? 0xFF6B3E00u : 0xFF0E5A42u, (const char*) pkt->statusUtf8, 328, 423, mALIGN_LEFT | mALIGN_VCENTER);
 	} else {
 		const char* hint = inCandidates
-			? "[L/R] 分類  [Y] 並替  [SEL] 一致  [ZL] 能力編集  [A] 決定(先頭で忘却)"
-			: "[A] 候補から変更/忘却  [X] PP最大  [SEL] 全PP最大  [ZL] 能力編集";
+			? "[X] わざ詳細  [L/R] 分類  [Y] 並替  [SEL] 一致  [A] 決定(先頭で忘却)"
+			: "[A] 候補から変更/忘却  [X] わざ詳細  [START] PP最大  [SEL] 全PP最大";
 		DrawRoundedRectFill(&painter, 318, 410, 384, 26, 4, 0xFF1B2230u);
 		DrawRoundedRectBorder(&painter, 318, 410, 384, 26, 4, 0xFF1E9E76u, 1);
 		DrawUiChipGuide(&painter, hint, 326, 423, 696, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
@@ -5330,9 +5894,12 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 
 	/* Unified High-Contrast Controller Button-Chip Footer (y=454..480) */
 	const char* footer = inCandidates
-		? "[上下]移動 [左右]10件 [L/R]分類 [Y]並替 [SEL]一致 [A]決定 [ZL]能力 [ZR]個体 [B]戻る"
-		: "[上下]枠 [A/右]変更・忘却 [X]PP最大 [SEL]全PP [Y]入替 [L/R]分類 [ZL]能力 [ZR]個体 [B]終了";
+		? "[上下]移動 [左右]10件 [X]詳細 [L/R]分類 [Y]並替 [SEL]一致 [A]決定 [ZL]能力 [B]戻る"
+		: "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]終了";
 	DrawUiChipGuide(&painter, footer, 12, 467, 708, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
+
+	/* Champions-style Move Detail Modal rendered above both panes when pkt->detailOpen != 0 */
+	DrawEditorMoveDetailModal(ext, &painter, ext->canvas, pkt, store, mvTable);
 }
 
 /*
