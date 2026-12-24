@@ -1897,6 +1897,596 @@ static void DrawMoveCard(const struct PoketopiaAssetStore* store, struct mPainte
 	DrawLabel(p, pt, 0xFF343A37u, name, nameX, y + h / 2, mALIGN_LEFT | mALIGN_VCENTER);
 }
 
+/*
+ * ---------------------------------------------------------------------------
+ * Reusable High-Contrast Unified Button Chips & Slanted Contrast Slabs
+ * (inspired by high-contrast action-game HUD readability, kept strictly within
+ * the Emerald unified palette: #1F6B58 / #3A8B70 / #EFF7F1 / #FFFFFF /
+ * #343836 / #F06824 / #F6C038 / #217A63 / #B8564E + #1F2925 charcoal chips).
+ *
+ * Currently wired into HPT8 (DrawBattleUiOverlay) and designed for future
+ * reuse across HPT1..HPT7 without changing packet ABIs.
+ * ---------------------------------------------------------------------------
+ */
+
+enum PoketopiaUiChipState {
+	POKE_UI_CHIP_DEFAULT = 0,  /* Raised physical bevel, charcoal fill, white text */
+	POKE_UI_CHIP_PRESSED = 1,  /* Depressed +1px, gold active rim (#F6C038) */
+	POKE_UI_CHIP_DISABLED = 2, /* Flat muted slate, dimmed ink, no drop shadow */
+};
+
+enum PoketopiaUiChipShape {
+	POKE_UI_CHIP_ROUND = 0,     /* Face buttons: A / B / X / Y */
+	POKE_UI_CHIP_SHOULDER = 1,  /* Shoulder & trigger wide rounded chips: L / R / ZL / ZR */
+	POKE_UI_CHIP_PILL = 2,      /* Functional & stick pills: START / SELECT / SEL / L3/F */
+	POKE_UI_CHIP_ARROW_LR = 3,  /* Left/Right directional arrow chip: ◀/▶ */
+	POKE_UI_CHIP_ARROW_L = 4,   /* Single left arrow chip: ◀ */
+	POKE_UI_CHIP_ARROW_R = 5,   /* Single right arrow chip: ▶ */
+	POKE_UI_CHIP_DPAD = 6,      /* Four-way directional cross chip: 十字 */
+};
+
+#define POKE_UICHIP_SHADOW      0xFF0A120Fu
+#define POKE_UICHIP_FILL        0xFF1F2925u
+#define POKE_UICHIP_RIM         0xFFE6F3ECu
+#define POKE_UICHIP_BEVEL_TOP   0xFF42574Fu
+#define POKE_UICHIP_BEVEL_BOT   0xFF101714u
+#define POKE_UICHIP_INK         0xFFFFFFFFu
+
+#define POKE_UICHIP_PRESS_FILL  0xFF121A17u
+#define POKE_UICHIP_PRESS_RIM   0xFFF6C038u
+#define POKE_UICHIP_PRESS_TOP   0xFFF06824u
+#define POKE_UICHIP_PRESS_BOT   0xFF0A0F0Du
+#define POKE_UICHIP_PRESS_INK   0xFFF6C038u
+
+#define POKE_UICHIP_DIS_FILL    0xFF4B5853u
+#define POKE_UICHIP_DIS_RIM     0xFF83948Du
+#define POKE_UICHIP_DIS_TOP     0xFF5F6F69u
+#define POKE_UICHIP_DIS_BOT     0xFF3A4541u
+#define POKE_UICHIP_DIS_INK     0xFFBAC7C2u
+
+/*
+ * Draws a horizontal contrast slab with angled left/right end-cuts, gap-free
+ * diagonal borders, and an optional 1px inner top highlight bevel.
+ *
+ * Params:
+ *   leftSlant  - Horizontal shift from top-left to bottom-left (e.g. -10 leans '/').
+ *   rightSlant - Horizontal shift from top-right to bottom-right (e.g. -10 leans '/').
+ *   border     - Outline ARGB color, or 0 to draw borderless.
+ *   topHilite  - Inner 1px top highlight color, or 0 to disable.
+ *
+ * Precondition:
+ *   Caller ensures [y, y + h) stays inside the intended HUD band (e.g. y=0..27).
+ */
+static void DrawSlantedSlab(
+	struct mPainter* p, int x, int y, int w, int h,
+	int leftSlant, int rightSlant,
+	uint32_t fill, uint32_t border, uint32_t topHilite) {
+	if (w <= 0 || h <= 0) {
+		return;
+	}
+	int denom = (h > 1) ? (h - 1) : 1;
+	for (int row = 0; row < h; ++row) {
+		int lOff = (leftSlant * row) / denom;
+		int rOff = (rightSlant * row) / denom;
+		int rx0 = x + lOff;
+		int rx1 = x + w + rOff;
+		int rw = rx1 - rx0;
+		if (rw <= 0) {
+			continue;
+		}
+		if (border != 0 && (row == 0 || row == h - 1 || rw <= 4)) {
+			DrawBox(p, rx0, y + row, rw, 1, border, 0, 0);
+			continue;
+		}
+		if (border != 0) {
+			int lbw = (leftSlant != 0) ? 2 : 1;
+			int rbw = (rightSlant != 0) ? 2 : 1;
+			if (lbw + rbw >= rw) {
+				DrawBox(p, rx0, y + row, rw, 1, border, 0, 0);
+				continue;
+			}
+			DrawBox(p, rx0, y + row, lbw, 1, border, 0, 0);
+			DrawBox(p, rx1 - rbw, y + row, rbw, 1, border, 0, 0);
+			uint32_t rowFill = (row == 1 && topHilite != 0) ? topHilite : fill;
+			DrawBox(p, rx0 + lbw, y + row, rw - lbw - rbw, 1, rowFill, 0, 0);
+		} else {
+			uint32_t rowFill = (row == 0 && topHilite != 0) ? topHilite : fill;
+			DrawBox(p, rx0, y + row, rw, 1, rowFill, 0, 0);
+		}
+	}
+}
+
+/*
+ * Draws a filled horizontal progress bar clipped strictly inside a slanted slab
+ * (used by the top-bar Surrender hold gauge so fill never leaks past the cut).
+ */
+static void DrawSlantedProgressFill(
+	struct mPainter* p, int x, int y, int w, int h,
+	int leftSlant, int rightSlant, int fillW, uint32_t fillColor) {
+	if (w <= 4 || h <= 4 || fillW <= 0) {
+		return;
+	}
+	int denom = (h > 1) ? (h - 1) : 1;
+	for (int row = 2; row < h - 2; ++row) {
+		int lOff = (leftSlant * row) / denom;
+		int rOff = (rightSlant * row) / denom;
+		int ix0 = x + lOff + ((leftSlant != 0) ? 3 : 2);
+		int ix1 = x + w + rOff - ((rightSlant != 0) ? 3 : 2);
+		int endX = ix0 + fillW;
+		if (endX > ix1) {
+			endX = ix1;
+		}
+		if (endX > ix0) {
+			DrawBox(p, ix0, y + row, endX - ix0, 1, fillColor, 0, 0);
+		}
+	}
+}
+
+/*
+ * Draws a pixel-crisp 4x7 triangular directional arrow centered at (cx, cy).
+ * dir < 0 points left ('◀'), dir > 0 points right ('▶').
+ */
+static void DrawPixelTriArrow(struct mPainter* p, int cx, int cy, int dir, uint32_t color) {
+	if (dir < 0) {
+		DrawBox(p, cx - 2, cy,     1, 1, color, 0, 0);
+		DrawBox(p, cx - 1, cy - 1, 1, 3, color, 0, 0);
+		DrawBox(p, cx,     cy - 2, 1, 5, color, 0, 0);
+		DrawBox(p, cx + 1, cy - 3, 1, 7, color, 0, 0);
+	} else {
+		DrawBox(p, cx - 1, cy - 3, 1, 7, color, 0, 0);
+		DrawBox(p, cx,     cy - 2, 1, 5, color, 0, 0);
+		DrawBox(p, cx + 1, cy - 1, 1, 3, color, 0, 0);
+		DrawBox(p, cx + 2, cy,     1, 1, color, 0, 0);
+	}
+}
+
+/*
+ * Resolves chip colors and vertical press offset from enum PoketopiaUiChipState.
+ */
+static void ResolveUiChipPalette(
+	enum PoketopiaUiChipState state,
+	uint32_t* outFill, uint32_t* outRim,
+	uint32_t* outTop, uint32_t* outBot,
+	uint32_t* outInk, int* outYShift, bool* outShadow) {
+	if (state == POKE_UI_CHIP_PRESSED) {
+		*outFill = POKE_UICHIP_PRESS_FILL;
+		*outRim = POKE_UICHIP_PRESS_RIM;
+		*outTop = POKE_UICHIP_PRESS_TOP;
+		*outBot = POKE_UICHIP_PRESS_BOT;
+		*outInk = POKE_UICHIP_PRESS_INK;
+		*outYShift = 1;
+		*outShadow = false;
+	} else if (state == POKE_UI_CHIP_DISABLED) {
+		*outFill = POKE_UICHIP_DIS_FILL;
+		*outRim = POKE_UICHIP_DIS_RIM;
+		*outTop = POKE_UICHIP_DIS_TOP;
+		*outBot = POKE_UICHIP_DIS_BOT;
+		*outInk = POKE_UICHIP_DIS_INK;
+		*outYShift = 0;
+		*outShadow = false;
+	} else {
+		*outFill = POKE_UICHIP_FILL;
+		*outRim = POKE_UICHIP_RIM;
+		*outTop = POKE_UICHIP_BEVEL_TOP;
+		*outBot = POKE_UICHIP_BEVEL_BOT;
+		*outInk = POKE_UICHIP_INK;
+		*outYShift = 0;
+		*outShadow = true;
+	}
+}
+
+/*
+ * Draws a pixel-crisp 16x16 circular button body with optional 1px drop shadow,
+ * bright outer ring, charcoal interior, and subtle 1px top/bottom physical bevel.
+ * Uses explicit horizontal spans to avoid mPainterDrawCircle strokeWidth=0 gaps.
+ */
+static void DrawUiChipCircle16(
+	struct mPainter* p, int x, int cy, enum PoketopiaUiChipState state) {
+	static const int sOuterInset[8] = { 5, 3, 2, 1, 1, 0, 0, 0 };
+	static const int sInnerInset[7] = { 5, 3, 2, 2, 1, 1, 1 };
+	uint32_t fill, rim, topB, botB, ink;
+	int yShift = 0;
+	bool shadow = false;
+	ResolveUiChipPalette(state, &fill, &rim, &topB, &botB, &ink, &yShift, &shadow);
+	(void) ink;
+
+	int topY = cy - 8 + yShift;
+	if (shadow) {
+		for (int i = 0; i < 8; ++i) {
+			int ins = sOuterInset[i];
+			DrawBox(p, x + ins, topY + i + 1, 16 - ins * 2, 1, POKE_UICHIP_SHADOW, 0, 0);
+			DrawBox(p, x + ins, topY + 15 - i + 1, 16 - ins * 2, 1, POKE_UICHIP_SHADOW, 0, 0);
+		}
+	}
+	for (int i = 0; i < 8; ++i) {
+		int ins = sOuterInset[i];
+		DrawBox(p, x + ins, topY + i, 16 - ins * 2, 1, rim, 0, 0);
+		DrawBox(p, x + ins, topY + 15 - i, 16 - ins * 2, 1, rim, 0, 0);
+	}
+	for (int i = 0; i < 7; ++i) {
+		int ins = sInnerInset[i];
+		uint32_t cTop = (i == 0) ? topB : fill;
+		uint32_t cBot = (i == 0) ? botB : fill;
+		DrawBox(p, x + ins, topY + 1 + i, 16 - ins * 2, 1, cTop, 0, 0);
+		DrawBox(p, x + ins, topY + 14 - i, 16 - ins * 2, 1, cBot, 0, 0);
+	}
+}
+
+/*
+ * Draws a rounded shoulder/trigger or pill chip body centered vertically on cy.
+ *
+ * Params:
+ *   pillShape - TRUE uses capsule corners (radius 4); FALSE uses shoulder corners (radius 2).
+ */
+static void DrawUiChipRoundedRect(
+	struct mPainter* p, int x, int cy, int w, int h,
+	bool pillShape, enum PoketopiaUiChipState state) {
+	if (w < 8 || h < 8) {
+		return;
+	}
+	uint32_t fill, rim, topB, botB, ink;
+	int yShift = 0;
+	bool shadow = false;
+	ResolveUiChipPalette(state, &fill, &rim, &topB, &botB, &ink, &yShift, &shadow);
+	(void) ink;
+
+	int topY = cy - h / 2 + yShift;
+	int c0 = pillShape ? 4 : 2;
+	int c1 = pillShape ? 2 : 1;
+	int c2 = pillShape ? 1 : 0;
+
+	/* Drop shadow shifted +1px down for raised DEFAULT state. */
+	if (shadow) {
+		for (int row = 0; row < h; ++row) {
+			int d = (row < h - 1 - row) ? row : (h - 1 - row);
+			int ins = (d == 0) ? c0 : ((d == 1) ? c1 : ((d == 2) ? c2 : 0));
+			if (w > ins * 2) {
+				DrawBox(p, x + ins, topY + row + 1, w - ins * 2, 1, POKE_UICHIP_SHADOW, 0, 0);
+			}
+		}
+	}
+
+	/* Crisp outer rim + charcoal fill + 1px inner top/bottom bevel. */
+	for (int row = 0; row < h; ++row) {
+		int d = (row < h - 1 - row) ? row : (h - 1 - row);
+		int ins = (d == 0) ? c0 : ((d == 1) ? c1 : ((d == 2) ? c2 : 0));
+		if (w <= ins * 2) {
+			continue;
+		}
+		DrawBox(p, x + ins, topY + row, w - ins * 2, 1, rim, 0, 0);
+		if (row == 0 || row == h - 1) {
+			continue;
+		}
+		int innerIns = ins + 1;
+		if (d == 1 && pillShape) {
+			innerIns = c0;
+		} else if (d == 1 && !pillShape) {
+			innerIns = c0;
+		}
+		if (w > innerIns * 2) {
+			uint32_t rFill = (row == 1) ? topB : ((row == h - 2) ? botB : fill);
+			DrawBox(p, x + innerIns, topY + row, w - innerIns * 2, 1, rFill, 0, 0);
+		}
+	}
+}
+
+/*
+ * Classifies a key token into its canonical controller button silhouette.
+ */
+static enum PoketopiaUiChipShape ClassifyUiChipToken(const char* token) {
+	if (!token || !token[0]) {
+		return POKE_UI_CHIP_PILL;
+	}
+	if (!strcmp(token, "A") || !strcmp(token, "B") || !strcmp(token, "X") || !strcmp(token, "Y")) {
+		return POKE_UI_CHIP_ROUND;
+	}
+	if (!strcmp(token, "L") || !strcmp(token, "R") || !strcmp(token, "ZL") || !strcmp(token, "ZR")) {
+		return POKE_UI_CHIP_SHOULDER;
+	}
+	if (!strcmp(token, "◀/▶") || !strcmp(token, "左右")) {
+		return POKE_UI_CHIP_ARROW_LR;
+	}
+	if (!strcmp(token, "◀") || !strcmp(token, "左")) {
+		return POKE_UI_CHIP_ARROW_L;
+	}
+	if (!strcmp(token, "▶") || !strcmp(token, "右")) {
+		return POKE_UI_CHIP_ARROW_R;
+	}
+	if (!strcmp(token, "十字")) {
+		return POKE_UI_CHIP_DPAD;
+	}
+	return POKE_UI_CHIP_PILL;
+}
+
+/*
+ * Draws (or only measures when draw == false) one unified high-contrast button
+ * chip vertically centered on cy.
+ *
+ * Params:
+ *   token - Key name (A/B/X/Y, L/R/ZL/ZR, START/SELECT/SEL/L3/F, ◀/▶, ◀, ▶, 十字).
+ *   state - Visual state (DEFAULT, PRESSED, DISABLED).
+ *   draw  - FALSE measures width without modifying the canvas.
+ *
+ * Returns:
+ *   Chip width in pixels (0 when token is NULL/empty).
+ */
+static int DrawUiButtonChip(
+	struct mPainter* p, int x, int cy,
+	const char* token, enum PoketopiaUiChipState state, bool draw) {
+	if (!token || !token[0]) {
+		return 0;
+	}
+	enum PoketopiaUiChipShape shape = ClassifyUiChipToken(token);
+	uint32_t fill, rim, topB, botB, ink;
+	int yShift = 0;
+	bool shadow = false;
+	ResolveUiChipPalette(state, &fill, &rim, &topB, &botB, &ink, &yShift, &shadow);
+
+	if (shape == POKE_UI_CHIP_ROUND) {
+		if (draw) {
+			DrawUiChipCircle16(p, x, cy, state);
+			DrawLabel(p, 7, ink, token, x + 8, cy + yShift - 1, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+		return 16;
+	}
+
+	if (shape == POKE_UI_CHIP_SHOULDER) {
+		bool twoChar = (token[1] != '\0');
+		int w = twoChar ? 28 : 22;
+		if (draw) {
+			DrawUiChipRoundedRect(p, x, cy, w, 15, false, state);
+			DrawLabel(p, 7, ink, token, x + w / 2, cy + yShift - 1, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+		return w;
+	}
+
+	if (shape == POKE_UI_CHIP_ARROW_LR) {
+		int w = 28;
+		if (draw) {
+			DrawUiChipRoundedRect(p, x, cy, w, 15, true, state);
+			DrawPixelTriArrow(p, x + 8, cy + yShift, -1, ink);
+			DrawBox(p, x + 13, cy + yShift - 2, 2, 5, (state == POKE_UI_CHIP_DISABLED) ? topB : 0xFF62B48Bu, 0, 0);
+			DrawPixelTriArrow(p, x + 20, cy + yShift, +1, ink);
+		}
+		return w;
+	}
+
+	if (shape == POKE_UI_CHIP_ARROW_L || shape == POKE_UI_CHIP_ARROW_R) {
+		int w = 18;
+		if (draw) {
+			DrawUiChipRoundedRect(p, x, cy, w, 15, true, state);
+			DrawPixelTriArrow(p, x + w / 2, cy + yShift, (shape == POKE_UI_CHIP_ARROW_L) ? -1 : +1, ink);
+		}
+		return w;
+	}
+
+	if (shape == POKE_UI_CHIP_DPAD) {
+		if (draw) {
+			int by = cy + yShift;
+			if (shadow) {
+				DrawBox(p, x + 4, by - 7, 8, 17, POKE_UICHIP_SHADOW, 0, 0);
+				DrawBox(p, x,     by - 3, 16, 8, POKE_UICHIP_SHADOW, 0, 0);
+			}
+			/* Bright outer rim cross */
+			DrawBox(p, x + 4, by - 8, 8, 16, rim, 0, 0);
+			DrawBox(p, x,     by - 4, 16, 8, rim, 0, 0);
+			/* Dark charcoal cross body */
+			DrawBox(p, x + 5, by - 7, 6, 14, fill, 0, 0);
+			DrawBox(p, x + 1, by - 3, 14, 6, fill, 0, 0);
+			/* High-contrast directional pips + subtle center hub */
+			uint32_t pipCol = (state == POKE_UI_CHIP_DISABLED) ? ink : 0xFFF6C038u;
+			DrawBox(p, x + 7, by - 6, 2, 2, pipCol, 0, 0);
+			DrawBox(p, x + 7, by + 4, 2, 2, pipCol, 0, 0);
+			DrawBox(p, x + 2, by - 1, 2, 2, pipCol, 0, 0);
+			DrawBox(p, x + 12, by - 1, 2, 2, pipCol, 0, 0);
+			DrawBox(p, x + 7, by - 1, 2, 2, topB, 0, 0);
+		}
+		return 16;
+	}
+
+	/* Functional / Stick pill: START, SELECT, SEL, L3/F, etc. */
+	const char* disp = token;
+	int pt = 6;
+	int tw = TextWidthPx(p, pt, disp);
+	int w = tw + 14;
+	if (w < 26) {
+		w = 26;
+	}
+	if (draw) {
+		DrawUiChipRoundedRect(p, x, cy, w, 15, true, state);
+		DrawLabel(p, pt, ink, disp, x + w / 2, cy + yShift - 1, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+	return w;
+}
+
+#define POKE_UIGUIDE_MAX_SEGMENTS 24
+
+struct PoketopiaUiGuideSegment {
+	bool isChip;
+	char text[64];
+	bool joinedPrev; /* TRUE for adjacent chips parsed from [A/B] or [R/SEL] */
+};
+
+/*
+ * Tokenizes a mixed prose + [TOKEN] guide string into ordered chip and text
+ * segments. Keeps compound single-button tokens ([L3/F], [◀/▶]) intact while
+ * splitting multi-key pairs ([A/B], [R/SEL]) into adjacent chips.
+ *
+ * Returns:
+ *   Number of parsed segments (at most POKE_UIGUIDE_MAX_SEGMENTS).
+ */
+static unsigned ParseUiChipGuideSegments(const char* spec, struct PoketopiaUiGuideSegment* out) {
+	if (!spec || !out) {
+		return 0;
+	}
+	unsigned count = 0;
+	const char* s = spec;
+	while (*s && count < POKE_UIGUIDE_MAX_SEGMENTS) {
+		while (*s == ' ') {
+			s++;
+		}
+		if (!*s) {
+			break;
+		}
+		if (*s == '[') {
+			const char* close = strchr(s, ']');
+			if (!close) {
+				break;
+			}
+			char group[48];
+			size_t glen = (size_t) (close - s - 1);
+			if (glen >= sizeof(group)) {
+				glen = sizeof(group) - 1;
+			}
+			memcpy(group, s + 1, glen);
+			group[glen] = '\0';
+
+			/* Preserve single physical/directional chips that naturally contain '/'. */
+			if (!strcmp(group, "L3/F") || !strcmp(group, "◀/▶")) {
+				out[count].isChip = true;
+				out[count].joinedPrev = false;
+				snprintf(out[count].text, sizeof(out[count].text), "%s", group);
+				count++;
+			} else {
+				char* tok = group;
+				bool firstInGroup = true;
+				while (tok && *tok && count < POKE_UIGUIDE_MAX_SEGMENTS) {
+					char* slash = strchr(tok, '/');
+					if (slash) {
+						*slash = '\0';
+					}
+					while (*tok == ' ') tok++;
+					size_t tl = strlen(tok);
+					while (tl > 0 && tok[tl - 1] == ' ') tok[--tl] = '\0';
+					if (tl > 0) {
+						out[count].isChip = true;
+						out[count].joinedPrev = !firstInGroup;
+						snprintf(out[count].text, sizeof(out[count].text), "%s", tok);
+						count++;
+						firstInGroup = false;
+					}
+					tok = slash ? (slash + 1) : NULL;
+				}
+			}
+			s = close + 1;
+		} else {
+			/* Consume plain text up to the next '[' or double-space item break. */
+			const char* end = s;
+			while (*end && *end != '[') {
+				if (end[0] == ' ' && end[1] == ' ') {
+					break;
+				}
+				end++;
+			}
+			size_t tlen = (size_t) (end - s);
+			while (tlen > 0 && s[tlen - 1] == ' ') {
+				tlen--;
+			}
+			if (tlen > 0) {
+				if (tlen >= sizeof(out[count].text)) {
+					tlen = sizeof(out[count].text) - 1;
+				}
+				out[count].isChip = false;
+				out[count].joinedPrev = false;
+				memcpy(out[count].text, s, tlen);
+				out[count].text[tlen] = '\0';
+				count++;
+			}
+			s = end;
+		}
+	}
+	return count;
+}
+
+/*
+ * Measures or renders parsed unified button-chip guide segments left-to-right.
+ */
+static int LayoutUiChipGuide(
+	struct mPainter* p,
+	const struct PoketopiaUiGuideSegment* segs, unsigned count,
+	int x, int cy, int pt, int itemGap, uint32_t textColor,
+	const char* pressedToken, const char* disabledToken, bool draw) {
+	int cx = x;
+	for (unsigned i = 0; i < count; ++i) {
+		if (i > 0) {
+			if (segs[i].isChip && segs[i].joinedPrev) {
+				cx += 2;
+			} else if (!segs[i].isChip && segs[i - 1].isChip) {
+				cx += 4;
+			} else if (segs[i].isChip && !segs[i - 1].isChip) {
+				size_t plen = strlen(segs[i - 1].text);
+				bool inlineDash = (plen >= 3u
+					&& (uint8_t) segs[i - 1].text[plen - 3u] == 0xE2u
+					&& (uint8_t) segs[i - 1].text[plen - 2u] == 0x80u
+					&& (uint8_t) segs[i - 1].text[plen - 1u] == 0x94u);
+				cx += inlineDash ? 5 : itemGap;
+			} else {
+				cx += itemGap;
+			}
+		}
+		if (segs[i].isChip) {
+			enum PoketopiaUiChipState st = POKE_UI_CHIP_DEFAULT;
+			if (disabledToken && !strcmp(segs[i].text, disabledToken)) {
+				st = POKE_UI_CHIP_DISABLED;
+			} else if (pressedToken && !strcmp(segs[i].text, pressedToken)) {
+				st = POKE_UI_CHIP_PRESSED;
+			}
+			cx += DrawUiButtonChip(p, cx, cy, segs[i].text, st, draw);
+		} else {
+			if (draw) {
+				DrawLabel(p, pt, textColor, segs[i].text, cx, cy, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+			cx += TextWidthPx(p, pt, segs[i].text);
+		}
+	}
+	return cx - x;
+}
+
+/*
+ * Draws a high-contrast unified button-chip guide strip, automatically shrinking
+ * inter-item gap and font size so it never overflows [x, maxRight].
+ *
+ * Params:
+ *   align         - mALIGN_LEFT starts at x; mALIGN_HCENTER centers within [x, maxRight].
+ *   pressedToken  - Optional token name rendered in POKE_UI_CHIP_PRESSED (may be NULL).
+ *   disabledToken - Optional token name rendered in POKE_UI_CHIP_DISABLED (may be NULL).
+ */
+static void DrawUiChipGuide(
+	struct mPainter* p, const char* spec,
+	int x, int cy, int maxRight,
+	uint32_t textColor, int basePt, enum mAlignment align,
+	const char* pressedToken, const char* disabledToken) {
+	struct PoketopiaUiGuideSegment segs[POKE_UIGUIDE_MAX_SEGMENTS];
+	unsigned count = ParseUiChipGuideSegments(spec, segs);
+	if (count == 0) {
+		return;
+	}
+	static const int sGaps[] = { 12, 9, 6, 4 };
+	int pt = basePt;
+	int gap = sGaps[0];
+	int width = 0;
+	bool fits = false;
+	for (int ptStep = 0; ptStep < 2 && !fits; ++ptStep) {
+		pt = basePt - ptStep;
+		if (pt < 6) {
+			pt = 6;
+		}
+		for (size_t g = 0; g < sizeof(sGaps) / sizeof(sGaps[0]); ++g) {
+			gap = sGaps[g];
+			width = LayoutUiChipGuide(p, segs, count, x, cy, pt, gap, textColor, pressedToken, disabledToken, false);
+			if (x + width <= maxRight) {
+				fits = true;
+				break;
+			}
+		}
+	}
+	int startX = x;
+	if ((align & mALIGN_HCENTER) && width < maxRight - x) {
+		startX = x + (maxRight - x - width) / 2;
+	}
+	LayoutUiChipGuide(p, segs, count, startX, cy, pt, gap, textColor, pressedToken, disabledToken, true);
+}
+
 static unsigned CountActiveMons(const struct PoketopiaPreviewMon* party) {
 	unsigned count = 0;
 	for (int i = 0; i < 6; ++i) {
@@ -5406,79 +5996,85 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 	bool isDoubles = (pkt->isDoubles != 0);
 	bool bagOn = (pkt->bagEnabled != 0);
 	bool canForfeit = ((pkt->uiFlags & POKE_BATTLE_UI_FLAG_CAN_FORFEIT) != 0);
+	bool surrPressed = ((ext->vkeys & POKE_EXT_VKEY_SURRENDER) != 0) || (pkt->surrenderHoldPct > 0);
+	bool zlPressed = ((ext->vkeys & POKE_EXT_VKEY_ZL) != 0);
 	const char* surrenderVerb = isWild ? "逃げる" : "降参";
 
 	/* =====================================================================
-	 * 1. Top Slim HUD Bar (y=0..28): Top-Left Surrender Chip + Battle Info + [ZL]
+	 * 1. Top Slim HUD Bar (strictly y=0..27; never intrudes on y=28+ healthboxes)
+	 *    Slanted high-contrast slabs (id=89 inspired) + unified button chips.
 	 * ===================================================================== */
 	DrawBox(&painter, 0, 0, POKE_EXT_WIDTH, 28, 0xFF1F6B58u, 0, 0);
-	DrawBox(&painter, 0, 26, POKE_EXT_WIDTH, 2, 0xFF62B48Bu, 0, 0);
+	DrawBox(&painter, 0, 26, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
+	DrawBox(&painter, 0, 27, POKE_EXT_WIDTH, 1, 0xFF124136u, 0, 0);
 
 	if (canForfeit && pkt->surrenderHoldPct > 0) {
-		/* Hold gauge expands cleanly INSIDE top bar (zero overlap with opponent healthbox!) */
+		/* Hold gauge expands cleanly INSIDE top bar (y=2..24, zero healthbox overlap) */
 		uint8_t pct = (pkt->surrenderHoldPct <= 100u) ? pkt->surrenderHoldPct : 100u;
-		DrawBox(&painter, 8, 2, 388, 22, 0xFF154E40u, 0xFFF06824u, 2);
-		int fillW = (int) ((384u * pct) / 100u);
-		if (fillW > 0) {
-			DrawBox(&painter, 10, 4, fillW, 18, 0xFFB8564Eu, 0, 0);
-		}
-		DrawBox(&painter, 12, 5, 34, 16, 0xFF103B30u, 0xFFF6C038u, 1);
-		DrawLabel(&painter, 7, 0xFFF6C038u, "L3/F", 29, 13, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawSlantedSlab(&painter, 0, 2, 412, 22, 0, -10, 0xFF143F34u, 0xFFF06824u, 0xFF285F4Fu);
+		int fillW = (int) ((398u * pct) / 100u);
+		DrawSlantedProgressFill(&painter, 0, 2, 412, 22, 0, -10, fillW, 0xFFB8564Eu);
+		int chipW = DrawUiButtonChip(&painter, 10, 13, "L3/F", POKE_UI_CHIP_PRESSED, true);
 		char holdBuf[64];
 		snprintf(holdBuf, sizeof(holdBuf), "%s %u%%  %s",
 			surrenderVerb, (unsigned) pct,
 			(pkt->surrenderMode == 1u) ? "長押しで確定..." : "長押しで確認を開く...");
-		DrawLabel(&painter, 8, 0xFFFFFFFFu, holdBuf, 52, 13, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(&painter, 8, 0xFFFFFFFFu, holdBuf, 10 + chipW + 8, 13, mALIGN_LEFT | mALIGN_VCENTER);
 	} else {
-		/* Compact Top-Left Surrender / Run Button Chip (hidden in non-forfeitable battles) */
+		/* Top-Left Slanted Surrender / Run Slab (hidden in non-forfeitable battles) */
 		if (canForfeit) {
-			DrawBox(&painter, 8, 2, 140, 22, 0xFF175546u, 0xFF62B48Bu, 1);
-			DrawBox(&painter, 12, 5, 34, 16, 0xFF103B30u, 0xFF62B48Bu, 1);
-			DrawLabel(&painter, 7, 0xFFF6C038u, "L3/F", 29, 13, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawSlantedSlab(&painter, 0, 2, 162, 22, 0, -10, 0xFF143F34u, 0xFF62B48Bu, 0xFF296253u);
+			DrawBox(&painter, 0, 3, 4, 20, 0xFFB8564Eu, 0, 0);
+			int chipW = DrawUiButtonChip(
+				&painter, 10, 13, "L3/F",
+				surrPressed ? POKE_UI_CHIP_PRESSED : POKE_UI_CHIP_DEFAULT, true);
 			char chipBuf[24];
 			if (pkt->surrenderMode == 0u) {
 				snprintf(chipBuf, sizeof(chipBuf), "%s", surrenderVerb);
 			} else {
 				snprintf(chipBuf, sizeof(chipBuf), "%s(長押)", surrenderVerb);
 			}
-			DrawLabel(&painter, 8, 0xFFFFFFFFu, chipBuf, 52, 13, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(&painter, 8, 0xFFFFFFFFu, chipBuf, 10 + chipW + 6, 13, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
-		/* Center Battle Format & Turn Badge */
+		/* Center Battle Format & Turn Parallelogram Slab */
 		char fmtBuf[48];
 		snprintf(fmtBuf, sizeof(fmtBuf), "%s  第%uターン",
 			isDoubles ? "ダブルバトル" : (isWild ? "野生バトル" : "シングルバトル"),
 			(unsigned) (pkt->turnNumber > 0 ? pkt->turnNumber : 1u));
-		DrawBox(&painter, 158, 3, 184, 20, 0xFF175546u, 0xFF62B48Bu, 1);
-		DrawLabel(&painter, 8, 0xFFEAF7EEu, fmtBuf, 250, 13, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawSlantedSlab(&painter, 166, 2, 192, 22, -10, -10, 0xFF164A3Du, 0xFF62B48Bu, 0xFF2B6958u);
+		DrawLabel(&painter, 8, 0xFFEFF7F1u, fmtBuf, 257, 13, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		/* Remaining Party Count Pill (trainer/colosseum battles) */
+		/* Remaining Party Count Parallelogram Slab (trainer/colosseum battles) */
 		if (!isWild && pkt->oppTotalCount > 0) {
 			char remBuf[64];
 			snprintf(remBuf, sizeof(remBuf), "自分 残%u/%u体  vs  相手 残%u/%u体",
 				(unsigned) pkt->playerAliveCount, (unsigned) pkt->playerTotalCount,
 				(unsigned) pkt->oppAliveCount, (unsigned) pkt->oppTotalCount);
-			DrawBox(&painter, 350, 3, 212, 20, 0xFF175546u, 0xFF62B48Bu, 1);
-			DrawLabel(&painter, 8, 0xFFEAF7EEu, remBuf, 456, 13, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawSlantedSlab(&painter, 362, 2, 202, 22, -10, -10, 0xFF164A3Du, 0xFF62B48Bu, 0xFF2B6958u);
+			DrawLabel(&painter, 8, 0xFFEFF7F1u, remBuf, 458, 13, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 	}
 
-	/* Top-Right [ZL] 場の状態 Auxiliary Chip */
-	DrawBox(&painter, 572, 2, 140, 22, 0xFF175546u, 0xFF62B48Bu, 1);
-	DrawBox(&painter, 576, 5, 26, 16, 0xFF103B30u, 0xFFF6C038u, 1);
-	DrawLabel(&painter, 7, 0xFFF6C038u, "ZL", 589, 13, mALIGN_HCENTER | mALIGN_VCENTER);
-	DrawLabel(&painter, 8, 0xFFFFFFFFu, "場の状態", 608, 13, mALIGN_LEFT | mALIGN_VCENTER);
+	/* Top-Right Slanted [ZL] 場の状態 Slab */
+	DrawSlantedSlab(&painter, 576, 2, 144, 22, -10, 0, 0xFF143F34u, 0xFF62B48Bu, 0xFF296253u);
+	{
+		int zlW = DrawUiButtonChip(
+			&painter, 588, 13, "ZL",
+			zlPressed ? POKE_UI_CHIP_PRESSED : POKE_UI_CHIP_DEFAULT, true);
+		DrawLabel(&painter, 8, 0xFFFFFFFFu, "場の状態", 588 + zlW + 6, 13, mALIGN_LEFT | mALIGN_VCENTER);
+	}
 
 	/* =====================================================================
 	 * 2. Bottom Emerald Command Dock (y=349..480, 131px)
 	 * ===================================================================== */
-	DrawBox(&painter, 0, 349, POKE_EXT_WIDTH, 109, 0xFF3A8B70u, 0, 0);
-	for (int sy = 351; sy < 458; sy += 12) {
+	DrawBox(&painter, 0, 349, POKE_EXT_WIDTH, 107, 0xFF3A8B70u, 0, 0);
+	for (int sy = 351; sy < 456; sy += 12) {
 		DrawBox(&painter, 0, sy, POKE_EXT_WIDTH, 5, 0xFF348168u, 0, 0);
 	}
 	DrawBox(&painter, 0, 349, POKE_EXT_WIDTH, 2, 0xFF62B48Bu, 0, 0);
 
-	const char* footerText = "[十字] 選択   [A] 決定   [ZL] 場の状態";
+	const char* footerText = "[十字] 選択  [A] 決定  [ZL] 場の状態";
 	uint8_t actSlot = (pkt->actingSlot < 2u) ? pkt->actingSlot : 0u;
 	const struct PoketopiaBattleUiSlot* actMon = &pkt->battlers[actSlot];
 
@@ -5526,9 +6122,11 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			}
 		}
 
-		/* Aux [ZL] Field HUD chip inside bottom of acting context card */
+		/* Aux [ZL] Field HUD bar inside bottom of acting context card (unified chip) */
 		DrawBox(&painter, 20, 425, infoW - 18, 22, 0xFF1F6B58u, 0xFF62B48Bu, 1);
-		DrawLabel(&painter, 8, 0xFFFFFFFFu, "[ZL] 場の状態を確認", 20 + (infoW - 18) / 2, 436, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawUiChipGuide(&painter, "[ZL] 場の状態を確認",
+			24, 436, 20 + infoW - 22, 0xFFFFFFFFu, 8, mALIGN_HCENTER,
+			zlPressed ? "ZL" : NULL, NULL);
 
 		char partySub[32];
 		snprintf(partySub, sizeof(partySub), "交代・控え (残%u/%u)",
@@ -5545,8 +6143,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fFight ? 3u : 2u, true,
 				fFight ? 0xFFF06824u : 0xFF217A63u);
 			if (fFight) {
-				DrawBox(&painter, 480, 365, 26, 20, 0xFFF06824u, 0, 0);
-				DrawLabel(&painter, 8, 0xFFFFFFFFu, "A", 493, 375, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawUiButtonChip(&painter, 492, 372, "A", POKE_UI_CHIP_DEFAULT, true);
 			}
 			DrawLabel(&painter, 17, 0xFF343836u, "戦う", 282, 396, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawLabel(&painter, 8, 0xFF60726Bu, "技を選んで攻撃する", 282, 430, mALIGN_LEFT | mALIGN_VCENTER);
@@ -5557,8 +6154,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fMon ? 3u : 2u, true,
 				fMon ? 0xFFF06824u : 0xFF217A63u);
 			if (fMon) {
-				DrawBox(&painter, 674, 365, 26, 20, 0xFFF06824u, 0, 0);
-				DrawLabel(&painter, 8, 0xFFFFFFFFu, "A", 687, 375, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawUiButtonChip(&painter, 684, 372, "A", POKE_UI_CHIP_DEFAULT, true);
 			}
 			DrawLabel(&painter, 13, 0xFF343836u, "ポケモン", 550, 396, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawLabel(&painter, 8, 0xFF60726Bu, partySub, 550, 430, mALIGN_LEFT | mALIGN_VCENTER);
@@ -5583,6 +6179,9 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fFight ? 0xFFF06824u : 0xFFA7C7B7u,
 				fFight ? 3u : 2u, true,
 				fFight ? 0xFFF06824u : 0xFF217A63u);
+			if (fFight) {
+				DrawUiButtonChip(&painter, 416, 372, "A", POKE_UI_CHIP_DEFAULT, true);
+			}
 			DrawLabel(&painter, 16, 0xFF343836u, "戦う", 260, 396, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawLabel(&painter, 8, 0xFF60726Bu, "技を選んで攻撃", 260, 430, mALIGN_LEFT | mALIGN_VCENTER);
 
@@ -5591,6 +6190,9 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fMon ? 0xFFF06824u : 0xFFA7C7B7u,
 				fMon ? 3u : 2u, true,
 				fMon ? 0xFFF06824u : 0xFF217A63u);
+			if (fMon) {
+				DrawUiButtonChip(&painter, 550, 372, "A", POKE_UI_CHIP_DEFAULT, true);
+			}
 			DrawLabel(&painter, 12, 0xFF343836u, "ポケモン", 518, 396, mALIGN_HCENTER | mALIGN_VCENTER);
 			DrawLabel(&painter, 7, 0xFF60726Bu, "交代・確認", 518, 428, mALIGN_HCENTER | mALIGN_VCENTER);
 
@@ -5599,6 +6201,9 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fBag ? 0xFFF06824u : 0xFFA7C7B7u,
 				fBag ? 3u : 2u, true,
 				fBag ? 0xFFF06824u : 0xFF217A63u);
+			if (fBag) {
+				DrawUiButtonChip(&painter, 684, 372, "A", POKE_UI_CHIP_DEFAULT, true);
+			}
 			DrawLabel(&painter, 12, 0xFF343836u, "バッグ", 652, 396, mALIGN_HCENTER | mALIGN_VCENTER);
 			DrawLabel(&painter, 7, 0xFF60726Bu, "道具を使う", 652, 428, mALIGN_HCENTER | mALIGN_VCENTER);
 
@@ -5621,6 +6226,9 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fFight ? 0xFFF06824u : 0xFFA7C7B7u,
 				fFight ? 3u : 2u, true,
 				fFight ? 0xFFF06824u : 0xFF217A63u);
+			if (fFight) {
+				DrawUiButtonChip(&painter, 396, 372, "A", POKE_UI_CHIP_DEFAULT, true);
+			}
 			DrawLabel(&painter, 16, 0xFF343836u, "戦う", 260, 396, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawLabel(&painter, 8, 0xFF60726Bu, "技を選ぶ", 260, 430, mALIGN_LEFT | mALIGN_VCENTER);
 
@@ -5629,6 +6237,9 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fMon ? 0xFFF06824u : 0xFFA7C7B7u,
 				fMon ? 3u : 2u, true,
 				fMon ? 0xFFF06824u : 0xFF217A63u);
+			if (fMon) {
+				DrawUiButtonChip(&painter, 536, 372, "A", POKE_UI_CHIP_DEFAULT, true);
+			}
 			DrawLabel(&painter, 12, 0xFF343836u, "ポケモン", 501, 396, mALIGN_HCENTER | mALIGN_VCENTER);
 			DrawLabel(&painter, 7, 0xFF60726Bu, "交代・確認", 501, 428, mALIGN_HCENTER | mALIGN_VCENTER);
 
@@ -5639,7 +6250,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fBag ? 0xFFF06824u : 0xFF217A63u);
 			DrawLabel(&painter, 11, 0xFF343836u, "バッグ", 592, 378, mALIGN_LEFT | mALIGN_VCENTER);
 			if (fBag) {
-				DrawLabel(&painter, 8, 0xFFF06824u, "[A]", 700, 378, mALIGN_RIGHT | mALIGN_VCENTER);
+				DrawUiButtonChip(&painter, 684, 378, "A", POKE_UI_CHIP_DEFAULT, true);
 			}
 
 			DrawBevelCard(&painter, 572, 407, 138, 46,
@@ -5649,7 +6260,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				fRun ? 0xFFF06824u : 0xFFB8564Eu);
 			DrawLabel(&painter, 11, 0xFF343836u, "逃げる", 592, 430, mALIGN_LEFT | mALIGN_VCENTER);
 			if (fRun) {
-				DrawLabel(&painter, 8, 0xFFF06824u, "[A]", 700, 430, mALIGN_RIGHT | mALIGN_VCENTER);
+				DrawUiButtonChip(&painter, 684, 430, "A", POKE_UI_CHIP_DEFAULT, true);
 			}
 
 			footerText = (pkt->uiFlags & POKE_BATTLE_UI_FLAG_LAST_BALL_OK)
@@ -5657,7 +6268,11 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				: "[十字] 選択  [A] 決定  [ZL] 場の状態  [L3/F] 逃げる";
 		}
 	} else if (pkt->phase == POKE_BATTLE_UI_PHASE_MOVE) {
-		/* 2x2 Move Cards (x=10..514, each 248x47) */
+		/*
+		 * 2x2 Move Cards (x=10..514, each 248x47):
+		 * Thick left type-color band (12px) + bright cream/white body surface
+		 * (id=89 inspired) with #F06824 focus border and measured 14-char fit.
+		 */
 		for (unsigned m = 0; m < 4u; ++m) {
 			const struct PoketopiaBattleUiMove* mv = &pkt->moves[m];
 			int col = (int) (m & 1u);
@@ -5676,22 +6291,38 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 
 			uint8_t tIdx = (mv->type < 21u) ? mv->type : 10u;
 			uint32_t tBg = sTypes[tIdx].bg;
-			DrawBevelCard(&painter, mx, my, mw, mh,
-				focused ? 0xFFFFF8DFu : 0xFFFFFFFFu,
-				focused ? 0xFFF06824u : 0xFFA7C7B7u,
-				focused ? 3u : 1u, true, tBg);
+			bool noPp = (mv->pp == 0u);
+			unsigned bw = focused ? 3u : 1u;
+			int ins = (int) bw;
+			uint32_t bodyFill = focused ? 0xFFFFF8E4u : (noPp ? 0xFFEFF4F1u : 0xFFFFFFFFu);
+			uint32_t borderCol = focused ? 0xFFF06824u : 0xFF8EB3A0u;
 
-			/* Line 1: Japanese Move Name (14-char safe auto-size) + Type Badge */
+			DrawBox(&painter, mx, my, mw, mh, bodyFill, borderCol, bw);
+			/* Crisp inner bevel on bright card body */
+			DrawBox(&painter, mx + ins, my + ins, mw - ins * 2, 1, 0xFFFFFFFFu, 0, 0);
+			DrawBox(&painter, mx + ins, my + mh - ins - 1, mw - ins * 2, 1, 0xFFD6E5DDu, 0, 0);
+			/* Thick solid type-color left band (12px) + subtle separator line */
+			int bandW = 12;
+			DrawBox(&painter, mx + ins, my + ins, bandW, mh - ins * 2, tBg, 0, 0);
+			DrawBox(&painter, mx + ins + bandW, my + ins, 1, mh - ins * 2, 0xFFC5D9CEu, 0, 0);
+
+			/* Line 1: Japanese Move Name (pixel-measured 14-char safe) + Type Badge */
 			char mvBuf[48];
 			const char* mvName = LookupName(mvTable, sMoveNamesFallback,
 				sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]),
 				mv->move, mvBuf, sizeof(mvBuf), "MOVE");
-			int namePt = (strlen(mvName) > 30u) ? 8 : 9;
-			DrawLabel(&painter, namePt, 0xFF343836u, mvName, mx + 12, my + 14, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawTypeBadge(&painter, mx + mw - 62, my + 5, 56, 17, mv->type, NULL, 0);
+			int nameX = mx + ins + bandW + 6;
+			int badgeX = mx + mw - 60;
+			int nameMaxW = badgeX - nameX - 4;
+			int namePt = 9;
+			while (namePt > 6 && TextWidthPx(&painter, namePt, mvName) > nameMaxW) {
+				namePt--;
+			}
+			DrawLabel(&painter, namePt, noPp ? 0xFF6B7B74u : 0xFF202624u, mvName, nameX, my + 14, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawTypeBadge(&painter, badgeX, my + 5, 54, 17, mv->type, NULL, 0);
 
 			/* Line 2: Category badge + Power + Acc + Singles Eff + PP */
-			DrawBattleCatMiniBadge(&painter, mx + 12, my + 26, 20, 15, mv->category);
+			DrawBattleCatMiniBadge(&painter, nameX, my + 26, 20, 15, mv->category);
 
 			char statBuf[32];
 			char pwrStr[8], accStr[8];
@@ -5706,22 +6337,22 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 				snprintf(accStr, sizeof(accStr), "%u", (unsigned) mv->accuracy);
 			}
 			snprintf(statBuf, sizeof(statBuf), "威%s 命%s", pwrStr, accStr);
-			DrawLabel(&painter, 7, 0xFF60726Bu, statBuf, mx + 36, my + 34, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF343836u, statBuf, nameX + 24, my + 34, mALIGN_LEFT | mALIGN_VCENTER);
 
 			if (!isDoubles && mv->effVsOpp0 != POKE_EFF_NONE) {
 				bool opp0Hidden = (pkt->battlers[2].typeDisplayPolicy != POKE_TYPE_DISPLAY_PUBLIC);
-				DrawBattleEffChip(&painter, mx + 126, my + 26, 42, 15, mv->effVsOpp0, opp0Hidden);
+				DrawBattleEffChip(&painter, mx + 126, my + 26, 40, 15, mv->effVsOpp0, opp0Hidden);
 			}
 
 			char ppBuf[16];
 			snprintf(ppBuf, sizeof(ppBuf), "PP %u/%u", (unsigned) mv->pp, (unsigned) mv->maxPp);
-			uint32_t ppCol = 0xFF343836u;
+			uint32_t ppCol = 0xFF262E2Bu;
 			if (mv->pp == 0u) {
 				ppCol = 0xFFC83E32u;
 			} else if (mv->maxPp > 0u && mv->pp * 4u <= mv->maxPp) {
 				ppCol = 0xFFD97706u;
 			}
-			DrawLabel(&painter, 8, ppCol, ppBuf, mx + mw - 8, my + 34, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabel(&painter, 8, ppCol, ppBuf, mx + mw - 7, my + 34, mALIGN_RIGHT | mALIGN_VCENTER);
 		}
 
 		/* Right Panel: Multi-Gimmick Candidates & Public Type Matchup (x=520..710) */
@@ -5811,24 +6442,30 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 		/* Target Select Phase (TARGET_SINGLE / TARGET_MULTI / TARGET_ALL_FIELD) */
 		const struct PoketopiaBattleUiMove* fm = &pkt->moves[(pkt->moveCursor < 4u) ? pkt->moveCursor : 0u];
 		uint8_t tIdx = (fm->type < 21u) ? fm->type : 10u;
-		DrawBevelCard(&painter, 10, 354, 224, 98, 0xFFEFF7F1u, 0xFF154E40u, 2, true, sTypes[tIdx].bg);
+		DrawBox(&painter, 10, 354, 224, 98, 0xFFFFFBF0u, 0xFF154E40u, 2);
+		DrawBox(&painter, 12, 356, 12, 94, sTypes[tIdx].bg, 0, 0);
+		DrawBox(&painter, 24, 356, 1, 94, 0xFFC5D9CEu, 0, 0);
 
 		char mvBuf[48];
 		const char* mvName = LookupName(mvTable, sMoveNamesFallback,
 			sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]),
 			fm->move, mvBuf, sizeof(mvBuf), "MOVE");
-		DrawLabel(&painter, 8, 0xFF60726Bu, "対象を選択", 22, 368, mALIGN_LEFT | mALIGN_VCENTER);
-		DrawLabel(&painter, (strlen(mvName) > 30u) ? 8 : 10, 0xFF343836u, mvName, 22, 390, mALIGN_LEFT | mALIGN_VCENTER);
-		DrawTypeBadge(&painter, 22, 408, 56, 17, fm->type, NULL, 0);
-		DrawBattleCatMiniBadge(&painter, 84, 409, 20, 15, fm->category);
+		int tNamePt = 10;
+		while (tNamePt > 7 && TextWidthPx(&painter, tNamePt, mvName) > 196) {
+			tNamePt--;
+		}
+		DrawLabel(&painter, 8, 0xFF60726Bu, "対象を選択", 30, 368, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(&painter, tNamePt, 0xFF202624u, mvName, 30, 390, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawTypeBadge(&painter, 30, 406, 54, 17, fm->type, NULL, 0);
+		DrawBattleCatMiniBadge(&painter, 88, 407, 20, 15, fm->category);
 		if (pkt->gimmickArmed && pkt->selectedGimmick >= 1u && pkt->selectedGimmick <= 5u) {
 			char gTmp[24], gDisp[32];
 			const char* gRaw = BattleUiGimmickLabel(pkt->selectedGimmick, pkt->actingTeraType, gTmp, sizeof(gTmp));
 			snprintf(gDisp, sizeof(gDisp), "★%s", gRaw);
-			DrawBox(&painter, 110, 408, 114, 17, 0xFFF6C038u, 0xFFF06824u, 1);
-			DrawLabel(&painter, 7, 0xFF2B1900u, gDisp, 167, 416, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawBox(&painter, 114, 406, 112, 17, 0xFFF6C038u, 0xFFF06824u, 1);
+			DrawLabel(&painter, 7, 0xFF2B1900u, gDisp, 170, 414, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
-		DrawLabel(&painter, 7, 0xFF60726Bu, "[A] でこの対象へ攻撃", 22, 439, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawUiChipGuide(&painter, "[A] この対象へ攻撃", 30, 437, 228, 0xFF343836u, 7, mALIGN_LEFT, NULL, NULL);
 
 		/* 2x2 Field Target Map: Top=[2:OppL, 3:OppR], Bottom=[0:PlayerL, 1:PlayerR] */
 		static const uint8_t sGridSlots[4] = { 2u, 3u, 0u, 1u };
@@ -5887,18 +6524,22 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 		}
 
 		footerText = canForfeit
-			? "[十字] 対象切替  [A] 攻撃確定  [B] 技選択へ戻る  [ZL] 場の状態  [L3/F] 降参"
-			: "[十字] 対象切替  [A] 攻撃確定  [B] 技選択へ戻る  [ZL] 場の状態";
+			? "[十字] 対象切替  [A] 攻撃確定  [B] 戻る  [ZL] 場の状態  [L3/F] 降参"
+			: "[十字] 対象切替  [A] 攻撃確定  [B] 戻る  [ZL] 場の状態";
 	}
 
-	/* Bottom Footer Strip (y=458..480) */
-	DrawBox(&painter, 0, 458, POKE_EXT_WIDTH, 22, 0xFF1F6B58u, 0, 0);
-	DrawBox(&painter, 0, 458, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
-	DrawLabel(&painter, 7, 0xFFEAF7EEu, footerText, 14, 469, mALIGN_LEFT | mALIGN_VCENTER);
+	/* Bottom Footer Strip (y=456..480, 24px height for 16px unified chips) */
+	DrawBox(&painter, 0, 456, POKE_EXT_WIDTH, 24, 0xFF1F6B58u, 0, 0);
+	DrawBox(&painter, 0, 456, POKE_EXT_WIDTH, 1, 0xFF62B48Bu, 0, 0);
+	DrawUiChipGuide(
+		&painter, footerText, 12, 468, POKE_EXT_WIDTH - 12,
+		0xFFEAF7EEu, 7, mALIGN_LEFT,
+		surrPressed ? "L3/F" : (zlPressed ? "ZL" : NULL),
+		NULL);
 
 	/* =====================================================================
 	 * 3. Surrender Confirmation Dialog Modal (Fixed Left=YES / Right=NO)
-	 *    - Initial cursor 0 (unselected): neither button highlighted, A ignored
+	 *    - Initial cursor 0 (unselected): neither button highlighted, A disabled
 	 *    - Cursor 1 (Left = はい): ONLY はい turns coral warning (#B8564E)!
 	 *    - Cursor 2 (Right = いいえ): neutral calm Emerald pine border (NO warning color)
 	 * ===================================================================== */
@@ -5909,34 +6550,40 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 		int dx = 152, dy = 138, dw = 416, dh = 204;
 		DrawBevelCard(&painter, dx, dy, dw, dh, 0xFFEFF7F1u, 0xFF154E40u, 3, true, 0);
 		DrawBox(&painter, dx + 3, dy + 3, dw - 6, 36, 0xFF1F6B58u, 0, 0);
-		DrawBox(&painter, dx + 3, dy + 3, 6, 36, 0xFFB8564Eu, 0, 0);
+		DrawSlantedSlab(&painter, dx + 3, dy + 3, 18, 36, 0, -8, 0xFFB8564Eu, 0, 0);
 		DrawBox(&painter, dx + 3, dy + 39, dw - 6, 2, 0xFF62B48Bu, 0, 0);
 
 		DrawLabel(&painter, 11, 0xFFFFFFFFu,
 			isWild ? "逃げる確認" : "降参の確認",
-			dx + 18, dy + 21, mALIGN_LEFT | mALIGN_VCENTER);
+			dx + 28, dy + 21, mALIGN_LEFT | mALIGN_VCENTER);
 
 		DrawLabel(&painter, 12, 0xFF343836u,
 			isWild ? "野生のポケモンから逃げますか？" : "この対戦を降参しますか？",
-			dx + dw / 2, dy + 74, mALIGN_HCENTER | mALIGN_VCENTER);
+			dx + dw / 2, dy + 72, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* subHint = "左右キーで「はい」または「いいえ」を選んでください";
-		uint32_t subCol = 0xFF60726Bu;
-		const char* dlgFoot = "[◀] はい   [▶] いいえ   [B] キャンセル (未選択時はA無効)";
+		const char* dlgFoot = "[◀] はい  [▶] いいえ  [B] キャンセル  [A] 無効";
+		const char* dlgDisTok = "A";
 		if (pkt->surrenderCursor == 1u) {
-			subHint = isWild
-				? "「はい」を選択中 — [A] で逃げます"
-				: "「はい」を選択中 — [A] で降参を実行します";
-			subCol = 0xFFB8564Eu;
+			DrawUiChipGuide(
+				&painter,
+				isWild ? "「はい」を選択中 —  [A] で逃げます" : "「はい」を選択中 —  [A] で降参を実行します",
+				dx + 16, dy + 101, dx + dw - 16, 0xFFB8564Eu, 8, mALIGN_HCENTER, NULL, NULL);
 			dlgFoot = isWild
-				? "[◀/▶] 切替   [A] 逃げる   [B] キャンセル"
-				: "[◀/▶] 切替   [A] 降参する   [B] キャンセル";
+				? "[◀/▶] 切替  [A] 逃げる  [B] キャンセル"
+				: "[◀/▶] 切替  [A] 降参する  [B] キャンセル";
+			dlgDisTok = NULL;
 		} else if (pkt->surrenderCursor == 2u) {
-			subHint = "「いいえ」を選択中 — [A] または [B] で戻ります";
-			subCol = 0xFF1F6B58u;
-			dlgFoot = "[◀/▶] 切替   [A/B] キャンセル";
+			DrawUiChipGuide(
+				&painter,
+				"「いいえ」を選択中 —  [A/B] で戻ります",
+				dx + 16, dy + 101, dx + dw - 16, 0xFF1F6B58u, 8, mALIGN_HCENTER, NULL, NULL);
+			dlgFoot = "[◀/▶] 切替  [A/B] キャンセル";
+			dlgDisTok = NULL;
+		} else {
+			DrawLabel(&painter, 8, 0xFF60726Bu,
+				"左右キーで「はい」または「いいえ」を選んでください",
+				dx + dw / 2, dy + 101, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
-		DrawLabel(&painter, 8, subCol, subHint, dx + dw / 2, dy + 102, mALIGN_HCENTER | mALIGN_VCENTER);
 
 		int yx = dx + 28, yy = dy + 122, bw = 168, bh = 46;
 		int nx = dx + 220, ny = dy + 122;
@@ -5961,7 +6608,10 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 		}
 
 		DrawBox(&painter, dx + 3, dy + dh - 28, dw - 6, 25, 0xFFDFECE4u, 0, 0);
-		DrawLabel(&painter, 7, 0xFF343836u, dlgFoot, dx + dw / 2, dy + dh - 16, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawUiChipGuide(
+			&painter, dlgFoot,
+			dx + 12, dy + dh - 16, dx + dw - 12,
+			0xFF343836u, 7, mALIGN_HCENTER, NULL, dlgDisTok);
 	}
 }
 
