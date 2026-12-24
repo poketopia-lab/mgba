@@ -26,6 +26,7 @@ import argparse
 import csv
 import os
 import re
+import shutil
 import subprocess
 import sys
 import urllib.request
@@ -709,6 +710,16 @@ def main() -> int:
     hold_src = emerald / "graphics" / "party_menu" / "hold_icons.png"
     export_gba_sprite(hold_src, out_dir / "hold_icon.png", (0, 0, 8, 8))
 
+    # Sync authored Stadium HPT8 UI sprites from tools/poketopia_assets/ui/ into out_dir/ui/.
+    ui_src_dir = Path(__file__).resolve().parent / "ui"
+    ui_copied = 0
+    if ui_src_dir.is_dir():
+        ui_dst_dir = out_dir / "ui"
+        ui_dst_dir.mkdir(parents=True, exist_ok=True)
+        for png in sorted(ui_src_dir.glob("*.png")):
+            shutil.copy2(png, ui_dst_dir / png.name)
+            ui_copied += 1
+
     print("[6/6] Writing UTF-8 TSV Japanese name tables...", flush=True)
     write_tsv(out_dir / "names_species.tsv", species_names_out)
     write_tsv(out_dir / "names_items.tsv", item_names_out)
@@ -721,7 +732,8 @@ def main() -> int:
         f"  species:   {len(species_names_out)} names, {icons_ok} icons (32x32), {fronts_ok} fronts (64x64)\n"
         f"  items:     {len(item_names_out)} names, {items_ok} icons (24x24)\n"
         f"  abilities: {len(ability_names_out)} names\n"
-        f"  moves:     {len(move_names_out)} names",
+        f"  moves:     {len(move_names_out)} names\n"
+        f"  ui_pngs:   {ui_copied} files",
         flush=True,
     )
     return 0

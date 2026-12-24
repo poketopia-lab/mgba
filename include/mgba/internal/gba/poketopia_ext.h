@@ -669,6 +669,13 @@ enum PoketopiaBattleUiTargetClass {
 	POKE_TARGET_FIELD = 5,
 };
 
+enum PoketopiaPartyBallState {
+	POKE_BALL_EMPTY = 0,
+	POKE_BALL_ALIVE = 1,
+	POKE_BALL_STATUS = 2,
+	POKE_BALL_FAINTED = 3,
+};
+
 #define POKE_BATTLE_UI_FLAG_CAN_FORFEIT    (1u << 0)
 #define POKE_BATTLE_UI_FLAG_IS_COLOSSEUM   (1u << 1)
 #define POKE_BATTLE_UI_FLAG_IS_FRONTIER    (1u << 2)
@@ -782,7 +789,9 @@ struct PoketopiaBattleUiPacket {
 	uint8_t slotGender[4];
 	uint8_t slotHpFrac[4];
 	int8_t statStages[4][7];
-	uint8_t reserved[148];
+	uint8_t playerBallState[6];
+	uint8_t oppBallState[6];
+	uint8_t reserved[136];
 };
 
 static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");
