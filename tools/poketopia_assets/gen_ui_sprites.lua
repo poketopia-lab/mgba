@@ -855,29 +855,32 @@ do
   spr:close()
 end
 
--- 4c: Dynamax (crimson-magenta swirling storm clouds)
+-- 4c: Dynamax (official SwSh bold white X-cross over crimson-magenta orb + red diamond,
+--     referenced directly from emerald-poketopia/graphics/battle_interface/dynamax_trigger.png)
 do
   local spr = Sprite(24, 24, ColorMode.RGB)
   local img = spr.cels[1].image
-  drawGimmickBadgeBase(img, hex(0xFF5E8E), hex(0x4A102A), hex(0x1E0814))
+  drawGimmickBadgeBase(img, hex(0xFF5E8E), hex(0x3A0E24), hex(0x190612))
   local dmax = {
-    "...MMMMMMMM...",
-    ".MMCCCCCCCCMM.",
-    "MMCCPPPPPPCCMM",
-    "MCPPP....PPPCM",
-    "..PP..MM..PP..",
-    ".MMM.MCCM.MMM.",
-    "MCCM.MPPM.MCCM",
-    ".MM...MM...MM.",
-    "...MMMMMMMM...",
-    "..MMCCCCCCMM..",
-    "...MMCCCCMM...",
-    ".....MMMM.....",
+    "....MRWWRM....",
+    ".WW.MRWWRM.WW.",
+    "..MWWRWWRWWM..",
+    "..RPVWWWWVPR..",
+    ".PRRVWWWWVRRP.",
+    "..RRMVWWVMRR..",
+    ".MMWWWVVWWWMM.",
+    ".VWWWWVVWWRWV.",
+    ".WWWWVMMVRWRW.",
+    ".WWWWVMMVWWRW.",
+    "WWWVMMMMMMVWWW",
+    ".W...VMMV...W.",
   }
   drawBitmap(img, 5, 6, dmax, {
-    ["M"] = hex(0xE62858),
-    ["C"] = hex(0xFF6B9E),
-    ["P"] = hex(0xFFD6E8),
+    ["W"] = hex(0xFFFFFF),
+    ["R"] = hex(0xFF5A78),
+    ["P"] = hex(0xFF3864),
+    ["M"] = hex(0xC84290),
+    ["V"] = hex(0x88327A),
   })
   spr:saveCopyAs(sep(outPng, "gimmick_dynamax.png"))
   gimSheet:newEmptyFrame()
@@ -885,30 +888,37 @@ do
   spr:close()
 end
 
--- 4d: Terastal (sparkling crystalline Tera prism)
+-- 4d: Terastal (official SV 6-pointed crystalline Tera Jewel starburst,
+--     referenced directly from emerald-poketopia/graphics/battle_interface/tera_trigger.png)
 do
   local spr = Sprite(24, 24, ColorMode.RGB)
   local img = spr.cels[1].image
-  drawGimmickBadgeBase(img, hex(0x9EF5FF), hex(0x1A3D5C), hex(0x0E1F33))
+  drawGimmickBadgeBase(img, hex(0x9EF5FF), hex(0x16324F), hex(0x0B192C))
   local tera = {
+    "......BB......",
     "......WW......",
-    ".....WCCW.....",
-    "....WCCCCW....",
-    "..WWCCWWCCWW..",
-    ".WCCWCCCCWCCW.",
-    "WCCWCCWWCCWCCW",
-    "WWWWCWWWWCWWWW",
-    "WBBWCCWWCCWBBW",
-    ".WBBWBBBBWBBW.",
-    "..WWBBBBBBWW..",
-    "....WBBBBW....",
-    ".....WBBW.....",
     "......WW......",
+    ".....CBBc.....",
+    "CCB..BBBB..BCC",
+    ".CSDSBSSBDSCS.",
+    "..WBDDCCDDWB..",
+    "...WBSWWSBW...",
+    "...WBSWWSBW...",
+    "..WBDDCCDDWB..",
+    ".CSDSBSSBDSCS.",
+    "CCB..BBBB..BCC",
+    ".....CBBc.....",
+    "......WW......",
+    "......WW......",
+    "......BB......",
   }
-  drawBitmap(img, 5, 5, tera, {
-    ["W"] = hex(0xFFFFFF),
-    ["C"] = hex(0x6BE8FF),
-    ["B"] = hex(0x5294FF),
+  drawBitmap(img, 5, 4, tera, {
+    ["W"] = hex(0xF0FAFF),
+    ["C"] = hex(0x9CE8FF),
+    ["c"] = hex(0x9CE8FF),
+    ["B"] = hex(0x63A8FF),
+    ["S"] = hex(0x4378CC),
+    ["D"] = hex(0x2B4DA3),
   })
   spr:saveCopyAs(sep(outPng, "gimmick_tera.png"))
   gimSheet:newEmptyFrame()

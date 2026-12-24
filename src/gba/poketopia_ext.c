@@ -3774,6 +3774,144 @@ static void DrawEditorMeterBar(
 }
 
 /*
+ * Computes the +10% nature-boosted real stat for a given EV/ability-point value
+ * using the exact integer formula in emerald-poketopia's CustomStateEditor_CalcStat
+ * + ModifyStatByNature so 11n (+2 jump) breakpoints match ROM stats 1:1.
+ */
+static uint32_t CalcEditorNatureBoostedStat(
+	uint8_t baseStat, uint8_t iv, uint32_t ev, uint8_t level, bool isChampions) {
+	uint32_t raw;
+	if (isChampions) {
+		uint32_t pts = (ev > 32u) ? 32u : ev;
+		raw = (((2u * (uint32_t) baseStat + (uint32_t) iv) * (uint32_t) level) / 100u) + 5u + pts;
+	} else {
+		raw = (((2u * (uint32_t) baseStat + (uint32_t) iv + (ev / 4u)) * (uint32_t) level) / 100u) + 5u;
+	}
+	return (raw * 110u) / 100u;
+}
+
+/*
+ * Returns true when investing ability point / EV step `ev` into a +10% nature-
+ * boosted stat yields a +2 real-stat jump (an exact 11n efficiency breakpoint).
+ */
+static bool IsEditor11nJumpPoint(
+	uint8_t baseStat, uint8_t iv, uint32_t ev, uint8_t level, bool isChampions) {
+	if (ev == 0u || baseStat == 0u || level == 0u) {
+		return false;
+	}
+	uint32_t step = isChampions ? 1u : 4u;
+	if (!isChampions && (ev % 4u) != 0u) {
+		return false;
+	}
+	if (ev < step) {
+		return false;
+	}
+	uint32_t cur = CalcEditorNatureBoostedStat(baseStat, iv, ev, level, isChampions);
+	uint32_t prev = CalcEditorNatureBoostedStat(baseStat, iv, ev - step, level, isChampions);
+	return (cur >= prev + 2u);
+}
+
+/*
+ * Draws an HPT3 ability-point / EV gauge with Pokemon Champions-style 11n (+2)
+ * nature breakpoint cells, top chevron markers, and exact point numbers on
+ * +10% boosted stats. In Champions 0..32 mode every point aligns pixel-exact to
+ * a 4px grid (32 * 4 = 128px inside the 136px frame). Sets *outAt11n when the
+ * current value lands directly on an 11n (+2) breakpoint.
+ */
+static void DrawEditorAbilityMeterBar(
+	struct GBAPoketopiaExt* ext, struct mPainter* p, struct mImage* frameImg,
+	int x, int y, int w, int h,
+	uint32_t value, uint32_t maxValue, uint32_t fillCol,
+	bool isNatureUp, bool isChampions, uint8_t baseStat, uint8_t iv, uint8_t level,
+	bool* outAt11n) {
+	if (outAt11n) {
+		*outAt11n = false;
+	}
+
+	if (isChampions && maxValue == 32u && w == 136) {
+		/* Draw empty track frame first, then fill on an exact 4px-per-point grid. */
+		DrawEditorMeterBar(ext, p, frameImg, POKE_UI_STAT_BAR_FRAME, x, y, w, h, 0u, maxValue, fillCol);
+		int gridX = x + 4;
+		int innerH = h - 4;
+		uint32_t clamped = (value > 32u) ? 32u : value;
+		if (clamped > 0u) {
+			int bw = (int) (clamped * 4u);
+			DrawBox(p, gridX, y + 2, bw, innerH, fillCol, 0, 0);
+			DrawBox(p, gridX, y + 2, bw, 1, TintColorTowardWhite(fillCol, 45u), 0, 0);
+		}
+		/* Subtle quarter ticks at 8 / 16 / 24 pts aligned to the exact 4px grid. */
+		for (int q = 1; q <= 3; ++q) {
+			int qx = gridX + q * 32;
+			DrawBox(p, qx, y + 2, 1, innerH, 0xFF161A22u, 0, 0);
+		}
+		if (!isNatureUp || baseStat == 0u || level == 0u) {
+			return;
+		}
+		for (uint32_t pt = 1u; pt <= 32u; ++pt) {
+			if (!IsEditor11nJumpPoint(baseStat, iv, pt, level, true)) {
+				continue;
+			}
+			int cellX = gridX + (int) (pt - 1u) * 4;
+			int cx = cellX + 2;
+			bool reached = (clamped >= pt);
+			bool exact = (clamped == pt);
+
+			if (exact && outAt11n) {
+				*outAt11n = true;
+			}
+
+			/* Highlighted 11n (+2) bonus cell inside the bar (Champions-style). */
+			uint32_t cellCol = exact ? 0xFFFF3358u : (reached ? 0xFFE62845u : 0xFF6B2336u);
+			uint32_t hiCol = exact ? 0xFFFFD6DFu : (reached ? 0xFFFF9BB0u : 0xFFFF6B86u);
+			DrawBox(p, cellX, y + 2, 4, innerH, cellCol, 0, 0);
+			DrawBox(p, cellX, y + 2, 4, 2, hiCol, 0, 0);
+			DrawBox(p, cellX, y + 1, 1, h - 2, exact ? 0xFFFFFFFFu : 0xFFFFB4C2u, 0, 0);
+			DrawBox(p, cellX + 3, y + 1, 1, h - 2, exact ? 0xFFFFFFFFu : 0xFFFFB4C2u, 0, 0);
+
+			/* Downward pointer chevron directly above the 11n breakpoint. */
+			uint32_t mkCol = exact ? 0xFFF06824u : (reached ? 0xFFE62845u : 0xFFBE184Bu);
+			DrawBox(p, cx - 3, y - 5, 6, 1, mkCol, 0, 0);
+			DrawBox(p, cx - 2, y - 4, 4, 1, mkCol, 0, 0);
+			DrawBox(p, cx - 1, y - 3, 2, 1, mkCol, 0, 0);
+			DrawBox(p, cx,     y - 2, 1, 1, mkCol, 0, 0);
+
+			/* Exact ability-point label underneath (40px apart -> zero collision). */
+			char ptBuf[8];
+			snprintf(ptBuf, sizeof(ptBuf), "%u", (unsigned) pt);
+			DrawLabelBold(ext, p, 6,
+				exact ? 0xFFF06824u : (reached ? 0xFFD92344u : 0xFF9F1239u),
+				ptBuf, cx, y + h + 6, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+		return;
+	}
+
+	DrawEditorMeterBar(ext, p, frameImg, POKE_UI_STAT_BAR_FRAME, x, y, w, h, value, maxValue, fillCol);
+	if (!isNatureUp || maxValue == 0u || baseStat == 0u || level == 0u) {
+		return;
+	}
+
+	/* Vanilla 0..252 EV mode: mark every +2 jump tick (step 4). */
+	int innerW = w - 4;
+	uint32_t alignedVal = (value / 4u) * 4u;
+	if (alignedVal > 0u && IsEditor11nJumpPoint(baseStat, iv, alignedVal, level, false) && outAt11n) {
+		*outAt11n = true;
+	}
+	for (uint32_t ev = 4u; ev <= maxValue; ev += 4u) {
+		if (!IsEditor11nJumpPoint(baseStat, iv, ev, level, false)) {
+			continue;
+		}
+		int tx = x + 2 + (int) ((ev * (uint32_t) innerW) / maxValue);
+		if (tx >= x + w - 2) {
+			tx = x + w - 3;
+		}
+		bool reached = (value >= ev);
+		uint32_t mkCol = reached ? 0xFFE62845u : 0xFFFF6B86u;
+		DrawBox(p, tx - 1, y + 2, 2, h - 4, mkCol, 0, 0);
+		DrawBox(p, tx - 1, y - 3, 3, 2, mkCol, 0, 0);
+	}
+}
+
+/*
  * Renders the shared Stadium Data Lab background, header bar, footer bar,
  * chamfered left/right chassis cards, and subtle Pokeball watermark for HPT3/HPT4.
  */
@@ -4145,8 +4283,12 @@ static void DrawEditorTabButton(
 	if (hasIcon) {
 		struct mImage* ic = LoadUiSprite(ext, iconId);
 		if (ic) {
-			mImageComposite(frameImg, ic, x + 10, y + 7);
-			DrawLabelBoldFit(ext, p, 8, 6, w - 30, fg, label, x + 27, y + 14, mALIGN_LEFT | mALIGN_VCENTER);
+			int ix = x + 10;
+			int iy = y + (28 - (int) ic->height) / 2;
+			mImageComposite(frameImg, ic, ix, iy);
+			int tx = ix + (int) ic->width + 4;
+			int avail = (x + w - 8) - tx;
+			DrawLabelBoldFit(ext, p, 8, 6, (avail > 16) ? avail : 16, fg, label, tx, y + 14, mALIGN_LEFT | mALIGN_VCENTER);
 			return;
 		}
 	}
@@ -4483,8 +4625,10 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 				snprintf(lbl, sizeof(lbl), "%s%s", sStatLabels[r], isUp ? "▲" : (isDown ? "▼" : ""));
 				DrawLabelBold(ext, &painter, 9, isUp ? 0xFFD92344u : (isDown ? 0xFF2468D4u : 0xFF161A22u), lbl, 334, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
 
-				DrawEditorMeterBar(ext, &painter, ext->canvas, POKE_UI_STAT_BAR_FRAME, 418, ry + 13, 136, 14,
-					pkt->evs[r], evMaxPerStat, atCap ? 0xFFF6C038u : 0xFF1E9E76u);
+				bool at11n = false;
+				DrawEditorAbilityMeterBar(ext, &painter, ext->canvas, 418, isUp ? (ry + 11) : (ry + 13), 136, 14,
+					pkt->evs[r], evMaxPerStat, atCap ? 0xFFF6C038u : 0xFF1E9E76u,
+					isUp, isChampions, pkt->baseStats[r], pkt->ivs[r], pkt->level, &at11n);
 
 				char evText[24];
 				snprintf(evText, sizeof(evText), "◀ %u ▶", (unsigned) pkt->evs[r]);
@@ -4492,7 +4636,13 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 
 				char statText[24];
 				snprintf(statText, sizeof(statText), "実数 %u", (unsigned) pkt->stats[r]);
-				DrawLabelBold(ext, &painter, 8, 0xFF475569u, statText, 692, ry + 20, mALIGN_RIGHT | mALIGN_VCENTER);
+				if (at11n) {
+					DrawLabelBold(ext, &painter, 8, 0xFFD92344u, statText, 692, ry + 13, mALIGN_RIGHT | mALIGN_VCENTER);
+					DrawRoundedRectFill(&painter, 642, ry + 23, 50, 13, 3, 0xFFE62845u);
+					DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "11n +2", 667, ry + 29, mALIGN_HCENTER | mALIGN_VCENTER);
+				} else {
+					DrawLabelBold(ext, &painter, 8, 0xFF475569u, statText, 692, ry + 20, mALIGN_RIGHT | mALIGN_VCENTER);
+				}
 			}
 		} else if (activeTab == POKE_STATUS_TAB_IV_LV) {
 			for (unsigned r = 0; r < 7; ++r) {
@@ -4747,74 +4897,10 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 }
 
 /*
- * Draws a compact move-learn-source pill ("ス"/"固"/"Lv"/"卵"/"TM"/"教"/"前").
- * Prefers the tag matching the active filter tab so filtered views (such as the
- * Egg or TM/Tutor tab) always display their corresponding origin badge.
- */
-static void DrawMoveSourceBadge(struct mPainter* p, int x, int y, int w, int h, uint8_t sourceMask, uint8_t activeFilter) {
-	const char* label = "技";
-	uint32_t bg = 0xFF5C7A68u;
-	if (activeFilter == POKE_MOVE_FILTER_EGG && (sourceMask & (1u << 2))) {
-		label = "卵";
-		bg = 0xFFB85272u;
-	} else if (activeFilter == POKE_MOVE_FILTER_TM_TUTOR) {
-		if (sourceMask & (1u << 5)) {
-			label = "ス";
-			bg = 0xFF7B4CA8u;
-		} else if (sourceMask & (1u << 3)) {
-			label = "TM";
-			bg = 0xFF3868B8u;
-		} else if (sourceMask & (1u << 4)) {
-			label = "教";
-			bg = 0xFF4F7866u;
-		}
-	} else if (activeFilter == POKE_MOVE_FILTER_LEVEL) {
-		if (sourceMask & (1u << 6)) {
-			label = "固";
-			bg = 0xFFD47B14u;
-		} else if (sourceMask & (1u << 0)) {
-			label = "Lv";
-			bg = 0xFF1F6B58u;
-		} else if (sourceMask & (1u << 1)) {
-			label = "前";
-			bg = 0xFF2B846Cu;
-		}
-	} else if (sourceMask & (1u << 5)) {
-		label = "ス";
-		bg = 0xFF7B4CA8u;
-	} else if (sourceMask & (1u << 6)) {
-		label = "固";
-		bg = 0xFFD47B14u;
-	} else if (sourceMask & (1u << 0)) {
-		label = "Lv";
-		bg = 0xFF1F6B58u;
-	} else if (sourceMask & (1u << 2)) {
-		label = "卵";
-		bg = 0xFFB85272u;
-	} else if (sourceMask & (1u << 3)) {
-		label = "TM";
-		bg = 0xFF3868B8u;
-	} else if (sourceMask & (1u << 4)) {
-		label = "教";
-		bg = 0xFF4F7866u;
-	} else if (sourceMask & (1u << 1)) {
-		label = "前";
-		bg = 0xFF2B846Cu;
-	}
-	DrawBox(p, x, y, w, h, bg, 0xFF1F2937u, 1);
-	DrawLabel(p, 7, 0xFFFFFFFFu, label, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
-}
-
-
-/*
- * Renders the 720x480 HD Move Editor (HPT4 v1) using the unified Emerald
- * palette (#1F6B58/#62B48B/#3A8B70/#348168/#EFF7F1/#FFFFFF/#A7C7B7/#343836/#F06824/#F6C038).
- */
-/*
  * Draws one SwSh-style 2-zone slanted Active Move Slot Card (274x62) inside
- * the HPT4 left pane: pastel type-tinted body + 26x26 circular type icon +
- * auto-fit Bold move name + 24x16 category icon on the left (~74%), separated
- * by a `/` diagonal cut from the obsidian PP cap + MAX badge on the right.
+ * the HPT4 left pane: pastel type-tinted body + auto-fit Bold move name on
+ * Row 1 + full [icon + JP type] capsule, 24x16 category sprite, and power/acc
+ * on Row 2, separated by a `/` diagonal cut from the obsidian PP cap on right.
  */
 static void DrawEditorMoveSlotCard(
 	struct GBAPoketopiaExt* ext, struct mPainter* p, struct mImage* frameImg,
@@ -4870,21 +4956,20 @@ static void DrawEditorMoveSlotCard(
 			(activeCursor || targetCursor || isSwapSrc) ? 2 : 1);
 	}
 
-	/* Compact slot index tag (1..4) in top-left corner */
+	/* Row 1: Slot index tag (1..4) + Auto-Fit Bold Japanese Move Name */
 	char idxBuf[4];
 	snprintf(idxBuf, sizeof(idxBuf), "%u", slotIndex + 1u);
-	DrawRoundedRectFill(p, x + 5, y + 4, 14, 14, 3,
+	DrawRoundedRectFill(p, x + 6, y + 7, 15, 15, 3,
 		activeCursor ? 0xFFF06824u : (targetCursor || isSwapSrc ? 0xFFF6C038u : 0xFF161A22u));
-	DrawLabelBold(ext, p, 6, (targetCursor || isSwapSrc) ? 0xFF161A22u : 0xFFFFFFFFu, idxBuf, x + 12, y + 11, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelBold(ext, p, 6, (targetCursor || isSwapSrc) ? 0xFF161A22u : 0xFFFFFFFFu, idxBuf, x + 13, y + 14, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	/* 26x26 Circular Type Icon + Auto-Fit Bold Move Name */
-	DrawCircularTypeIcon(ext, p, frameImg, tIdx, x + 11, y + 21);
 	char mvBuf[32];
 	const char* mvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), s->move, mvBuf, sizeof(mvBuf), "MV");
-	DrawLabelBoldFit(ext, p, 9, 6, 150, 0xFF161A22u, mvName, x + 42, y + 19, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, p, 9, 6, 168, 0xFF161A22u, mvName, x + 26, y + 15, mALIGN_LEFT | mALIGN_VCENTER);
 
-	/* 24x16 Category Sprite + Power / Accuracy */
-	DrawCategoryIconSprite(ext, p, frameImg, s->category, x + 42, y + 36);
+	/* Row 2: [Icon + JP Type] Capsule + 24x16 Category Sprite + Power/Accuracy */
+	DrawEditorTypeCapsule(ext, p, frameImg, x + 6, y + 34, 72, tIdx);
+	DrawCategoryIconSprite(ext, p, frameImg, s->category, x + 82, y + 36);
 	char powStr[8], accStr[8], metaBuf[32];
 	if (s->power > 1u) {
 		snprintf(powStr, sizeof(powStr), "%u", (unsigned) s->power);
@@ -4897,7 +4982,7 @@ static void DrawEditorMoveSlotCard(
 		snprintf(accStr, sizeof(accStr), "--");
 	}
 	snprintf(metaBuf, sizeof(metaBuf), "威%s 命%s", powStr, accStr);
-	DrawLabel(p, 7, 0xFF334155u, metaBuf, x + 70, y + 44, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabel(p, 7, 0xFF334155u, metaBuf, x + 110, y + 44, mALIGN_LEFT | mALIGN_VCENTER);
 
 	/* Right Obsidian PP Cap + Gold MAX badge */
 	char ppBuf[16];
@@ -4914,9 +4999,10 @@ static void DrawEditorMoveSlotCard(
 
 /*
  * Renders the 720x480 HD Move Editor (HPT4 v1) using the unified Poketopia
- * Stadium Data Lab sprites, SwSh-style slanted active move slot cards, compact
- * 18x18 circular type badges, 24x16 category sprites, 2-weight Japanese fonts,
- * and unified high-contrast button chips.
+ * Stadium Data Lab sprites, SwSh-style slanted active move slot cards, full
+ * [icon + JP type] capsules on both slots and candidate rows, 4 category tabs
+ * (All/Physical/Special/Status), 24x16 category sprites, 2-weight Japanese
+ * fonts, and unified high-contrast button chips.
  */
 static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
@@ -4940,7 +5026,9 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	painter.font = ext->font;
 
 	const struct PoketopiaMoveEditorPacket* pkt = &ext->movePacket;
-	uint8_t activeFilter = (pkt->activeFilter < POKE_MOVE_FILTER_COUNT) ? pkt->activeFilter : 0u;
+	uint8_t sortIdx = (pkt->sortMode < POKE_MOVE_SORT_COUNT) ? pkt->sortMode : 0u;
+	uint8_t catIdx = (pkt->categoryFilter < POKE_MOVE_CAT_COUNT) ? pkt->categoryFilter : 0u;
+	bool stabActive = (pkt->stabOnly != 0);
 	uint8_t natIdx = (pkt->nature < 25u) ? pkt->nature : 0u;
 	const struct NatureVisual* natVis = &sNatures[natIdx];
 	bool inCandidates = (pkt->pane == POKE_MOVE_PANE_CANDIDATES);
@@ -4970,9 +5058,9 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 		inCandidates ? "操作中: 候補技リスト" : "操作中: 覚えている技",
 		396, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	/* Total All-Generation Learnable Pool Pill (x=488..708) */
+	/* Remaining Learnable Pool Pill (x=488..708) */
 	char poolPill[48];
-	snprintf(poolPill, sizeof(poolPill), "全世代 習得候補 %u 技", (unsigned) pkt->allCandidateTotal);
+	snprintf(poolPill, sizeof(poolPill), "未習得 候補 %u 技", (unsigned) pkt->allCandidateTotal);
 	DrawRoundedRectFill(&painter, 488, 8, 220, 26, 5, 0xFF1B2230u);
 	DrawRoundedRectBorder(&painter, 488, 8, 220, 26, 5, 0xFF4AD4A6u, 1);
 	DrawLabelBold(ext, &painter, 8, 0xFFE2E8F0u, poolPill, 598, 21, mALIGN_HCENTER | mALIGN_VCENTER);
@@ -5057,36 +5145,33 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	}
 
 	/* =====================================================================
-	 * Right Pane: 4 Slanted Filter Tabs + 10-Row Candidate List + Toast
+	 * Right Pane: 4 Slanted Category Tabs + 10-Row Candidate List + Toast
 	 * ===================================================================== */
-	static const char* const sFilterTabNames[POKE_MOVE_FILTER_COUNT] = {
+	static const char* const sCatTabNames[POKE_MOVE_CAT_COUNT] = {
 		"すべて",
-		"レベル",
-		"TM・教",
-		"タマゴ",
+		"物理",
+		"特殊",
+		"変化",
 	};
-	for (unsigned t = 0; t < POKE_MOVE_FILTER_COUNT; ++t) {
+	static const enum PoketopiaUiAssetId sCatTabIcons[POKE_MOVE_CAT_COUNT] = {
+		POKE_UI_CAT_PHYSICAL,
+		POKE_UI_CAT_PHYSICAL,
+		POKE_UI_CAT_SPECIAL,
+		POKE_UI_CAT_STATUS,
+	};
+	for (unsigned t = 0; t < POKE_MOVE_CAT_COUNT; ++t) {
 		DrawEditorTabButton(ext, &painter, ext->canvas,
-			310 + (int) t * 100, 48, 98, (t == activeFilter), false,
-			POKE_UI_TAB_ICON_EV, false, sFilterTabNames[t]);
+			310 + (int) t * 100, 48, 98, (t == catIdx), false,
+			sCatTabIcons[t], (t > 0u), sCatTabNames[t]);
 	}
 
-	/* Sort / Category / STAB Searchability Toolbar Strip (y=86..106) */
+	/* Sort / STAB Toolbar Strip (y=86..106) */
 	static const char* const sSortLabels[POKE_MOVE_SORT_COUNT] = {
-		"並替: 標準",
+		"並替: ID順",
 		"並替: 威力",
 		"並替: タイプ",
 		"並替: 分類",
 	};
-	static const char* const sCatLabels[POKE_MOVE_CAT_COUNT] = {
-		"分類: 全て",
-		"分類: 物理",
-		"分類: 特殊",
-		"分類: 変化",
-	};
-	uint8_t sortIdx = (pkt->sortMode < POKE_MOVE_SORT_COUNT) ? pkt->sortMode : 0u;
-	uint8_t catIdx = (pkt->categoryFilter < POKE_MOVE_CAT_COUNT) ? pkt->categoryFilter : 0u;
-	bool stabActive = (pkt->stabOnly != 0);
 
 	char subLeft[48];
 	if (pkt->candidateTotal > 0) {
@@ -5099,34 +5184,31 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	}
 	DrawLabelBold(ext, &painter, 7, 0xFF161A22u, subLeft, 320, 96, mALIGN_LEFT | mALIGN_VCENTER);
 
-	DrawRoundedRectFill(&painter, 444, 87, 90, 18, 4, sortIdx != 0 ? 0xFFF6C038u : 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, 444, 87, 90, 18, 4, sortIdx != 0 ? 0xFFC57B00u : 0xFF475569u, 1);
-	DrawLabelBold(ext, &painter, 7, sortIdx != 0 ? 0xFF161A22u : 0xFFE2E8F0u, sSortLabels[sortIdx], 489, 96, mALIGN_HCENTER | mALIGN_VCENTER);
+	bool customSort = (sortIdx != POKE_MOVE_SORT_TYPE);
+	DrawRoundedRectFill(&painter, 512, 87, 96, 18, 4, customSort ? 0xFFF6C038u : 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, 512, 87, 96, 18, 4, customSort ? 0xFFC57B00u : 0xFF475569u, 1);
+	DrawLabelBold(ext, &painter, 7, customSort ? 0xFF161A22u : 0xFFE2E8F0u, sSortLabels[sortIdx], 560, 96, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	DrawRoundedRectFill(&painter, 538, 87, 78, 18, 4, catIdx != 0 ? 0xFFF6C038u : 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, 538, 87, 78, 18, 4, catIdx != 0 ? 0xFFC57B00u : 0xFF475569u, 1);
-	DrawLabelBold(ext, &painter, 7, catIdx != 0 ? 0xFF161A22u : 0xFFE2E8F0u, sCatLabels[catIdx], 577, 96, mALIGN_HCENTER | mALIGN_VCENTER);
-
-	DrawRoundedRectFill(&painter, 620, 87, 82, 18, 4, stabActive ? 0xFFF6C038u : 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, 620, 87, 82, 18, 4, stabActive ? 0xFFC57B00u : 0xFF475569u, 1);
-	DrawLabelBold(ext, &painter, 7, stabActive ? 0xFF161A22u : 0xFFE2E8F0u, stabActive ? "タイプ一致" : "全タイプ", 661, 96, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(&painter, 614, 87, 88, 18, 4, stabActive ? 0xFFF6C038u : 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, 614, 87, 88, 18, 4, stabActive ? 0xFFC57B00u : 0xFF475569u, 1);
+	DrawLabelBold(ext, &painter, 7, stabActive ? 0xFF161A22u : 0xFFE2E8F0u, stabActive ? "タイプ一致" : "全タイプ", 658, 96, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	/* Obsidian Column Header Strip (y=109..126) */
 	DrawRoundedRectFill(&painter, 318, 109, 384, 17, 3, 0xFF1B2230u);
-	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "わざ名", 352, 117, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "型", 514, 117, mALIGN_HCENTER | mALIGN_VCENTER);
-	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "分類", 548, 117, mALIGN_HCENTER | mALIGN_VCENTER);
-	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "威力", 594, 117, mALIGN_RIGHT | mALIGN_VCENTER);
-	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "命中", 623, 117, mALIGN_RIGHT | mALIGN_VCENTER);
-	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "PP", 648, 117, mALIGN_RIGHT | mALIGN_VCENTER);
-	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "状態", 672, 117, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "わざ名", 326, 117, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "タイプ", 505, 117, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "分類", 557, 117, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "威力", 602, 117, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "命中", 631, 117, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "PP", 654, 117, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "先制", 674, 117, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	/* Scrollable Candidate Rows (y=129..399, 10 rows x 27px pitch, 24px height) */
 	if (pkt->candidateTotal == 0 || pkt->candidateVisibleCount == 0) {
 		DrawRoundedRectFill(&painter, 318, 129, 384, 270, 5, 0xFFF1F5F9u);
 		DrawRoundedRectBorder(&painter, 318, 129, 384, 270, 5, 0xFFCBD5E1u, 1);
 		DrawLabelBold(ext, &painter, 9, 0xFF475569u, "この絞り込みに該当する候補技はありません", 510, 246, mALIGN_HCENTER | mALIGN_VCENTER);
-		DrawUiChipGuide(&painter, "[L/R] 経路  [X] 分類  [SEL] タイプ一致 を変更", 350, 274, 670, 0xFF64748Bu, 7, mALIGN_HCENTER, NULL, NULL);
+		DrawUiChipGuide(&painter, "[L/R] 分類  [SEL] タイプ一致 を変更", 350, 274, 670, 0xFF64748Bu, 7, mALIGN_HCENTER, NULL, NULL);
 	} else {
 		for (unsigned i = 0; i < pkt->candidateVisibleCount && i < POKE_MOVE_VISIBLE; ++i) {
 			const struct PoketopiaMoveCandidateView* c = &pkt->visibleCandidates[i];
@@ -5160,31 +5242,27 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 				continue;
 			}
 
-			bool known = (c->knownSlot < 4u);
 			DrawRoundedRectFill(&painter, 318, ry, 374, 24, 3,
-				focused ? 0xFFFFFFFFu : (known ? 0xFFE6F7F0u : 0xFFF3F6FAu));
+				focused ? 0xFFFFFFFFu : 0xFFF3F6FAu);
 			DrawRoundedRectBorder(&painter, 318, ry, 374, 24, 3,
-				focused ? 0xFFF06824u : (known ? 0xFF6EC4A4u : 0xFFCBD5E1u),
+				focused ? 0xFFF06824u : 0xFFCBD5E1u,
 				focused ? 2 : 1);
 			if (focused) {
 				DrawBox(&painter, 318, ry + 1, 4, 22, 0xFFF06824u, 0, 0);
 			}
 
-			/* Learn-source pill */
-			DrawMoveSourceBadge(&painter, 324, ry + 3, 24, 18, c->sourceMask, activeFilter);
-
 			/* Japanese Move Name (auto-shrunk cleanly for 14-char JP moves) */
 			char mvBuf[32];
 			const char* mvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), c->move, mvBuf, sizeof(mvBuf), "MV");
 			if (focused) {
-				DrawLabelBoldFit(ext, &painter, 8, 6, 148, 0xFF161A22u, mvName, 352, ry + 12, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelBoldFit(ext, &painter, 8, 6, 140, 0xFF161A22u, mvName, 326, ry + 12, mALIGN_LEFT | mALIGN_VCENTER);
 			} else {
-				DrawLabelFit(&painter, 8, 6, 148, 0xFF1E293Bu, mvName, 352, ry + 12, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelFit(&painter, 8, 6, 140, 0xFF1E293Bu, mvName, 326, ry + 12, mALIGN_LEFT | mALIGN_VCENTER);
 			}
 
-			/* Compact 18x18 Circular Type Icon + 24x16 Category Sprite */
-			DrawEditorSmallTypeIcon(ext, &painter, ext->canvas, c->type, 505, ry + 3);
-			DrawCategoryIconSprite(ext, &painter, ext->canvas, c->category, 536, ry + 4);
+			/* Full [Icon + JP Type] Capsule + 24x16 Category Sprite */
+			DrawEditorTypeCapsule(ext, &painter, ext->canvas, 470, ry + 2, 70, c->type);
+			DrawCategoryIconSprite(ext, &painter, ext->canvas, c->category, 545, ry + 4);
 
 			/* Power / Accuracy / Base PP */
 			char numBuf[12];
@@ -5193,31 +5271,26 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 			} else {
 				snprintf(numBuf, sizeof(numBuf), "--");
 			}
-			DrawLabelBold(ext, &painter, 7, 0xFF161A22u, numBuf, 594, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabelBold(ext, &painter, 7, 0xFF161A22u, numBuf, 602, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
 
 			if (c->accuracy > 0) {
 				snprintf(numBuf, sizeof(numBuf), "%u", (unsigned) c->accuracy);
 			} else {
 				snprintf(numBuf, sizeof(numBuf), "--");
 			}
-			DrawLabel(&painter, 7, 0xFF475569u, numBuf, 623, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF475569u, numBuf, 631, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
 
 			snprintf(numBuf, sizeof(numBuf), "%u", (unsigned) c->basePp);
-			DrawLabel(&painter, 7, 0xFF475569u, numBuf, 648, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF475569u, numBuf, 654, ry + 12, mALIGN_RIGHT | mALIGN_VCENTER);
 
-			/* Status Pill: Known Slot ("済1".."済4") or Priority ("+1", "-6") */
-			if (known) {
-				char knownBuf[8];
-				snprintf(knownBuf, sizeof(knownBuf), "済%u", (unsigned) c->knownSlot + 1u);
-				DrawRoundedRectFill(&painter, 655, ry + 3, 32, 18, 3, 0xFF1E9E76u);
-				DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, knownBuf, 671, ry + 12, mALIGN_HCENTER | mALIGN_VCENTER);
-			} else if (c->priority != 0) {
+			/* Priority Pill ("+3", "+1", "-6") when non-zero */
+			if (c->priority != 0) {
 				char prioBuf[8];
 				snprintf(prioBuf, sizeof(prioBuf), "%+d", (int) c->priority);
 				bool fast = (c->priority > 0);
-				DrawRoundedRectFill(&painter, 655, ry + 3, 32, 18, 3, 0xFF1B2230u);
-				DrawRoundedRectBorder(&painter, 655, ry + 3, 32, 18, 3, fast ? 0xFF4AD4A6u : 0xFFA78BFAu, 1);
-				DrawLabelBold(ext, &painter, 7, fast ? 0xFF4AD4A6u : 0xFFC4B5FDu, prioBuf, 671, ry + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawRoundedRectFill(&painter, 659, ry + 3, 30, 18, 3, 0xFF1B2230u);
+				DrawRoundedRectBorder(&painter, 659, ry + 3, 30, 18, 3, fast ? 0xFF4AD4A6u : 0xFFA78BFAu, 1);
+				DrawLabelBold(ext, &painter, 7, fast ? 0xFF4AD4A6u : 0xFFC4B5FDu, prioBuf, 674, ry + 12, mALIGN_HCENTER | mALIGN_VCENTER);
 			}
 		}
 
@@ -5248,7 +5321,7 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBoldFit(ext, &painter, 8, 6, 366, isWarn ? 0xFF6B3E00u : 0xFF0E5A42u, (const char*) pkt->statusUtf8, 328, 423, mALIGN_LEFT | mALIGN_VCENTER);
 	} else {
 		const char* hint = inCandidates
-			? "[Y] 並替  [X] 分類  [SEL] 一致  [ZL] 能力編集  [A] 決定(先頭で忘却)"
+			? "[L/R] 分類  [Y] 並替  [SEL] 一致  [ZL] 能力編集  [A] 決定(先頭で忘却)"
 			: "[A] 候補から変更/忘却  [X] PP最大  [SEL] 全PP最大  [ZL] 能力編集";
 		DrawRoundedRectFill(&painter, 318, 410, 384, 26, 4, 0xFF1B2230u);
 		DrawRoundedRectBorder(&painter, 318, 410, 384, 26, 4, 0xFF1E9E76u, 1);
@@ -5257,8 +5330,8 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 
 	/* Unified High-Contrast Controller Button-Chip Footer (y=454..480) */
 	const char* footer = inCandidates
-		? "[上下]移動 [左右]10件 [L/R]経路 [Y]並替 [X]分類 [SEL]一致 [A]決定 [ZL]能力 [ZR]個体 [B]戻る"
-		: "[上下]枠 [A/右]変更・忘却 [X]PP最大 [SEL]全PP [Y]入替 [L/R]経路 [ZL]能力 [ZR]個体 [B]終了";
+		? "[上下]移動 [左右]10件 [L/R]分類 [Y]並替 [SEL]一致 [A]決定 [ZL]能力 [ZR]個体 [B]戻る"
+		: "[上下]枠 [A/右]変更・忘却 [X]PP最大 [SEL]全PP [Y]入替 [L/R]分類 [ZL]能力 [ZR]個体 [B]終了";
 	DrawUiChipGuide(&painter, footer, 12, 467, 708, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
 }
 
