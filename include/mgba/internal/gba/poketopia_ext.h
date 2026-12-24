@@ -657,6 +657,7 @@ enum PoketopiaBattleUiPhase {
 	POKE_BATTLE_UI_PHASE_TARGET_SINGLE = 3,
 	POKE_BATTLE_UI_PHASE_TARGET_MULTI = 4,
 	POKE_BATTLE_UI_PHASE_TARGET_ALL_FIELD = 5,
+	POKE_BATTLE_UI_PHASE_LIVE = 6,
 };
 
 enum PoketopiaBattleUiTargetClass {
@@ -672,6 +673,11 @@ enum PoketopiaBattleUiTargetClass {
 #define POKE_BATTLE_UI_FLAG_IS_COLOSSEUM   (1u << 1)
 #define POKE_BATTLE_UI_FLAG_IS_FRONTIER    (1u << 2)
 #define POKE_BATTLE_UI_FLAG_LAST_BALL_OK   (1u << 3)
+#define POKE_BATTLE_UI_FLAG_DOING_ANIM     (1u << 4)
+#define POKE_BATTLE_UI_FLAG_FADING         (1u << 5)
+
+#define POKE_BATTLE_SIDE_EXTRA_SAFEGUARD   (1u << 0)
+#define POKE_BATTLE_SIDE_EXTRA_MIST        (1u << 1)
 
 #define POKE_BATTLE_MOVE_FLAG_NO_PP        (1u << 0)
 #define POKE_BATTLE_MOVE_FLAG_ZMOVE_OK     (1u << 1)
@@ -758,7 +764,25 @@ struct PoketopiaBattleUiPacket {
 	struct PoketopiaBattleUiSlot battlers[4];
 	struct PoketopiaBattleUiMove moves[4];
 	uint8_t promptUtf8[64];
-	uint8_t reserved[208];
+	uint16_t actingAbility;
+	uint8_t slotHudVisibleMask;
+	uint8_t slotActionDoneMask;
+	uint8_t weatherTurns;
+	uint8_t terrainTurns;
+	uint8_t trickRoomTurns;
+	uint8_t gravityTurns;
+	uint8_t sideReflectTurns[2];
+	uint8_t sideLightScreenTurns[2];
+	uint8_t sideAuroraVeilTurns[2];
+	uint8_t sideTailwindTurns[2];
+	uint8_t sideHazardFlags[2];
+	uint8_t sideSpikes[2];
+	uint8_t sideToxicSpikes[2];
+	uint8_t sideExtraFlags[2];
+	uint8_t slotGender[4];
+	uint8_t slotHpFrac[4];
+	int8_t statStages[4][7];
+	uint8_t reserved[148];
 };
 
 static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");
@@ -790,7 +814,15 @@ struct GBAPoketopiaExt {
 	struct PoketopiaBattleUiPacket battleUiPacket;
 	struct mImage* canvas;
 	struct mFont* font;
+	struct mFont* fontBold;
 	struct PoketopiaAssetStore* assets;
+	float hudDispHp[4];
+	float hudTrailHp[4];
+	uint8_t hudTrailHold[4];
+	uint16_t hudLastSpecies[4];
+	uint8_t hudLastVisibleMask;
+	float hudAnimAlpha;
+	uint32_t hudFrameCounter;
 };
 
 static inline bool GBAPoketopiaIsExtAddr(uint32_t address) {
