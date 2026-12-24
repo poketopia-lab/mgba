@@ -12,6 +12,7 @@ Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   icons/<species_id>.png      32x32 RGBA 1x party icon (top frame, pal0..pal5 applied)
   fronts/<species_id>.png     64x64 RGBA 1x front sprite (top frame, normal.pal applied)
   items/<item_id>.png         24x24 RGBA 1x item icon (iconPalette applied)
+  balls/<ball_id>.png         16x16 RGBA 1x Poke Ball sprite (top closed frame, enum PokeBall 0..27)
   hold_icon.png               8x8 RGBA 1x held-item indicator
   names_species.tsv           <id>\t<utf8 name>
   names_items.tsv             <id>\t<utf8 name>
@@ -710,7 +711,20 @@ def main() -> int:
     hold_src = emerald / "graphics" / "party_menu" / "hold_icons.png"
     export_gba_sprite(hold_src, out_dir / "hold_icon.png", (0, 0, 8, 8))
 
-    # Sync authored Stadium HPT8 UI sprites from tools/poketopia_assets/ui/ into out_dir/ui/.
+    # Export 16x16 closed Poke Ball sprites indexed by enum PokeBall (0..27).
+    ball_names = [
+        "strange", "poke", "great", "ultra", "master", "premier", "heal",
+        "net", "nest", "dive", "dusk", "timer", "quick", "repeat",
+        "luxury", "level", "lure", "moon", "friend", "love", "fast",
+        "heavy", "dream", "safari", "sport", "park", "beast", "cherish",
+    ]
+    balls_ok = 0
+    for bid, bname in enumerate(ball_names):
+        bsrc = emerald / "graphics" / "balls" / f"{bname}.png"
+        if export_gba_sprite(bsrc, out_dir / "balls" / f"{bid}.png", (0, 0, 16, 16)):
+            balls_ok += 1
+
+    # Sync authored Stadium UI sprites from tools/poketopia_assets/ui/ into out_dir/ui/.
     ui_src_dir = Path(__file__).resolve().parent / "ui"
     ui_copied = 0
     if ui_src_dir.is_dir():
@@ -731,6 +745,7 @@ def main() -> int:
         f"DONE -> {out_dir}\n"
         f"  species:   {len(species_names_out)} names, {icons_ok} icons (32x32), {fronts_ok} fronts (64x64)\n"
         f"  items:     {len(item_names_out)} names, {items_ok} icons (24x24)\n"
+        f"  balls:     {balls_ok} sprites (16x16)\n"
         f"  abilities: {len(ability_names_out)} names\n"
         f"  moves:     {len(move_names_out)} names\n"
         f"  ui_pngs:   {ui_copied} files",
