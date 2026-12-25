@@ -1449,6 +1449,9 @@ static bool SnapshotStatusPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	pkt->billingDialog = raw[0x0B7];
 	pkt->billingCursor = raw[0x0B8];
 	pkt->editFreeFlag = raw[0x0B9];
+	pkt->statePendingBp = raw[0x0BA];
+	pkt->movePendingBp = raw[0x0BB];
+	pkt->dirtyScopeMask = raw[0x0BC];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -1578,6 +1581,9 @@ static bool SnapshotMovePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	pkt->billingDialog = raw[0x121];
 	pkt->billingCursor = raw[0x122];
 	pkt->editFreeFlag = raw[0x123];
+	pkt->statePendingBp = raw[0x124];
+	pkt->movePendingBp = raw[0x125];
+	pkt->dirtyScopeMask = raw[0x126];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -4871,14 +4877,18 @@ static void DrawEditorTabButton(
  */
 /*
  * Renders the compact live diff-BP cost & balance pill in the HPT3/HPT4 header.
+ * Distinguishes combined (Status + Move) draft totals from single-screen edits.
  */
 static void DrawEditorBpPill(struct GBAPoketopiaExt* ext, struct mPainter* painter,
 	int x, int y, int w, int h,
-	uint16_t pendingBpCost, uint16_t playerBp, uint8_t draftDirty, uint8_t editFreeFlag) {
+	uint16_t pendingBpCost, uint16_t playerBp, uint8_t draftDirty,
+	uint8_t editFreeFlag, uint8_t dirtyScopeMask) {
 	char buf[40];
 	uint32_t bg = 0xFF1B2230u;
 	uint32_t border = 0xFFF6C038u;
 	uint32_t fg = 0xFFFDE68Au;
+	bool bothDirty = ((dirtyScopeMask & (POKE_EDITOR_DIRTY_STATE | POKE_EDITOR_DIRTY_MOVE))
+		== (POKE_EDITOR_DIRTY_STATE | POKE_EDITOR_DIRTY_MOVE));
 
 	if (draftDirty != 0 && pendingBpCost > playerBp) {
 		bg = 0xFF450A0Au;
@@ -4889,15 +4899,18 @@ static void DrawEditorBpPill(struct GBAPoketopiaExt* ext, struct mPainter* paint
 		bg = 0xFFF6C038u;
 		border = 0xFFC57B00u;
 		fg = 0xFF161A22u;
-		snprintf(buf, sizeof(buf), "変更 -%uBP / %u", (unsigned) pendingBpCost, (unsigned) playerBp);
+		snprintf(buf, sizeof(buf), "%s -%uBP / %u",
+			bothDirty ? "合算" : "変更", (unsigned) pendingBpCost, (unsigned) playerBp);
 	} else if (draftDirty != 0) {
 		bg = 0xFF1E9E76u;
 		border = 0xFF6EE7B7u;
 		fg = 0xFFFFFFFFu;
 		if (editFreeFlag != 0) {
-			snprintf(buf, sizeof(buf), "変更 無料 / %uBP", (unsigned) playerBp);
+			snprintf(buf, sizeof(buf), "%s 無料 / %uBP",
+				bothDirty ? "合算" : "変更", (unsigned) playerBp);
 		} else {
-			snprintf(buf, sizeof(buf), "変更 0BP / %u", (unsigned) playerBp);
+			snprintf(buf, sizeof(buf), "%s 0BP / %u",
+				bothDirty ? "合算" : "変更", (unsigned) playerBp);
 		}
 	} else if (editFreeFlag != 0) {
 		snprintf(buf, sizeof(buf), "BP:%u (無料)", (unsigned) playerBp);
@@ -4911,14 +4924,25 @@ static void DrawEditorBpPill(struct GBAPoketopiaExt* ext, struct mPainter* paint
 }
 
 /*
- * Renders the commit / discard / continue-editing BP billing modal above HPT3/HPT4.
+ * Renders the unified commit / discard / continue-editing BP billing modal
+ * above HPT3 or HPT4, including per-category breakdown when both status and
+ * move changes are pending in the shared draft session.
  */
 static void DrawEditorBillingModal(struct GBAPoketopiaExt* ext, struct mPainter* painter,
-	const char* title, uint16_t pendingBpCost, uint16_t rawBpCost,
-	uint16_t playerBp, uint8_t billingCursor, uint8_t editFreeFlag) {
+	const char* defaultTitle, uint16_t pendingBpCost, uint16_t rawBpCost,
+	uint16_t playerBp, uint8_t billingCursor, uint8_t editFreeFlag,
+	uint8_t statePendingBp, uint8_t movePendingBp, uint8_t dirtyScopeMask, bool isMoveScreen) {
 	bool shortBp = (pendingBpCost > playerBp);
+	bool hasState = (dirtyScopeMask & POKE_EDITOR_DIRTY_STATE) != 0;
+	bool hasMove = (dirtyScopeMask & POKE_EDITOR_DIRTY_MOVE) != 0;
+	bool stateFree = (dirtyScopeMask & POKE_EDITOR_FREE_STATE) != 0;
+	bool moveFree = (dirtyScopeMask & POKE_EDITOR_FREE_MOVE) != 0;
+	bool bothDirty = hasState && hasMove;
 	uint8_t cur = (billingCursor < 3u) ? billingCursor : 0u;
-	int dx = 114, dy = 116, dw = 492, dh = 238;
+	const char* title = bothDirty
+		? "ポケモン変更のまとめ確認"
+		: (hasState ? "ステータス変更の確認" : (hasMove ? "わざ変更の確認" : defaultTitle));
+	int dx = 104, dy = 106, dw = 512, dh = 260;
 
 	DrawBox(painter, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0x9C0D121Cu, 0, 0);
 	DrawRoundedRectFill(painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
@@ -4929,11 +4953,31 @@ static void DrawEditorBillingModal(struct GBAPoketopiaExt* ext, struct mPainter*
 	DrawLabelBold(ext, painter, 11, 0xFFFFFFFFu, title, dx + dw / 2, dy + 22, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	/* Cost & Balance Summary Card */
-	DrawRoundedRectFill(painter, dx + 18, dy + 52, dw - 36, 76, 6, shortBp ? 0xFFFEF2F2u : 0xFFEFF7F1u);
-	DrawRoundedRectBorder(painter, dx + 18, dy + 52, dw - 36, 76, 6, shortBp ? 0xFFFCA5A5u : 0xFF62B48Bu, 1);
+	DrawRoundedRectFill(painter, dx + 18, dy + 50, dw - 36, 94, 6, shortBp ? 0xFFFEF2F2u : 0xFFEFF7F1u);
+	DrawRoundedRectBorder(painter, dx + 18, dy + 50, dw - 36, 94, 6, shortBp ? 0xFFFCA5A5u : 0xFF62B48Bu, 1);
 
-	char line1[80], line2[80];
-	if (editFreeFlag != 0) {
+	char line1[96], line2[96], line3[96];
+	if (bothDirty) {
+		if (editFreeFlag != 0) {
+			snprintf(line1, sizeof(line1), "内訳：能力・性格・わざ すべて無料（通常 %u BP）", (unsigned) rawBpCost);
+		} else if (stateFree && !moveFree) {
+			snprintf(line1, sizeof(line1), "内訳：能力・性格 無料 ＋ わざ %u BP ＝ 合計 %u BP",
+				(unsigned) movePendingBp, (unsigned) pendingBpCost);
+		} else if (!stateFree && moveFree) {
+			snprintf(line1, sizeof(line1), "内訳：能力・性格 %u BP ＋ わざ 無料 ＝ 合計 %u BP",
+				(unsigned) statePendingBp, (unsigned) pendingBpCost);
+		} else {
+			snprintf(line1, sizeof(line1), "内訳：能力・性格 %u BP ＋ わざ %u BP ＝ 合計 %u BP",
+				(unsigned) statePendingBp, (unsigned) movePendingBp, (unsigned) pendingBpCost);
+		}
+		if (shortBp) {
+			snprintf(line2, sizeof(line2), "所持 %u BP  ／  BP不足（あと %u BP 必要）",
+				(unsigned) playerBp, (unsigned) (pendingBpCost - playerBp));
+		} else {
+			snprintf(line2, sizeof(line2), "所持 %u BP   →   確定後の残り：%u BP",
+				(unsigned) playerBp, (unsigned) (playerBp - pendingBpCost));
+		}
+	} else if (editFreeFlag != 0) {
 		snprintf(line1, sizeof(line1), "変更コスト：0 BP（無料設定中 / 通常 %u BP）", (unsigned) rawBpCost);
 		snprintf(line2, sizeof(line2), "所持 BP：%u BP   →   確定後：%u BP", (unsigned) playerBp, (unsigned) playerBp);
 	} else if (shortBp) {
@@ -4943,26 +4987,39 @@ static void DrawEditorBillingModal(struct GBAPoketopiaExt* ext, struct mPainter*
 		snprintf(line1, sizeof(line1), "必要 BP：%u BP   /   所持 BP：%u BP", (unsigned) pendingBpCost, (unsigned) playerBp);
 		snprintf(line2, sizeof(line2), "確定後の残り BP：%u BP", (unsigned) (playerBp - pendingBpCost));
 	}
-	DrawLabelBoldFit(ext, painter, 9, 7, dw - 52, 0xFF161A22u, line1, dx + dw / 2, dy + 74, mALIGN_HCENTER | mALIGN_VCENTER);
-	DrawLabelBoldFit(ext, painter, 9, 7, dw - 52, shortBp ? 0xFFB91C1Cu : 0xFF1F6B58u, line2, dx + dw / 2, dy + 104, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	if (shortBp) {
+		snprintf(line3, sizeof(line3), "※編集内容は保持されます（[ZL]/[ZR]で能力・わざを調整可能）");
+	} else if (bothDirty) {
+		snprintf(line3, sizeof(line3), "能力・性格とわざの変更をまとめて1回で確定します");
+	} else if (isMoveScreen) {
+		snprintf(line3, sizeof(line3), "※[ZL]で能力・性格も編集し、まとめて確定できます");
+	} else {
+		snprintf(line3, sizeof(line3), "※[ZR]でわざも編集し、まとめて確定できます");
+	}
+
+	DrawLabelBoldFit(ext, painter, 9, 6, dw - 52, 0xFF161A22u, line1, dx + dw / 2, dy + 70, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, painter, 9, 6, dw - 52, shortBp ? 0xFFB91C1Cu : 0xFF1F6B58u, line2, dx + dw / 2, dy + 98, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelFit(painter, 7, 5, dw - 52, shortBp ? 0xFF991B1Bu : 0xFF475569u, line3, dx + dw / 2, dy + 126, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	/* Three Action Buttons: [0] Commit, [1] Discard, [2] Continue */
-	char commitLabel[36];
+	char commitLabel[44];
+	const char* commitWord = bothDirty ? "まとめ確定" : "確定";
 	if (editFreeFlag != 0) {
-		snprintf(commitLabel, sizeof(commitLabel), "%s確定 (無料)", (cur == 0) ? "▶ " : "");
+		snprintf(commitLabel, sizeof(commitLabel), "%s%s (無料)", (cur == 0) ? "▶ " : "", commitWord);
 	} else if (pendingBpCost == 0u) {
-		snprintf(commitLabel, sizeof(commitLabel), "%s確定 (0 BP)", (cur == 0) ? "▶ " : "");
+		snprintf(commitLabel, sizeof(commitLabel), "%s%s (0 BP)", (cur == 0) ? "▶ " : "", commitWord);
 	} else {
-		snprintf(commitLabel, sizeof(commitLabel), "%s確定 (-%u BP)", (cur == 0) ? "▶ " : "", (unsigned) pendingBpCost);
+		snprintf(commitLabel, sizeof(commitLabel), "%s%s (-%u BP)", (cur == 0) ? "▶ " : "", commitWord, (unsigned) pendingBpCost);
 	}
 	const char* btnLabels[3] = {
 		commitLabel,
 		(cur == 1) ? "▶ 破棄 (0 BP)" : "破棄 (0 BP)",
 		(cur == 2) ? "▶ 編集を続ける" : "編集を続ける",
 	};
-	int by = dy + 144, bw = 146, bh = 44;
+	int by = dy + 158, bw = 152, bh = 44;
 	for (unsigned b = 0; b < 3u; ++b) {
-		int bx = dx + 15 + (int) b * (bw + 12);
+		int bx = dx + 16 + (int) b * (bw + 12);
 		bool sel = (cur == b);
 		uint32_t fill = 0xFFFFFFFFu;
 		uint32_t bdr = 0xFF94A3B8u;
@@ -5060,7 +5117,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 		lvLocked ? "Lv 50固定" : "Lv 自由", 525, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	DrawEditorBpPill(ext, &painter, 564, 8, 146, 26,
-		pkt->pendingBpCost, pkt->playerBp, pkt->draftDirty, pkt->editFreeFlag);
+		pkt->pendingBpCost, pkt->playerBp, pkt->draftDirty, pkt->editFreeFlag, pkt->dirtyScopeMask);
 
 	/* =====================================================================
 	 * Left Pane: Holographic Pedestal, Identity, Real Ball/Item, & Hex Radar
@@ -5581,7 +5638,8 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 
 	if (pkt->billingDialog != 0) {
 		DrawEditorBillingModal(ext, &painter, "ステータス変更の確認",
-			pkt->pendingBpCost, pkt->rawBpCost, pkt->playerBp, pkt->billingCursor, pkt->editFreeFlag);
+			pkt->pendingBpCost, pkt->rawBpCost, pkt->playerBp, pkt->billingCursor, pkt->editFreeFlag,
+			pkt->statePendingBp, pkt->movePendingBp, pkt->dirtyScopeMask, false);
 	}
 }
 
@@ -6304,7 +6362,7 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 
 	/* Live BP Cost / Balance Pill (x=564..710) */
 	DrawEditorBpPill(ext, &painter, 564, 8, 146, 26,
-		pkt->pendingBpCost, pkt->playerBp, pkt->draftDirty, pkt->editFreeFlag);
+		pkt->pendingBpCost, pkt->playerBp, pkt->draftDirty, pkt->editFreeFlag, pkt->dirtyScopeMask);
 
 	/* =====================================================================
 	 * Left Pane: Compact Holo Pedestal + Identity + 4 SwSh Move Slot Cards
@@ -6583,7 +6641,8 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	/* Commit / Discard BP Billing Modal rendered topmost when pkt->billingDialog != 0 */
 	if (pkt->billingDialog != 0) {
 		DrawEditorBillingModal(ext, &painter, "わざ変更の確認",
-			pkt->pendingBpCost, pkt->rawBpCost, pkt->playerBp, pkt->billingCursor, pkt->editFreeFlag);
+			pkt->pendingBpCost, pkt->rawBpCost, pkt->playerBp, pkt->billingCursor, pkt->editFreeFlag,
+			pkt->statePendingBp, pkt->movePendingBp, pkt->dirtyScopeMask, true);
 	}
 }
 

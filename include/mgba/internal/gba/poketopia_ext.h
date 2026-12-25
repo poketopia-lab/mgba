@@ -196,6 +196,11 @@ enum PoketopiaStatusSourceKind {
 	POKE_STATUS_SOURCE_BOX = 1,
 };
 
+#define POKE_EDITOR_DIRTY_STATE (1u << 0)
+#define POKE_EDITOR_DIRTY_MOVE  (1u << 1)
+#define POKE_EDITOR_FREE_STATE  (1u << 2)
+#define POKE_EDITOR_FREE_MOVE   (1u << 3)
+
 /*
  * 464-byte HPT3 v1 Status Editor packet mirrored symmetrically with
  * emerald-poketopia include/custom/mgba_ext.h.
@@ -269,8 +274,11 @@ struct PoketopiaStatusEditorPacket {
 	uint8_t billingDialog;
 	uint8_t billingCursor;
 	uint8_t editFreeFlag;
-	uint8_t billingReserved[2];
-	uint8_t reserved[276];
+	uint8_t statePendingBp;
+	uint8_t movePendingBp;
+	uint8_t dirtyScopeMask;
+	uint8_t billingReserved[3];
+	uint8_t reserved[272];
 };
 
 static_assert(sizeof(struct PoketopiaStatusEditorPacket) == 464, "PoketopiaStatusEditorPacket ABI size must be 464 B");
@@ -388,8 +396,11 @@ struct PoketopiaMoveEditorPacket {
 	uint8_t billingDialog;
 	uint8_t billingCursor;
 	uint8_t editFreeFlag;
-	uint8_t billingReserved[2];
-	uint8_t reserved[170];
+	uint8_t statePendingBp;
+	uint8_t movePendingBp;
+	uint8_t dirtyScopeMask;
+	uint8_t billingReserved;
+	uint8_t reserved[168];
 };
 
 static_assert(sizeof(struct PoketopiaMoveSlotView) == 12, "PoketopiaMoveSlotView ABI size must be 12 B");
