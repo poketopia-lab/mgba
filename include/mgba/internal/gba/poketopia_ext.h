@@ -33,7 +33,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_BATTLE_LIVE_MAGIC   0x36545048u /* "HPT6" */
 #define POKE_EXT_COLOSSEUM_MAGIC     0x37545048u /* "HPT7" */
 #define POKE_EXT_BATTLE_UI_MAGIC     0x38545048u /* "HPT8" */
-/* 0x0009 ("HPT9") is reserved by feat/hpt9-party-ui; Scout HD uses 0x000A ("HPTA"). */
+#define POKE_EXT_PARTY_UI_MAGIC      0x39545048u /* "HPT9" */
 #define POKE_EXT_SCOUT_MAGIC         0x41545048u /* "HPTA" */
 #define POKE_EXT_ABI_VERSION         1u
 
@@ -46,6 +46,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_CMD_BATTLE_LIVE_V1   0x0006u
 #define POKE_EXT_CMD_COLOSSEUM_V1     0x0007u
 #define POKE_EXT_CMD_BATTLE_UI_V1     0x0008u
+#define POKE_EXT_CMD_PARTY_UI_V1      0x0009u
 #define POKE_EXT_CMD_SCOUT_V1         0x000Au
 
 #define POKE_EDITOR_BOX_SLOTS        30u
@@ -830,6 +831,192 @@ static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot
 static_assert(sizeof(struct PoketopiaBattleUiMove) == 16, "PoketopiaBattleUiMove ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaBattleUiPacket) == 464, "PoketopiaBattleUiPacket ABI size must be 464 B");
 
+/* -------------------------------------------------------------------------
+ * HPT9 v1: 720x480 HD Party Screen (Field Emerald + In-Battle Switch Stadium)
+ * ------------------------------------------------------------------------- */
+
+enum PoketopiaPartyMode {
+	POKE_PARTY_MODE_FIELD = 0,
+	POKE_PARTY_MODE_IN_BATTLE = 1,
+};
+
+enum PoketopiaPartySubState {
+	POKE_PARTY_SUB_BROWSE = 0,
+	POKE_PARTY_SUB_ACTION_MENU = 1,
+	POKE_PARTY_SUB_REORDER = 2,
+	POKE_PARTY_SUB_ITEM_MENU = 3,
+	POKE_PARTY_SUB_BANNER = 4,
+	POKE_PARTY_SUB_YESNO = 5,
+};
+
+enum PoketopiaPartyOppTrackerMode {
+	POKE_PARTY_OPP_NONE = 0,
+	POKE_PARTY_OPP_PREVIEW_6 = 1,
+	POKE_PARTY_OPP_TRAINER_BLIND = 2,
+	POKE_PARTY_OPP_WILD_1 = 3,
+};
+
+enum PoketopiaPartyOppState {
+	POKE_PARTY_OPP_STATE_EMPTY = 0,
+	POKE_PARTY_OPP_STATE_UNSEEN_PREVIEW = 1,
+	POKE_PARTY_OPP_STATE_UNSEEN_BLIND = 2,
+	POKE_PARTY_OPP_STATE_SEEN_BENCH = 3,
+	POKE_PARTY_OPP_STATE_ACTIVE_LEFT = 4,
+	POKE_PARTY_OPP_STATE_ACTIVE_RIGHT = 5,
+	POKE_PARTY_OPP_STATE_FAINTED = 6,
+};
+
+enum PoketopiaPartyActionCode {
+	POKE_PARTY_ACT_NONE = 0,
+	POKE_PARTY_ACT_SUMMARY = 1,
+	POKE_PARTY_ACT_SWITCH_ORDER = 2,
+	POKE_PARTY_ACT_SHIFT_IN = 3,
+	POKE_PARTY_ACT_SEND_OUT = 4,
+	POKE_PARTY_ACT_ITEM = 5,
+	POKE_PARTY_ACT_GIVE_ITEM = 6,
+	POKE_PARTY_ACT_TAKE_ITEM = 7,
+	POKE_PARTY_ACT_MOVE_ITEM = 8,
+	POKE_PARTY_ACT_MAIL = 9,
+	POKE_PARTY_ACT_READ_MAIL = 10,
+	POKE_PARTY_ACT_TAKE_MAIL = 11,
+	POKE_PARTY_ACT_CUSTOM_STATUS = 12,
+	POKE_PARTY_ACT_CUSTOM_MOVES = 13,
+	POKE_PARTY_ACT_FIELD_MOVE = 14,
+	POKE_PARTY_ACT_CANCEL = 15,
+};
+
+enum PoketopiaPartyMsgCode {
+	POKE_PARTY_MSG_NONE = 0,
+	POKE_PARTY_MSG_ALREADY_IN_BATTLE = 1,
+	POKE_PARTY_MSG_NO_ENERGY = 2,
+	POKE_PARTY_MSG_EGG_CANT_BATTLE = 3,
+	POKE_PARTY_MSG_CANT_SWITCH_OUT = 4,
+	POKE_PARTY_MSG_ALREADY_SELECTED = 5,
+	POKE_PARTY_MSG_MOVE_TO_WHERE = 6,
+	POKE_PARTY_MSG_TOOK_ITEM = 7,
+	POKE_PARTY_MSG_NO_HELD_ITEM = 8,
+	POKE_PARTY_MSG_BAG_FULL = 9,
+	POKE_PARTY_MSG_ALREADY_HOLDING = 10,
+	POKE_PARTY_MSG_GENERIC_BUSY = 11,
+};
+
+#define POKE_PARTY_FLAG_FORCED_SWITCH    (1u << 0)
+#define POKE_PARTY_FLAG_CAN_STATUS_HPT3  (1u << 1)
+#define POKE_PARTY_FLAG_CAN_MOVES_HPT4   (1u << 2)
+#define POKE_PARTY_FLAG_CAN_HUD_HPT5     (1u << 3)
+#define POKE_PARTY_FLAG_YESNO_CURSOR_NO  (1u << 4)
+#define POKE_PARTY_FLAG_SWITCH_BLOCKED   (1u << 5)
+#define POKE_PARTY_FLAG_CAN_REORDER      (1u << 6)
+
+#define POKE_PARTY_SLOT_EGG              (1u << 0)
+#define POKE_PARTY_SLOT_SHINY            (1u << 1)
+#define POKE_PARTY_SLOT_MAIL             (1u << 2)
+#define POKE_PARTY_SLOT_ON_FIELD_LEFT    (1u << 3)
+#define POKE_PARTY_SLOT_ON_FIELD_RIGHT   (1u << 4)
+#define POKE_PARTY_SLOT_CANNOT_SWITCH    (1u << 5)
+#define POKE_PARTY_SLOT_FAINTED          (1u << 6)
+#define POKE_PARTY_SLOT_ALREADY_CHOSEN   (1u << 7)
+
+#define POKE_PARTY_OPP_MEGA_REVEALED      (1u << 0)
+#define POKE_PARTY_OPP_TYPE_FORM_REVEALED (1u << 1)
+#define POKE_PARTY_OPP_TERA_REVEALED      (1u << 2)
+#define POKE_PARTY_OPP_DYNAMAX_REVEALED   (1u << 3)
+
+struct PoketopiaPartySlot {
+	uint16_t species;
+	uint16_t heldItem;
+	uint16_t hp;
+	uint16_t maxHp;
+	uint8_t level;
+	uint8_t gender;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t statusAilment;
+	uint8_t pokeball;
+	uint8_t slotFlags;
+	uint8_t teraType;
+	uint8_t hpPercent;
+	uint8_t reserved[3];
+};
+
+struct PoketopiaPartyFocusDetail {
+	uint16_t species;
+	uint16_t ability;
+	uint16_t heldItem;
+	uint16_t moves[4];
+	uint8_t movePp[4];
+	uint8_t moveMaxPp[4];
+	uint8_t moveTypes[4];
+	uint8_t moveCategories[4];
+	uint8_t moveEffVsOpp[4];
+	uint16_t stats[6];
+	uint8_t evs[6];
+	uint8_t nature;
+	uint8_t originalNature;
+	uint8_t teraType;
+	uint8_t isEgg;
+	uint8_t isShiny;
+	uint8_t gender;
+	uint8_t pokeball;
+	uint8_t friendship;
+	uint16_t movePower[4];
+	uint32_t personality;
+	uint8_t reserved[24];
+};
+
+struct PoketopiaPartyOppSlot {
+	uint16_t species;
+	uint8_t state;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t typeDisplayPolicy;
+	uint8_t revealFlags;
+	uint8_t teraType;
+	uint8_t hpFrac;
+	uint8_t statusAilment;
+	uint16_t reserved;
+};
+
+struct PoketopiaPartyUiPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+	uint8_t active;
+	uint8_t mode;
+	uint8_t subState;
+	uint8_t partyCount;
+	uint8_t cursorSlot;
+	uint8_t reorderSrcSlot;
+	uint8_t activeFieldMask;
+	uint8_t activeFieldSlotLeft;
+	uint8_t activeFieldSlotRight;
+	uint8_t isDoubles;
+	uint8_t isWild;
+	uint8_t oppTrackerMode;
+	uint8_t oppTrackerCount;
+	uint8_t activeOppSlots[2];
+	uint8_t actionCount;
+	uint8_t actionCursor;
+	uint8_t flags;
+	uint8_t messageId;
+	uint8_t headerReserved;
+
+	struct PoketopiaPartySlot partySlots[6];
+	struct PoketopiaPartyFocusDetail focus;
+	struct PoketopiaPartyOppSlot oppTracker[6];
+	uint8_t actionIds[8];
+	uint16_t actionMoveIds[8];
+	uint16_t bannerItemId;
+	uint16_t bannerSpeciesId;
+	uint8_t reserved[116];
+};
+
+static_assert(sizeof(struct PoketopiaPartySlot) == 20, "PoketopiaPartySlot ABI size must be 20 B");
+static_assert(sizeof(struct PoketopiaPartyFocusDetail) == 96, "PoketopiaPartyFocusDetail ABI size must be 96 B");
+static_assert(sizeof(struct PoketopiaPartyOppSlot) == 12, "PoketopiaPartyOppSlot ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaPartyUiPacket) == 464, "PoketopiaPartyUiPacket ABI size must be 464 B");
+
 enum PoketopiaScoutMode {
 	POKE_SCOUT_MODE_GACHA = 0,
 	POKE_SCOUT_MODE_DIRECT = 1,
@@ -951,6 +1138,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaBattleLivePacket battleLivePacket;
 	struct PoketopiaColosseumPacket colosseumPacket;
 	struct PoketopiaBattleUiPacket battleUiPacket;
+	struct PoketopiaPartyUiPacket partyUiPacket;
 	struct PoketopiaScoutPacket scoutPacket;
 	struct mImage* canvas;
 	struct mFont* font;
