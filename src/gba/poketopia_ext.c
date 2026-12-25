@@ -1317,6 +1317,13 @@ static bool SnapshotStatusPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 		pkt->visibleItems[i] = ReadLE16(raw + 0x09A + i * 2);
 	}
 	pkt->itemReserved2 = ReadLE16(raw + 0x0AE);
+	pkt->pendingBpCost = ReadLE16(raw + 0x0B0);
+	pkt->playerBp = ReadLE16(raw + 0x0B2);
+	pkt->rawBpCost = ReadLE16(raw + 0x0B4);
+	pkt->draftDirty = raw[0x0B6];
+	pkt->billingDialog = raw[0x0B7];
+	pkt->billingCursor = raw[0x0B8];
+	pkt->editFreeFlag = raw[0x0B9];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -1439,6 +1446,13 @@ static bool SnapshotMovePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	pkt->hasForgetEntry = raw[0x117];
 	pkt->detailOpen = raw[0x118];
 	pkt->detailPage = raw[0x119];
+	pkt->pendingBpCost = ReadLE16(raw + 0x11A);
+	pkt->playerBp = ReadLE16(raw + 0x11C);
+	pkt->rawBpCost = ReadLE16(raw + 0x11E);
+	pkt->draftDirty = raw[0x120];
+	pkt->billingDialog = raw[0x121];
+	pkt->billingCursor = raw[0x122];
+	pkt->editFreeFlag = raw[0x123];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -1686,6 +1700,7 @@ static bool SnapshotColosseumPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	pkt->oppPreviewCount = raw[0x033];
 	pkt->newlyUnlockedMask = raw[0x034];
 	pkt->retireConfirm = raw[0x035];
+	pkt->economyFlags = raw[0x036];
 
 	for (unsigned c = 0; c < POKE_COLOSSEUM_CUP_COUNT; ++c) {
 		const uint8_t* p = raw + 0x038 + c * 12u;
@@ -4554,6 +4569,124 @@ static void DrawEditorTabButton(
  * Ball sprites, circular type & gimmick sprites, 2-weight Japanese typography,
  * and unified high-contrast button chips).
  */
+/*
+ * Renders the compact live diff-BP cost & balance pill in the HPT3/HPT4 header.
+ */
+static void DrawEditorBpPill(struct GBAPoketopiaExt* ext, struct mPainter* painter,
+	int x, int y, int w, int h,
+	uint16_t pendingBpCost, uint16_t playerBp, uint8_t draftDirty, uint8_t editFreeFlag) {
+	char buf[40];
+	uint32_t bg = 0xFF1B2230u;
+	uint32_t border = 0xFFF6C038u;
+	uint32_t fg = 0xFFFDE68Au;
+
+	if (draftDirty != 0 && pendingBpCost > playerBp) {
+		bg = 0xFF450A0Au;
+		border = 0xFFEF4444u;
+		fg = 0xFFFECACAu;
+		snprintf(buf, sizeof(buf), "不足 -%uBP / %u", (unsigned) pendingBpCost, (unsigned) playerBp);
+	} else if (draftDirty != 0 && pendingBpCost > 0u) {
+		bg = 0xFFF6C038u;
+		border = 0xFFC57B00u;
+		fg = 0xFF161A22u;
+		snprintf(buf, sizeof(buf), "変更 -%uBP / %u", (unsigned) pendingBpCost, (unsigned) playerBp);
+	} else if (draftDirty != 0) {
+		bg = 0xFF1E9E76u;
+		border = 0xFF6EE7B7u;
+		fg = 0xFFFFFFFFu;
+		if (editFreeFlag != 0) {
+			snprintf(buf, sizeof(buf), "変更 無料 / %uBP", (unsigned) playerBp);
+		} else {
+			snprintf(buf, sizeof(buf), "変更 0BP / %u", (unsigned) playerBp);
+		}
+	} else if (editFreeFlag != 0) {
+		snprintf(buf, sizeof(buf), "BP:%u (無料)", (unsigned) playerBp);
+	} else {
+		snprintf(buf, sizeof(buf), "所持 %u BP", (unsigned) playerBp);
+	}
+
+	DrawRoundedRectFill(painter, x, y, w, h, 5, bg);
+	DrawRoundedRectBorder(painter, x, y, w, h, 5, border, 1);
+	DrawLabelBoldFit(ext, painter, 7, 5, w - 8, fg, buf, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+}
+
+/*
+ * Renders the commit / discard / continue-editing BP billing modal above HPT3/HPT4.
+ */
+static void DrawEditorBillingModal(struct GBAPoketopiaExt* ext, struct mPainter* painter,
+	const char* title, uint16_t pendingBpCost, uint16_t rawBpCost,
+	uint16_t playerBp, uint8_t billingCursor, uint8_t editFreeFlag) {
+	bool shortBp = (pendingBpCost > playerBp);
+	uint8_t cur = (billingCursor < 3u) ? billingCursor : 0u;
+	int dx = 114, dy = 116, dw = 492, dh = 238;
+
+	DrawBox(painter, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0x9C0D121Cu, 0, 0);
+	DrawRoundedRectFill(painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, dx, dy, dw, dh, 8, shortBp ? 0xFFDC2626u : 0xFF1F6B58u, 3);
+
+	/* Modal Header */
+	DrawBox(painter, dx + 3, dy + 3, dw - 6, 38, shortBp ? 0xFFB91C1Cu : 0xFF1F6B58u, 0, 0);
+	DrawLabelBold(ext, painter, 11, 0xFFFFFFFFu, title, dx + dw / 2, dy + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* Cost & Balance Summary Card */
+	DrawRoundedRectFill(painter, dx + 18, dy + 52, dw - 36, 76, 6, shortBp ? 0xFFFEF2F2u : 0xFFEFF7F1u);
+	DrawRoundedRectBorder(painter, dx + 18, dy + 52, dw - 36, 76, 6, shortBp ? 0xFFFCA5A5u : 0xFF62B48Bu, 1);
+
+	char line1[80], line2[80];
+	if (editFreeFlag != 0) {
+		snprintf(line1, sizeof(line1), "変更コスト：0 BP（無料設定中 / 通常 %u BP）", (unsigned) rawBpCost);
+		snprintf(line2, sizeof(line2), "所持 BP：%u BP   →   確定後：%u BP", (unsigned) playerBp, (unsigned) playerBp);
+	} else if (shortBp) {
+		snprintf(line1, sizeof(line1), "必要 BP：%u BP   /   所持 BP：%u BP", (unsigned) pendingBpCost, (unsigned) playerBp);
+		snprintf(line2, sizeof(line2), "BPが不足しています（あと %u BP 必要）", (unsigned) (pendingBpCost - playerBp));
+	} else {
+		snprintf(line1, sizeof(line1), "必要 BP：%u BP   /   所持 BP：%u BP", (unsigned) pendingBpCost, (unsigned) playerBp);
+		snprintf(line2, sizeof(line2), "確定後の残り BP：%u BP", (unsigned) (playerBp - pendingBpCost));
+	}
+	DrawLabelBoldFit(ext, painter, 9, 7, dw - 52, 0xFF161A22u, line1, dx + dw / 2, dy + 74, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, painter, 9, 7, dw - 52, shortBp ? 0xFFB91C1Cu : 0xFF1F6B58u, line2, dx + dw / 2, dy + 104, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* Three Action Buttons: [0] Commit, [1] Discard, [2] Continue */
+	char commitLabel[36];
+	if (editFreeFlag != 0) {
+		snprintf(commitLabel, sizeof(commitLabel), "%s確定 (無料)", (cur == 0) ? "▶ " : "");
+	} else if (pendingBpCost == 0u) {
+		snprintf(commitLabel, sizeof(commitLabel), "%s確定 (0 BP)", (cur == 0) ? "▶ " : "");
+	} else {
+		snprintf(commitLabel, sizeof(commitLabel), "%s確定 (-%u BP)", (cur == 0) ? "▶ " : "", (unsigned) pendingBpCost);
+	}
+	const char* btnLabels[3] = {
+		commitLabel,
+		(cur == 1) ? "▶ 破棄 (0 BP)" : "破棄 (0 BP)",
+		(cur == 2) ? "▶ 編集を続ける" : "編集を続ける",
+	};
+	int by = dy + 144, bw = 146, bh = 44;
+	for (unsigned b = 0; b < 3u; ++b) {
+		int bx = dx + 15 + (int) b * (bw + 12);
+		bool sel = (cur == b);
+		uint32_t fill = 0xFFFFFFFFu;
+		uint32_t bdr = 0xFF94A3B8u;
+		uint32_t txt = 0xFF161A22u;
+		if (b == 0 && shortBp) {
+			fill = sel ? 0xFFFEE2E2u : 0xFFF8FAFCu;
+			bdr = sel ? 0xFFDC2626u : 0xFFFCA5A5u;
+			txt = 0xFFB91C1Cu;
+		} else if (sel) {
+			fill = (b == 0) ? 0xFF1E9E76u : ((b == 1) ? 0xFFB91C1Cu : 0xFFE2F5EDu);
+			bdr = (b == 2) ? 0xFF1E9E76u : 0xFFF6C038u;
+			txt = (b == 2) ? 0xFF0E5A42u : 0xFFFFFFFFu;
+		}
+		DrawRoundedRectFill(painter, bx, by, bw, bh, 6, fill);
+		DrawRoundedRectBorder(painter, bx, by, bw, bh, 6, bdr, sel ? 3 : 2);
+		DrawLabelBoldFit(ext, painter, 9, 6, bw - 10, txt, btnLabels[b], bx + bw / 2, by + bh / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Modal Footer Guide */
+	DrawBox(painter, dx + 3, dy + dh - 30, dw - 6, 27, 0xFF222834u, 0, 0);
+	DrawUiChipGuide(painter, "[◀/▶] 切替  [A] 決定  [B] 編集へ戻る",
+		dx + 12, dy + dh - 17, dx + dw - 12, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+}
+
 static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
 		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
@@ -4605,34 +4738,29 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 			(unsigned) pkt->sourceSlot + 1u,
 			(unsigned) pkt->targetOrdinal, (unsigned) pkt->targetTotal);
 	}
-	DrawRoundedRectFill(&painter, 166, 8, 170, 26, 5, 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, 166, 8, 170, 26, 5, 0xFF1E9E76u, 1);
-	DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFFEAF7EEu, targetPill, 251, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(&painter, 162, 8, 132, 26, 5, 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, 162, 8, 132, 26, 5, 0xFF1E9E76u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, 122, 0xFFEAF7EEu, targetPill, 228, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	/* Header Rule Mode Pills (x=344..708) */
-	DrawRoundedRectFill(&painter, 344, 8, 148, 26, 5, 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, 344, 8, 148, 26, 5, 0xFF4AD4A6u, 1);
-	DrawLabelBoldFit(ext, &painter, 7, 6, 138, 0xFFE2E8F0u,
-		isChampions ? "能力Pt (0〜32 / 計66)" : "バニラEV (0〜252 / 計510)",
-		418, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	/* Header Rule Mode Pills (x=298..560) + Live BP Cost/Balance Pill (x=564..710) */
+	DrawRoundedRectFill(&painter, 298, 8, 112, 26, 5, 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, 298, 8, 112, 26, 5, 0xFF4AD4A6u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, 104, 0xFFE2E8F0u,
+		isChampions ? "能力Pt (0〜32)" : "バニラEV",
+		354, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	DrawRoundedRectFill(&painter, 498, 8, 102, 26, 5, ivLocked ? 0xFF1B2230u : 0xFFF6C038u);
-	DrawRoundedRectBorder(&painter, 498, 8, 102, 26, 5, ivLocked ? 0xFF5A677Du : 0xFFC57B00u, 1);
-	if (ivLocked) {
-		DrawEditorMicroIcon(ext, &painter, ext->canvas, POKE_UI_ICON_LOCK, 504, 14, 0xFFC57B00u, "L");
-		DrawLabelBold(ext, &painter, 7, 0xFFCBD5E1u, "IV 31固定", 558, 21, mALIGN_HCENTER | mALIGN_VCENTER);
-	} else {
-		DrawLabelBold(ext, &painter, 7, 0xFF161A22u, "IV 自由編集", 549, 21, mALIGN_HCENTER | mALIGN_VCENTER);
-	}
+	DrawRoundedRectFill(&painter, 414, 8, 72, 26, 5, ivLocked ? 0xFF1B2230u : 0xFFF6C038u);
+	DrawRoundedRectBorder(&painter, 414, 8, 72, 26, 5, ivLocked ? 0xFF5A677Du : 0xFFC57B00u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, 66, ivLocked ? 0xFFCBD5E1u : 0xFF161A22u,
+		ivLocked ? "IV 31固定" : "IV 自由", 450, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	DrawRoundedRectFill(&painter, 606, 8, 102, 26, 5, lvLocked ? 0xFF1B2230u : 0xFFF6C038u);
-	DrawRoundedRectBorder(&painter, 606, 8, 102, 26, 5, lvLocked ? 0xFF5A677Du : 0xFFC57B00u, 1);
-	if (lvLocked) {
-		DrawEditorMicroIcon(ext, &painter, ext->canvas, POKE_UI_ICON_LOCK, 612, 14, 0xFFC57B00u, "L");
-		DrawLabelBold(ext, &painter, 7, 0xFFCBD5E1u, "Lv 50固定", 666, 21, mALIGN_HCENTER | mALIGN_VCENTER);
-	} else {
-		DrawLabelBold(ext, &painter, 7, 0xFF161A22u, "Lv 自由編集", 657, 21, mALIGN_HCENTER | mALIGN_VCENTER);
-	}
+	DrawRoundedRectFill(&painter, 490, 8, 70, 26, 5, lvLocked ? 0xFF1B2230u : 0xFFF6C038u);
+	DrawRoundedRectBorder(&painter, 490, 8, 70, 26, 5, lvLocked ? 0xFF5A677Du : 0xFFC57B00u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, 64, lvLocked ? 0xFFCBD5E1u : 0xFF161A22u,
+		lvLocked ? "Lv 50固定" : "Lv 自由", 525, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	DrawEditorBpPill(ext, &painter, 564, 8, 146, 26,
+		pkt->pendingBpCost, pkt->playerBp, pkt->draftDirty, pkt->editFreeFlag);
 
 	/* =====================================================================
 	 * Left Pane: Holographic Pedestal, Identity, Real Ball/Item, & Hex Radar
@@ -4852,7 +4980,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 			snprintf(subRight, sizeof(subRight), (natIdx != origNatIdx) ? "ミント補正中" : "本来の性格");
 		} else {
 			snprintf(subLeft, sizeof(subLeft), "テラス・ダイマックス・キョダイ・なつき度");
-			snprintf(subRight, sizeof(subRight), "編集内容は即時反映");
+			snprintf(subRight, sizeof(subRight), "Bで確定時に反映");
 		}
 		DrawRoundedRectFill(&painter, 320, 88, 382, 22, 4, 0xFF1B2230u);
 		DrawRoundedRectBorder(&painter, 320, 88, 382, 22, 4, 0xFF334155u, 1);
@@ -5139,13 +5267,22 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 	const char* footer = inItemPicker
 		? "[十字]選択 [L/R]ページ [X]分類 [SEL]外す [A]決定 [B/ZL]戻る"
 		: ((activeTab == POKE_STATUS_TAB_EV)
-			? "[L/R]タブ [十字]調整 [A]最大/0 [X]振分 [SEL]クリア [Y]個体 [ZL]道具 [ZR]技 [B]終了"
+			? (pkt->draftDirty ? "[L/R]タブ [十字]調整 [A]最大/0 [X]振分 [SEL]クリア [Y]個体 [ZL]道具 [ZR]技 [B]確定/破棄"
+			                   : "[L/R]タブ [十字]調整 [A]最大/0 [X]振分 [SEL]クリア [Y]個体 [ZL]道具 [ZR]技 [B]終了")
 			: ((activeTab == POKE_STATUS_TAB_IV_LV)
-				? "[L/R]タブ [十字]調整 [X]6V/Lv50 [A]0↔31 [Y]個体 [ZL]道具 [ZR]技 [B]終了"
+				? (pkt->draftDirty ? "[L/R]タブ [十字]調整 [X]6V/Lv50 [A]0↔31 [Y]個体 [ZL]道具 [ZR]技 [B]確定/破棄"
+				                   : "[L/R]タブ [十字]調整 [X]6V/Lv50 [A]0↔31 [Y]個体 [ZL]道具 [ZR]技 [B]終了")
 				: ((activeTab == POKE_STATUS_TAB_TRAITS)
-					? "[L/R]タブ [十字/A]変更 [X]既定/外す [Y]個体 [ZL]道具 [ZR]技 [B]終了"
-					: "[L/R]タブ [十字]変更 [X]0↔10/255 [Y]個体 [ZL]道具 [ZR]技 [B]終了")));
+					? (pkt->draftDirty ? "[L/R]タブ [十字/A]変更 [X]既定/外す [Y]個体 [ZL]道具 [ZR]技 [B]確定/破棄"
+					                   : "[L/R]タブ [十字/A]変更 [X]既定/外す [Y]個体 [ZL]道具 [ZR]技 [B]終了")
+					: (pkt->draftDirty ? "[L/R]タブ [十字]変更 [X]0↔10/255 [Y]個体 [ZL]道具 [ZR]技 [B]確定/破棄"
+					                   : "[L/R]タブ [十字]変更 [X]0↔10/255 [Y]個体 [ZL]道具 [ZR]技 [B]終了"))));
 	DrawUiChipGuide(&painter, footer, 12, 467, 708, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
+
+	if (pkt->billingDialog != 0) {
+		DrawEditorBillingModal(ext, &painter, "ステータス変更の確認",
+			pkt->pendingBpCost, pkt->rawBpCost, pkt->playerBp, pkt->billingCursor, pkt->editFreeFlag);
+	}
 }
 
 /*
@@ -5851,19 +5988,23 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	DrawRoundedRectBorder(&painter, 134, 8, 170, 26, 5, 0xFF1E9E76u, 1);
 	DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFFEAF7EEu, targetPill, 219, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	/* Focus Pane Pill (x=312..480) */
-	DrawRoundedRectFill(&painter, 312, 8, 168, 26, 5, inCandidates ? 0xFFF6C038u : 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, 312, 8, 168, 26, 5, inCandidates ? 0xFFC57B00u : 0xFF4AD4A6u, 1);
-	DrawLabelBold(ext, &painter, 8, inCandidates ? 0xFF161A22u : 0xFFEAF7EEu,
+	/* Focus Pane Pill (x=308..458) */
+	DrawRoundedRectFill(&painter, 308, 8, 150, 26, 5, inCandidates ? 0xFFF6C038u : 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, 308, 8, 150, 26, 5, inCandidates ? 0xFFC57B00u : 0xFF4AD4A6u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, 142, inCandidates ? 0xFF161A22u : 0xFFEAF7EEu,
 		inCandidates ? "操作中: 候補技リスト" : "操作中: 覚えている技",
-		396, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+		383, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	/* Remaining Learnable Pool Pill (x=488..708) */
-	char poolPill[48];
-	snprintf(poolPill, sizeof(poolPill), "未習得 候補 %u 技", (unsigned) pkt->allCandidateTotal);
-	DrawRoundedRectFill(&painter, 488, 8, 220, 26, 5, 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, 488, 8, 220, 26, 5, 0xFF4AD4A6u, 1);
-	DrawLabelBold(ext, &painter, 8, 0xFFE2E8F0u, poolPill, 598, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	/* Remaining Learnable Pool Pill (x=462..560) */
+	char poolPill[32];
+	snprintf(poolPill, sizeof(poolPill), "候補 %u 技", (unsigned) pkt->allCandidateTotal);
+	DrawRoundedRectFill(&painter, 462, 8, 98, 26, 5, 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, 462, 8, 98, 26, 5, 0xFF4AD4A6u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, 90, 0xFFE2E8F0u, poolPill, 511, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* Live BP Cost / Balance Pill (x=564..710) */
+	DrawEditorBpPill(ext, &painter, 564, 8, 146, 26,
+		pkt->pendingBpCost, pkt->playerBp, pkt->draftDirty, pkt->editFreeFlag);
 
 	/* =====================================================================
 	 * Left Pane: Compact Holo Pedestal + Identity + 4 SwSh Move Slot Cards
@@ -6131,11 +6272,19 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	/* Unified High-Contrast Controller Button-Chip Footer (y=454..480) */
 	const char* footer = inCandidates
 		? "[上下]移動 [左右]10件 [X]詳細 [L/R]分類 [Y]並替 [SEL]一致 [A]決定 [ZL]能力 [B]戻る"
-		: "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]終了";
+		: (pkt->draftDirty
+			? "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]確定/破棄"
+			: "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]終了");
 	DrawUiChipGuide(&painter, footer, 12, 467, 708, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
 
 	/* Champions-style Move Detail Modal rendered above both panes when pkt->detailOpen != 0 */
 	DrawEditorMoveDetailModal(ext, &painter, ext->canvas, pkt, store, mvTable);
+
+	/* Commit / Discard BP Billing Modal rendered topmost when pkt->billingDialog != 0 */
+	if (pkt->billingDialog != 0) {
+		DrawEditorBillingModal(ext, &painter, "わざ変更の確認",
+			pkt->pendingBpCost, pkt->rawBpCost, pkt->playerBp, pkt->billingCursor, pkt->editFreeFlag);
+	}
 }
 
 /*
@@ -7558,7 +7707,9 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			int ry = 56 + (int) s * 39;
 			bool sel = (s == shopIdx);
 			bool owned = (pkt->shopPurchasedMask & (1u << s)) != 0;
-			bool afford = (pkt->battlePoints >= sColosseumShopMeta[s].costBp);
+			bool packFree = (s < 5u && (pkt->economyFlags & 1u) != 0) || ((pkt->economyFlags & 2u) != 0);
+			uint16_t effCost = packFree ? 0u : sColosseumShopMeta[s].costBp;
+			bool afford = (pkt->battlePoints >= effCost);
 
 			DrawRoundedRectFill(&painter, 20, ry, 414, 35, 4,
 				sel ? 0xFFFFF7EEu : (owned ? 0xFFEDF2F7u : 0xFFFFFFFFu));
@@ -7578,12 +7729,16 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, "交換済み", 395, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 			} else {
 				char costBuf[24];
-				snprintf(costBuf, sizeof(costBuf), "%u BP", (unsigned) sColosseumShopMeta[s].costBp);
+				if (effCost == 0u) {
+					snprintf(costBuf, sizeof(costBuf), "無料");
+				} else {
+					snprintf(costBuf, sizeof(costBuf), "%u BP", (unsigned) effCost);
+				}
 				DrawRoundedRectFill(&painter, 364, ry + 7, 62, 21, 4,
-					afford ? 0xFFF6C038u : 0xFFFEECEEu);
+					effCost == 0u ? 0xFF1E9E76u : (afford ? 0xFFF6C038u : 0xFFFEECEEu));
 				DrawRoundedRectBorder(&painter, 364, ry + 7, 62, 21, 4,
-					afford ? 0xFFC57B00u : 0xFFE62845u, 1);
-				DrawLabelBold(ext, &painter, 8, afford ? 0xFF161A22u : 0xFFB01C32u,
+					effCost == 0u ? 0xFF145C46u : (afford ? 0xFFC57B00u : 0xFFE62845u), 1);
+				DrawLabelBold(ext, &painter, 8, effCost == 0u ? 0xFFFFFFFFu : (afford ? 0xFF161A22u : 0xFFB01C32u),
 					costBuf, 395, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 			}
 		}
@@ -7591,7 +7746,9 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		/* Right Pane: Selected Shop Item Detail */
 		const struct ColosseumShopUiMeta* sm = &sColosseumShopMeta[shopIdx];
 		bool owned = (pkt->shopPurchasedMask & (1u << shopIdx)) != 0;
-		bool afford = (pkt->battlePoints >= sm->costBp);
+		bool selPackFree = (shopIdx < 5u && (pkt->economyFlags & 1u) != 0) || ((pkt->economyFlags & 2u) != 0);
+		uint16_t selEffCost = selPackFree ? 0u : sm->costBp;
+		bool afford = (pkt->battlePoints >= selEffCost);
 
 		DrawBox(&painter, 452, 50, 256, 362, 0xFFF8FAFCu, 0xFF2A3346u, 2);
 		DrawBox(&painter, 454, 52, 252, 34, 0xFF161A22u, 0, 0);
@@ -7608,7 +7765,11 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabel(&painter, 8, 0xFF1E293Bu, sm->desc2, 474, 214, mALIGN_LEFT | mALIGN_VCENTER);
 
 		char costDetail[48], curDetail[48];
-		snprintf(costDetail, sizeof(costDetail), "必要BP:  %u BP", (unsigned) sm->costBp);
+		if (selEffCost == 0u) {
+			snprintf(costDetail, sizeof(costDetail), "必要BP:  0 BP (無料)");
+		} else {
+			snprintf(costDetail, sizeof(costDetail), "必要BP:  %u BP", (unsigned) selEffCost);
+		}
 		snprintf(curDetail, sizeof(curDetail), "所持BP:  %u BP", (unsigned) pkt->battlePoints);
 		DrawLabelBold(ext, &painter, 9, 0xFF161A22u, costDetail, 474, 280, mALIGN_LEFT | mALIGN_VCENTER);
 		DrawLabelBold(ext, &painter, 9, afford ? 0xFF1E9E76u : 0xFFE62845u, curDetail, 474, 306, mALIGN_LEFT | mALIGN_VCENTER);

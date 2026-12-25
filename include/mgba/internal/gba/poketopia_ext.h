@@ -261,7 +261,15 @@ struct PoketopiaStatusEditorPacket {
 	uint16_t itemScrollOffset;
 	uint16_t visibleItems[POKE_EDITOR_ITEM_VISIBLE];
 	uint16_t itemReserved2;
-	uint8_t reserved[288];
+	uint16_t pendingBpCost;
+	uint16_t playerBp;
+	uint16_t rawBpCost;
+	uint8_t draftDirty;
+	uint8_t billingDialog;
+	uint8_t billingCursor;
+	uint8_t editFreeFlag;
+	uint8_t billingReserved[2];
+	uint8_t reserved[276];
 };
 
 static_assert(sizeof(struct PoketopiaStatusEditorPacket) == 464, "PoketopiaStatusEditorPacket ABI size must be 464 B");
@@ -372,7 +380,15 @@ struct PoketopiaMoveEditorPacket {
 	uint8_t hasForgetEntry;
 	uint8_t detailOpen;
 	uint8_t detailPage;
-	uint8_t reserved[182];
+	uint16_t pendingBpCost;
+	uint16_t playerBp;
+	uint16_t rawBpCost;
+	uint8_t draftDirty;
+	uint8_t billingDialog;
+	uint8_t billingCursor;
+	uint8_t editFreeFlag;
+	uint8_t billingReserved[2];
+	uint8_t reserved[170];
 };
 
 static_assert(sizeof(struct PoketopiaMoveSlotView) == 12, "PoketopiaMoveSlotView ABI size must be 12 B");
@@ -641,7 +657,8 @@ struct PoketopiaColosseumPacket {
 	uint8_t oppPreviewCount;
 	uint8_t newlyUnlockedMask;
 	uint8_t retireConfirm;
-	uint8_t headerReserved[2];
+	uint8_t economyFlags;
+	uint8_t headerReserved;
 
 	struct PoketopiaColosseumCupView cups[POKE_COLOSSEUM_CUP_COUNT];
 	struct PoketopiaColosseumMonSlot previewTeam[6];
