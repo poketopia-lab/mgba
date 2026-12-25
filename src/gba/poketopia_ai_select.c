@@ -447,6 +447,7 @@ struct SelfMonProfile {
 	uint8_t physMoveCount;
 	uint8_t specMoveCount;
 	uint8_t deadDoublesMoveCount;
+	bool isPassiveSupport;
 	int32_t orphanPenalty;
 	int32_t baseQuality;
 };
@@ -591,6 +592,10 @@ static int32_t CalcDamagePct(
 		effAtk = (effAtk * 150u) / 100u;
 	} else if (atkItemFlags & POKE_AI_IFLAG_LIFE_ORB) {
 		effAtk = (effAtk * 130u) / 100u;
+	} else if (atkItemFlags & POKE_AI_IFLAG_BOOSTER_ENERGY) {
+		effAtk = (effAtk * 120u) / 100u;
+	} else if (atkItemFlags & (POKE_AI_IFLAG_MEGA_STONE | POKE_AI_IFLAG_Z_CRYSTAL)) {
+		effAtk = (effAtk * 118u) / 100u;
 	}
 
 	if (moveCat == POKE_AI_CAT_SPECIAL && (defItemFlags & POKE_AI_IFLAG_ASSAULT_VEST)) {
@@ -598,6 +603,9 @@ static int32_t CalcDamagePct(
 	}
 	if (defItemFlags & POKE_AI_IFLAG_EVIOLITE) {
 		effDef = (effDef * 150u) / 100u;
+	}
+	if (defItemFlags & POKE_AI_IFLAG_MEGA_STONE) {
+		effDef = (effDef * 112u) / 100u;
 	}
 	if (defAbFlags & POKE_AI_AFLAG_DEFENSIVE_TRAIT) {
 		effDef = (effDef * 118u) / 100u;
@@ -640,8 +648,8 @@ static int32_t BestSelfAttackPct(const struct RosterContext* ctx, uint8_t sIdx, 
 			power = (uint8_t) ClampI32(((int32_t) power * 3) / 2, 40, 150);
 		}
 		if (ctx->isDoubles && (mm->flags & POKE_AI_MFLAG_SPREAD_ATK)) {
-			/* Doubles spread modifier 0.75x per target, slightly boosted for dual-target pressure. */
-			power = (uint8_t) ((power * 85u) / 100u);
+			/* Spread attacks hit both foes (0.75x x 2 = 1.50x total output); reward dual pressure conservatively. */
+			power = (uint8_t) ClampI32(((int32_t) power * 95) / 100, 40, 155);
 		}
 
 		uint16_t atkStat = (mm->category == POKE_AI_CAT_PHYSICAL) ? s->stats[1] : s->stats[3];
@@ -789,10 +797,53 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 			}
 		}
 
-		/* Base intrinsic strength so high-BST sweepers edge out weak filler slots. */
+		/* Intrinsic combat strength combining offense, bulk, speed, item/ability multipliers,
+		 * and effective BST tier (including Mega Evolution / Z-Crystal power spikes). */
 		int32_t offMax = (dst->stats[1] > dst->stats[3]) ? (int32_t) dst->stats[1] : (int32_t) dst->stats[3];
-		int32_t bulk = ((int32_t) dst->stats[0] * ((int32_t) dst->stats[2] + (int32_t) dst->stats[4])) / 600;
-		dst->baseQuality = (offMax / 4) + (bulk / 5);
+		int32_t effOff = offMax;
+		if (dst->abilityFlags & POKE_AI_AFLAG_OFFENSIVE_BOOST) {
+			effOff = (effOff * 122) / 100;
+		}
+		if (dst->itemFlags & (POKE_AI_IFLAG_CHOICE_BAND | POKE_AI_IFLAG_CHOICE_SPECS)) {
+			effOff = (effOff * 125) / 100;
+		} else if (dst->itemFlags & POKE_AI_IFLAG_LIFE_ORB) {
+			effOff = (effOff * 118) / 100;
+		} else if (dst->itemFlags & (POKE_AI_IFLAG_BOOSTER_ENERGY | POKE_AI_IFLAG_POWER_HERB)) {
+			effOff = (effOff * 115) / 100;
+		}
+
+		int32_t effBulk = ((int32_t) dst->stats[0] * ((int32_t) dst->stats[2] + (int32_t) dst->stats[4])) / 500;
+		if (dst->abilityFlags & POKE_AI_AFLAG_DEFENSIVE_TRAIT) {
+			effBulk = (effBulk * 118) / 100;
+		}
+		if (dst->itemFlags & (POKE_AI_IFLAG_ASSAULT_VEST | POKE_AI_IFLAG_EVIOLITE)) {
+			effBulk = (effBulk * 120) / 100;
+		}
+
+		int32_t effSpe = (dst->itemFlags & POKE_AI_IFLAG_CHOICE_SCARF)
+			? (((int32_t) dst->stats[5] * 135) / 100)
+			: (int32_t) dst->stats[5];
+
+		int32_t bst = 0;
+		if (sp) {
+			for (int st = 0; st < 6; ++st) {
+				bst += (int32_t) sp->baseStats[st];
+			}
+		}
+		if (dst->itemFlags & (POKE_AI_IFLAG_MEGA_STONE | POKE_AI_IFLAG_Z_CRYSTAL)) {
+			bst += 95;
+		}
+		int32_t bstTier = (bst > 520) ? (((bst - 520) * 55) / 100) : 0;
+
+		dst->baseQuality = (effOff / 3) + (effBulk / 4) + (effSpe / 4) + bstTier;
+
+		/* Mark low-offense / single-attack utility supports to guard against passive support stacking. */
+		bool hasPowerItem = (dst->itemFlags & (
+			POKE_AI_IFLAG_CHOICE_BAND | POKE_AI_IFLAG_CHOICE_SPECS | POKE_AI_IFLAG_LIFE_ORB
+			| POKE_AI_IFLAG_MEGA_STONE | POKE_AI_IFLAG_Z_CRYSTAL | POKE_AI_IFLAG_POWER_HERB)) != 0u;
+		bool hasOffBoost = (dst->abilityFlags & POKE_AI_AFLAG_OFFENSIVE_BOOST) != 0u;
+		dst->isPassiveSupport = (dst->atkMoveCount <= 1u)
+			|| (dst->atkMoveCount <= 2u && offMax < 145 && !hasPowerItem && !hasOffBoost);
 
 		/* Compute orphan dependency for combo-reliant pieces. */
 		if (dst->abilityFlags & POKE_AI_AFLAG_COMMANDER) {
@@ -890,16 +941,17 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					e->leadPreferred = true;
 				}
 
-				/* 5. Commander Duo (Dondozo + Tatsugiri). */
+				/* 5. Commander Duo (Dondozo + Tatsugiri): lead together for immediate Turn-1 activation. */
 				if ((a->speciesRoleFlags & POKE_AI_RFLAG_DONDOZO) && (b->abilityFlags & POKE_AI_AFLAG_COMMANDER)) {
-					e->score += 130;
+					e->score += 135;
 					e->comboMask |= POKE_AI_COMBO_COMMANDER;
+					e->leadPreferred = true;
 				}
 
 				/* 10. Redirection (Follow Me / Rage Powder) + Trick Room or Setup. */
 				if ((a->moveFlags & POKE_AI_MFLAG_REDIRECT)
 					&& (b->moveFlags & (POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA | POKE_AI_MFLAG_SETUP_BULK))) {
-					e->score += 62;
+					e->score += 48;
 					e->comboMask |= POKE_AI_COMBO_REDIRECT_SETUP;
 					e->leadPreferred = true;
 				}
@@ -907,7 +959,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				/* 11. Fake Out + Speed Control / Setup. */
 				if ((a->moveFlags & POKE_AI_MFLAG_FAKE_OUT)
 					&& (b->moveFlags & (POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_TAILWIND | POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA))) {
-					e->score += 36;
+					e->score += 24;
 					e->comboMask |= POKE_AI_COMBO_FAKE_OUT_SETUP;
 					e->leadPreferred = true;
 				}
@@ -915,7 +967,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				/* 13. Perish Song + Shadow Tag / Trap (true alternate win condition, works for minors too). */
 				if ((a->moveFlags & POKE_AI_MFLAG_PERISH_SONG)
 					&& ((b->abilityFlags & POKE_AI_AFLAG_SHADOW_TRAP) || (b->moveFlags & POKE_AI_MFLAG_TRAP))) {
-					int32_t ptPts = (b->abilityFlags & POKE_AI_AFLAG_SHADOW_TRAP) ? 125 : 90;
+					int32_t ptPts = (b->abilityFlags & POKE_AI_AFLAG_SHADOW_TRAP) ? 145 : 105;
 					if (a->moveFlags & POKE_AI_MFLAG_PROTECT) ptPts += 15;
 					if (b->moveFlags & POKE_AI_MFLAG_PROTECT) ptPts += 15;
 					e->score += ptPts;
@@ -935,7 +987,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 							|| (b->immuneType != T_NONE && b->immuneType == mm->type)
 							|| eff == 0u;
 						if (immune) {
-							e->score += 34;
+							e->score += 26;
 							e->comboMask |= POKE_AI_COMBO_SPREAD_IMMUNE;
 							break;
 						}
@@ -943,8 +995,8 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				}
 
 				/* 16. Ally Boost (Coaching / Decorate / Helping Hand / After You) + strong sweeper. */
-				if ((a->moveFlags & POKE_AI_MFLAG_ALLY_BOOST) && b->baseQuality >= 45) {
-					e->score += 24;
+				if ((a->moveFlags & POKE_AI_MFLAG_ALLY_BOOST) && !b->isPassiveSupport && b->baseQuality >= 110) {
+					e->score += 14;
 					e->comboMask |= POKE_AI_COMBO_ALLY_BOOST;
 					e->leadPreferred = true;
 				}
@@ -953,20 +1005,20 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 			/* --- Singles & Doubles shared structural combos --- */
 
 			/* 6. Trick Room setter + slow high-offense sweeper. */
-			if ((a->moveFlags & POKE_AI_MFLAG_TRICK_ROOM) && b->stats[5] <= 85u
-				&& (b->stats[1] >= 120u || b->stats[3] >= 120u)) {
-				int32_t trPts = ctx->isDoubles ? 78 : 55;
-				if (b->stats[5] <= 60u) trPts += 18;
+			if ((a->moveFlags & POKE_AI_MFLAG_TRICK_ROOM) && b->stats[5] <= 75u
+				&& (b->stats[1] >= 125u || b->stats[3] >= 125u)) {
+				int32_t trPts = ctx->isDoubles ? 68 : 24;
+				if (b->stats[5] <= 55u) trPts += ctx->isDoubles ? 16 : 8;
 				e->score += trPts;
 				e->comboMask |= POKE_AI_COMBO_TRICK_ROOM;
 				if (ctx->isDoubles) e->leadPreferred = true;
 			}
 
-			/* 7. Tailwind setter + mid-to-fast attacker. */
+			/* 7. Tailwind setter + mid-to-fast attacker (minimal value in 3v3 Singles). */
 			if ((a->moveFlags & POKE_AI_MFLAG_TAILWIND) && b->stats[5] >= 80u
-				&& (b->stats[1] >= 120u || b->stats[3] >= 120u)) {
-				int32_t twPts = ctx->isDoubles ? 68 : 32;
-				if (a->abilityFlags & (POKE_AI_AFLAG_PRANKSTER | POKE_AI_AFLAG_GALE_WINGS)) twPts += 16;
+				&& !b->isPassiveSupport && (b->stats[1] >= 125u || b->stats[3] >= 125u)) {
+				int32_t twPts = ctx->isDoubles ? 54 : 10;
+				if (ctx->isDoubles && (a->abilityFlags & (POKE_AI_AFLAG_PRANKSTER | POKE_AI_AFLAG_GALE_WINGS))) twPts += 16;
 				e->score += twPts;
 				e->comboMask |= POKE_AI_COMBO_TAILWIND;
 				if (ctx->isDoubles) e->leadPreferred = true;
@@ -986,11 +1038,20 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					|| (rainPair && (b->abilityFlags & POKE_AI_AFLAG_RAIN_ABUSER))
 					|| (sandPair && (b->abilityFlags & POKE_AI_AFLAG_SAND_ABUSER))
 					|| (snowPair && (b->abilityFlags & POKE_AI_AFLAG_SNOW_ABUSER));
-				/* Gen 9 Snow grants +50% Def + 100%-acc Blizzard to Ice allies; Rain boosts Water STAB 1.5x. */
-				int32_t wPts = abilityAbuser ? 82 : ((snowPair || rainPair) ? 38 : 22);
+				bool autoWeather = (a->abilityFlags & (
+					POKE_AI_AFLAG_SUN_SETTER | POKE_AI_AFLAG_RAIN_SETTER
+					| POKE_AI_AFLAG_SAND_SETTER | POKE_AI_AFLAG_SNOW_SETTER)) != 0ULL;
+				int32_t wPts;
+				if (ctx->isDoubles) {
+					wPts = abilityAbuser ? 74 : ((snowPair || rainPair) ? 34 : 22);
+				} else {
+					wPts = abilityAbuser ? 42 : 14;
+				}
 				e->score += wPts;
 				e->comboMask |= POKE_AI_COMBO_WEATHER;
-				if (ctx->isDoubles && (abilityAbuser || snowPair)) e->leadPreferred = true;
+				if (ctx->isDoubles && (abilityAbuser || snowPair || (autoWeather && !b->isPassiveSupport))) {
+					e->leadPreferred = true;
+				}
 			}
 
 			/* 9. Terrain 4x (Electric, Grassy, Psychic, Misty) setter + abuser. */
@@ -1001,24 +1062,30 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 			bool pTerrPair = (a->abilityFlags & POKE_AI_AFLAG_PTERR_SETTER)
 				&& ((b->moveFlags & POKE_AI_MFLAG_EXPANDING_FORCE) || b->type1 == T_PSYCHIC || b->type2 == T_PSYCHIC);
 			if (eTerrPair || gTerrPair || pTerrPair) {
-				int32_t tPts = 55;
-				if (pTerrPair && (b->moveFlags & POKE_AI_MFLAG_EXPANDING_FORCE)) tPts = 92;
-				else if (eTerrPair && (b->abilityFlags & POKE_AI_AFLAG_ETERR_ABUSER)) tPts = 75;
+				int32_t tPts;
+				if (ctx->isDoubles) {
+					tPts = 46;
+					if (pTerrPair && (b->moveFlags & POKE_AI_MFLAG_EXPANDING_FORCE)) tPts = 90;
+					else if (eTerrPair && (b->abilityFlags & POKE_AI_AFLAG_ETERR_ABUSER)) tPts = 68;
+				} else {
+					tPts = (pTerrPair && (b->moveFlags & POKE_AI_MFLAG_EXPANDING_FORCE)) ? 24 : 18;
+				}
 				e->score += tPts;
 				e->comboMask |= POKE_AI_COMBO_TERRAIN;
-				if (ctx->isDoubles && tPts >= 75) e->leadPreferred = true;
+				if (ctx->isDoubles && tPts >= 65) e->leadPreferred = true;
 			}
 
 			/* 12. Screens (Aurora Veil / Dual Screens) + Setup sweeper or Light Clay high-value carry. */
 			if (a->moveFlags & POKE_AI_MFLAG_SCREENS) {
 				if (b->moveFlags & (POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA | POKE_AI_MFLAG_SETUP_BULK)) {
-					e->score += (a->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) ? 62 : 48;
+					int32_t scPts = (a->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) ? 52 : 40;
+					e->score += ctx->isDoubles ? scPts : (scPts / 2);
 					e->comboMask |= POKE_AI_COMBO_SCREENS_SETUP;
 					if (ctx->isDoubles) e->leadPreferred = true;
-				} else if ((a->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) && b->baseQuality >= 60) {
-					e->score += 28;
+				} else if (ctx->isDoubles && (a->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) && !b->isPassiveSupport && b->baseQuality >= 120) {
+					e->score += 24;
 					e->comboMask |= POKE_AI_COMBO_SCREENS_SETUP;
-					if (ctx->isDoubles) e->leadPreferred = true;
+					e->leadPreferred = true;
 				}
 			}
 
@@ -1033,7 +1100,8 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					}
 				}
 				if (covered >= 1) {
-					e->score += 16 + covered * 5;
+					int32_t pvPts = 10 + covered * 3;
+					e->score += ctx->isDoubles ? pvPts : (pvPts / 2);
 					e->comboMask |= POKE_AI_COMBO_PIVOT_CYCLE;
 				}
 			}
@@ -1041,7 +1109,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 			/* Optional pair override refinement. */
 			int32_t ov = LookupPairOverrideBonus(db, a->species, b->species);
 			if (ov > 0 && ctx->isDoubles) {
-				e->score += ov / 2;
+				e->score += ov / 3;
 				e->comboMask |= POKE_AI_COMBO_PAIR_OVERRIDE;
 			}
 
@@ -1659,6 +1727,10 @@ static struct MatchupBreakdown EvaluateMatchup(
 		uint16_t effSelfSpe = (sm->itemFlags & POKE_AI_IFLAG_CHOICE_SCARF)
 			? (uint16_t) ((sm->stats[5] * 3u) / 2u)
 			: sm->stats[5];
+		/* Leading a Tailwind setter alongside an attacker boosts that partner's Turn-1/2 effective speed. */
+		if (ctx->isDoubles && selfLeadTW && !oppLeadTR && !(sm->moveFlags & POKE_AI_MFLAG_TAILWIND)) {
+			effSelfSpe = (uint16_t) ((effSelfSpe * 165u) / 100u);
+		}
 		for (uint8_t b = 0; b < oppLeadN; ++b) {
 			uint8_t oi = oppPlan->indices[b];
 			const struct OppMonProfile* om = &ctx->opp[oi];
@@ -1697,7 +1769,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 		if (selfLeadIntimidate && oppLeadPhysHeavy && !oppLeadDefiant) leadDisruptAccum += 26;
 		if (selfLeadIntimidate && oppLeadDefiant) leadDisruptAccum -= 35;
 		if (selfLeadWideGuard && oppLeadSpread) leadDisruptAccum += 24;
-		if (selfLeadTW && !oppLeadTR) leadDisruptAccum += 15;
+		if (selfLeadTW && !oppLeadTR) leadDisruptAccum += 28;
 		if (oppLeadTR && (selfLeadTR || (selfPlan->count > 0 && (ctx->self[selfPlan->indices[0]].moveFlags & POKE_AI_MFLAG_TAUNT_DISRUPT)))) {
 			leadDisruptAccum += 22; /* Trick Room counterplay on lead */
 		}
@@ -1757,15 +1829,23 @@ static struct MatchupBreakdown EvaluateMatchup(
 	}
 
 	/* Per-member survival check across the whole selected set (including bench slots):
-	 * discourages dragging 4x-weak / one-shot liabilities into threatening opponent cores. */
+	 * discourages dragging 4x-weak / one-shot liabilities into threatening opponent cores,
+	 * while respecting Focus Sash / OHKO-survival traits and fast glass cannons that OHKO first. */
 	for (uint8_t a = 0; a < selfPlan->count; ++a) {
 		uint8_t si = selfPlan->indices[a];
 		const struct SelfMonProfile* sm = &ctx->self[si];
+		uint16_t effSelfSpe = (sm->itemFlags & POKE_AI_IFLAG_CHOICE_SCARF)
+			? (uint16_t) ((sm->stats[5] * 3u) / 2u)
+			: sm->stats[5];
+		bool survivesOhko = ((sm->itemFlags & POKE_AI_IFLAG_FOCUS_SASH) != 0u)
+			|| ((sm->abilityFlags & POKE_AI_AFLAG_SURVIVE_OHKO) != 0u);
 		int32_t badMatchups = 0;
 		for (uint8_t b = 0; b < oppPlan->count; ++b) {
 			uint8_t oi = oppPlan->indices[b];
 			const struct OppMonProfile* om = &ctx->opp[oi];
 			int32_t taken = BestOppPublicAttackPct(ctx, oi, si);
+			int32_t dealt = BestSelfAttackPct(ctx, si, oi);
+			bool fastThreat = (effSelfSpe > om->estSpeMid) && (dealt >= 85);
 			bool quadWeak = false;
 			if (!om->typeHidden) {
 				if ((om->type1 != T_NONE && sm->immuneType != om->type1
@@ -1776,9 +1856,12 @@ static struct MatchupBreakdown EvaluateMatchup(
 				}
 			}
 			if (quadWeak) {
-				badMatchups += 22;
-			} else if (taken >= 105 && !(sm->itemFlags & POKE_AI_IFLAG_FOCUS_SASH)) {
-				badMatchups += 12;
+				int32_t pen = 22;
+				if (survivesOhko) pen = 8;
+				if (fastThreat) pen /= 2;
+				badMatchups += pen;
+			} else if (taken >= 105 && !survivesOhko) {
+				badMatchups += fastThreat ? 5 : 12;
 			} else if (taken <= 40) {
 				badMatchups -= 5;
 			}
@@ -1861,6 +1944,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 	 * O(12) generic utility stacks from drowning out opponent matchup adaptation). */
 	struct ScoredPlanEdge {
 		int32_t pts;
+		int32_t leadExtra;
 		uint32_t comboMask;
 	};
 	struct ScoredPlanEdge scoredEdges[POKE_AI_MAX_PARTY * POKE_AI_MAX_PARTY];
@@ -1879,17 +1963,16 @@ static struct MatchupBreakdown EvaluateMatchup(
 			out.activeComboMask |= e->comboMask;
 
 			int32_t pts = (e->score * w->selfComboFullWeight) / 100;
+			int32_t leadExtra = 0;
 			bool bothLead = (a < selfLeadN && b < selfLeadN);
 			bool immediateDuo = (e->comboMask & (
 				POKE_AI_COMBO_BEAT_UP | POKE_AI_COMBO_CRIT_ANGER | POKE_AI_COMBO_SELF_WP
-				| POKE_AI_COMBO_SIMPLE_BEAM | POKE_AI_COMBO_ABILITY_SWAP)) != 0u;
+				| POKE_AI_COMBO_SIMPLE_BEAM | POKE_AI_COMBO_ABILITY_SWAP
+				| POKE_AI_COMBO_COMMANDER)) != 0u;
 
-			if (bothLead && e->leadPreferred) {
-				int32_t leadBoost = immediateDuo ? (w->selfComboLeadBonusPct + 25) : w->selfComboLeadBonusPct;
-				pts = (pts * (100 + leadBoost)) / 100;
-			} else if (ctx->isDoubles && immediateDuo && !bothLead) {
+			if (ctx->isDoubles && immediateDuo && !bothLead) {
 				/* Immediate 2-mon turn-1 combos lose tempo when split between lead and bench. */
-				pts = (pts * 55) / 100;
+				pts = (pts * 45) / 100;
 			}
 
 			/* Dampen fragile active combos when opponent's projected lead strongly disrupts them. */
@@ -1910,7 +1993,13 @@ static struct MatchupBreakdown EvaluateMatchup(
 				pts = (pts * (100 - dampenPct)) / 100;
 			}
 
+			if (bothLead && e->leadPreferred) {
+				int32_t leadBoost = immediateDuo ? (w->selfComboLeadBonusPct + 35) : w->selfComboLeadBonusPct;
+				leadExtra = (pts * leadBoost) / 100;
+			}
+
 			scoredEdges[edgeCount].pts = pts;
+			scoredEdges[edgeCount].leadExtra = leadExtra;
 			scoredEdges[edgeCount].comboMask = e->comboMask;
 			edgeCount++;
 		}
@@ -1921,7 +2010,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 	for (uint8_t i = 1; i < edgeCount; ++i) {
 		struct ScoredPlanEdge key = scoredEdges[i];
 		uint8_t j = i;
-		while (j > 0 && scoredEdges[j - 1].pts < key.pts) {
+		while (j > 0 && (scoredEdges[j - 1].pts + scoredEdges[j - 1].leadExtra) < (key.pts + key.leadExtra)) {
 			scoredEdges[j] = scoredEdges[j - 1];
 			j--;
 		}
@@ -1930,6 +2019,9 @@ static struct MatchupBreakdown EvaluateMatchup(
 
 	uint8_t catSeen[18];
 	memset(catSeen, 0, sizeof(catSeen));
+	int32_t sigComboSum = 0;
+	int32_t utilComboSum = 0;
+	int32_t bestUtilLeadExtra = 0;
 	for (uint8_t i = 0; i < edgeCount; ++i) {
 		uint32_t mask = scoredEdges[i].comboMask;
 		uint8_t maxRepeats = 0;
@@ -1949,7 +2041,27 @@ static struct MatchupBreakdown EvaluateMatchup(
 			}
 		}
 		int32_t scalePct = (maxRepeats == 0u) ? 100 : (maxRepeats == 1u ? 40 : 15);
-		out.comboScore += (scoredEdges[i].pts * scalePct) / 100;
+		int32_t add = (scoredEdges[i].pts * scalePct) / 100;
+		if (isSignature) {
+			sigComboSum += add + scoredEdges[i].leadExtra;
+		} else {
+			utilComboSum += add;
+			if (scoredEdges[i].leadExtra > bestUtilLeadExtra) {
+				bestUtilLeadExtra = scoredEdges[i].leadExtra;
+			}
+		}
+	}
+	/* Soft-cap stacked roster utility edges while keeping the single best lead-core ordering bonus intact. */
+	if (utilComboSum > 165) {
+		utilComboSum = 165 + (utilComboSum - 165) / 3;
+	}
+	out.comboScore += sigComboSum + utilComboSum + bestUtilLeadExtra;
+
+	/* Contradictory speed control (active Trick Room + Tailwind in the same 4-mon plan). */
+	if (ctx->isDoubles
+		&& (out.activeComboMask & POKE_AI_COMBO_TRICK_ROOM)
+		&& (out.activeComboMask & POKE_AI_COMBO_TAILWIND)) {
+		out.comboScore -= 55;
 	}
 
 	/* Active Perish Trap + Protect/Fake Out/Pivot stalls out defensive walls without direct damage. */
@@ -1961,10 +2073,19 @@ static struct MatchupBreakdown EvaluateMatchup(
 				stallSupport++;
 			}
 		}
-		out.comboScore += (int32_t) stallSupport * 14;
+		out.comboScore += (int32_t) stallSupport * 18;
 	}
 
-	/* Penalize orphaned combo pieces using their SPECIFIC required combo mask (not any unrelated edge). */
+	/* Penalize orphaned combo pieces, reward intrinsic combat power, and guard against
+	 * overloading passive supports (especially double-support leads or 1-attack mons in Singles). */
+	uint8_t passiveTotal = 0;
+	uint8_t passiveLeads = 0;
+	bool hasSignatureWinCon = (out.activeComboMask & (
+		POKE_AI_COMBO_BEAT_UP | POKE_AI_COMBO_CRIT_ANGER | POKE_AI_COMBO_SELF_WP
+		| POKE_AI_COMBO_SIMPLE_BEAM | POKE_AI_COMBO_ABILITY_SWAP | POKE_AI_COMBO_COMMANDER
+		| POKE_AI_COMBO_PERISH_TRAP)) != 0u;
+	int32_t powerScalePct = ctx->isDoubles ? 80 : 105;
+
 	for (uint8_t a = 0; a < selfPlan->count; ++a) {
 		const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
 		bool isOrphan = false;
@@ -1980,15 +2101,39 @@ static struct MatchupBreakdown EvaluateMatchup(
 		if (isOrphan) {
 			out.comboScore -= (sm->orphanPenalty * w->selfComboOrphanPenalty) / 100;
 		}
-		/* Intrinsic unit quality + soft Colosseum roster hint. */
-		out.comboScore += sm->baseQuality / 2;
+		/* Intrinsic unit combat power + soft Colosseum roster hint. */
+		out.comboScore += (sm->baseQuality * powerScalePct) / 100;
 		if (ctx->req->hintCoreMask & (1u << selfPlan->indices[a])) {
 			out.comboScore += w->rosterHintBonus;
+		}
+		if (sm->isPassiveSupport) {
+			passiveTotal++;
+			if (a < selfLeadN) passiveLeads++;
 		}
 		if (!ctx->isDoubles) {
 			out.comboScore -= (int32_t) sm->deadDoublesMoveCount * w->singlesDeadDoublesMovePenalty;
 			if (sm->abilityFlags & POKE_AI_AFLAG_COMMANDER) {
 				out.comboScore -= 140;
+			}
+		}
+	}
+
+	if (!(out.activeComboMask & POKE_AI_COMBO_PERISH_TRAP)) {
+		if (ctx->isDoubles) {
+			if (passiveLeads >= 2u && !hasSignatureWinCon) {
+				out.leadScore -= 70;
+			}
+			if (passiveTotal >= 3u) {
+				out.comboScore -= 110;
+			} else if (passiveTotal == 2u && selfPlan->count >= 4u) {
+				out.comboScore -= 30;
+			}
+		} else {
+			if (passiveTotal >= 1u) {
+				out.comboScore -= (int32_t) passiveTotal * 35;
+			}
+			if (passiveTotal >= 2u) {
+				out.comboScore -= 65;
 			}
 		}
 	}
