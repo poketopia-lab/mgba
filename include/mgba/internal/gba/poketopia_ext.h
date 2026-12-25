@@ -33,6 +33,8 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_BATTLE_LIVE_MAGIC   0x36545048u /* "HPT6" */
 #define POKE_EXT_COLOSSEUM_MAGIC     0x37545048u /* "HPT7" */
 #define POKE_EXT_BATTLE_UI_MAGIC     0x38545048u /* "HPT8" */
+/* 0x0009 ("HPT9") is reserved by feat/hpt9-party-ui; Scout HD uses 0x000A ("HPTA"). */
+#define POKE_EXT_SCOUT_MAGIC         0x41545048u /* "HPTA" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -44,12 +46,15 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_CMD_BATTLE_LIVE_V1   0x0006u
 #define POKE_EXT_CMD_COLOSSEUM_V1     0x0007u
 #define POKE_EXT_CMD_BATTLE_UI_V1     0x0008u
+#define POKE_EXT_CMD_SCOUT_V1         0x000Au
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
 #define POKE_MOVE_VISIBLE            10u
 #define POKE_COLOSSEUM_CUP_COUNT     5u
 #define POKE_COLOSSEUM_SHOP_COUNT    9u
+#define POKE_SCOUT_CANDIDATE_COUNT   9u
+#define POKE_SCOUT_DIRECT_VISIBLE    8u
 
 /* Virtual button bitmask exposed at 0x04FFF808 (mapped via mCore keys bits 16..31). */
 #define POKE_EXT_VKEY_X              (1u << 0)
@@ -800,6 +805,104 @@ static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot
 static_assert(sizeof(struct PoketopiaBattleUiMove) == 16, "PoketopiaBattleUiMove ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaBattleUiPacket) == 464, "PoketopiaBattleUiPacket ABI size must be 464 B");
 
+enum PoketopiaScoutMode {
+	POKE_SCOUT_MODE_GACHA = 0,
+	POKE_SCOUT_MODE_DIRECT = 1,
+	POKE_SCOUT_MODE_COUNT = 2,
+};
+
+enum PoketopiaScoutPhase {
+	POKE_SCOUT_PHASE_SETUP = 0,
+	POKE_SCOUT_PHASE_PICK9 = 1,
+	POKE_SCOUT_PHASE_CONFIRM = 2,
+	POKE_SCOUT_PHASE_RESULT = 3,
+	POKE_SCOUT_PHASE_EXIT_CONFIRM = 4,
+};
+
+enum PoketopiaScoutDirectSort {
+	POKE_SCOUT_SORT_TIER = 0,
+	POKE_SCOUT_SORT_TYPE = 1,
+	POKE_SCOUT_SORT_PRICE_ASC = 2,
+	POKE_SCOUT_SORT_PRICE_DESC = 3,
+	POKE_SCOUT_SORT_COUNT = 4,
+};
+
+struct PoketopiaScoutCard {
+	uint16_t species;
+	uint16_t ability;
+	uint16_t heldItem;
+	uint16_t move0;
+	uint8_t level;
+	uint8_t rarity;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t teraType;
+	uint8_t nature;
+	uint8_t isShiny;
+	uint8_t flags;
+};
+
+struct PoketopiaScoutCatalogRow {
+	uint32_t price;
+	uint16_t species;
+	uint16_t ability;
+	uint16_t catalogIndex;
+	uint8_t rarity;
+	uint8_t requiredTier;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t unlocked;
+	uint8_t nature;
+};
+
+/*
+ * 464-byte HPTA v1 720x480 HD Poketopia Scout packet mirrored symmetrically
+ * with emerald-poketopia include/custom/mgba_ext.h.
+ */
+struct PoketopiaScoutPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint32_t playerMoney;
+	uint32_t activeCost;
+	uint32_t baseCost;
+	uint16_t playerBp;
+	uint16_t freeSlots;
+	uint16_t directTotal;
+	uint16_t directCursor;
+	uint16_t directScroll;
+	uint16_t resultSpecies;
+
+	uint8_t mode;
+	uint8_t phase;
+	uint8_t unlockedTier;
+	uint8_t selectedTier;
+	uint8_t masterBonusMask;
+	uint8_t freeFlags;
+	uint8_t sandboxUnlocked;
+	uint8_t gachaCursor;
+	uint8_t confirmCursor;
+	uint8_t directSortMode;
+	uint8_t directVisibleCount;
+	uint8_t resultRarity;
+	uint8_t resultDest;
+	uint8_t resultBoxId;
+	uint8_t resultBoxPos;
+	uint8_t statusCode;
+	uint8_t activeWeights[4];
+
+	struct PoketopiaScoutCard candidates[POKE_SCOUT_CANDIDATE_COUNT];
+	struct PoketopiaScoutCatalogRow directRows[POKE_SCOUT_DIRECT_VISIBLE];
+	uint8_t statusUtf8[64];
+	uint8_t reserved[72];
+};
+
+static_assert(sizeof(struct PoketopiaScoutCard) == 16, "PoketopiaScoutCard ABI size must be 16 B");
+static_assert(sizeof(struct PoketopiaScoutCatalogRow) == 16, "PoketopiaScoutCatalogRow ABI size must be 16 B");
+static_assert(sizeof(struct PoketopiaScoutPacket) == 464, "PoketopiaScoutPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -823,6 +926,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaBattleLivePacket battleLivePacket;
 	struct PoketopiaColosseumPacket colosseumPacket;
 	struct PoketopiaBattleUiPacket battleUiPacket;
+	struct PoketopiaScoutPacket scoutPacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct mFont* fontBold;

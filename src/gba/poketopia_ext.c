@@ -1857,6 +1857,102 @@ static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopia
 	return true;
 }
 
+/*
+ * Snapshots and validates a 464-byte HPTA v1 Poketopia Scout packet from GBA EWRAM.
+ */
+static bool SnapshotScoutPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	uint32_t ptr = ext->packetPtr;
+	if (ptr < GBA_BASE_EWRAM) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+	uint32_t offset = ptr - GBA_BASE_EWRAM;
+	if (offset > GBA_SIZE_EWRAM - sizeof(struct PoketopiaScoutPacket)) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	const uint8_t* raw = (const uint8_t*) gba->memory.wram + offset;
+	uint32_t magic = ReadLE32(raw + 0);
+	uint16_t version = ReadLE16(raw + 4);
+	uint16_t screenId = ReadLE16(raw + 6);
+	if (magic != POKE_EXT_SCOUT_MAGIC || version != POKE_EXT_ABI_VERSION || screenId != POKE_EXT_CMD_SCOUT_V1) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	struct PoketopiaScoutPacket* pkt = &ext->scoutPacket;
+	memset(pkt, 0, sizeof(*pkt));
+	pkt->magic = magic;
+	pkt->version = version;
+	pkt->screenId = screenId;
+	pkt->sequence = ReadLE32(raw + 0x008u);
+
+	pkt->playerMoney = ReadLE32(raw + 0x00Cu);
+	pkt->activeCost = ReadLE32(raw + 0x010u);
+	pkt->baseCost = ReadLE32(raw + 0x014u);
+	pkt->playerBp = ReadLE16(raw + 0x018u);
+	pkt->freeSlots = ReadLE16(raw + 0x01Au);
+	pkt->directTotal = ReadLE16(raw + 0x01Cu);
+	pkt->directCursor = ReadLE16(raw + 0x01Eu);
+	pkt->directScroll = ReadLE16(raw + 0x020u);
+	pkt->resultSpecies = ReadLE16(raw + 0x022u);
+
+	pkt->mode = raw[0x024u];
+	pkt->phase = raw[0x025u];
+	pkt->unlockedTier = raw[0x026u];
+	pkt->selectedTier = raw[0x027u];
+	pkt->masterBonusMask = raw[0x028u];
+	pkt->freeFlags = raw[0x029u];
+	pkt->sandboxUnlocked = raw[0x02Au];
+	pkt->gachaCursor = raw[0x02Bu];
+	pkt->confirmCursor = raw[0x02Cu];
+	pkt->directSortMode = raw[0x02Du];
+	pkt->directVisibleCount = raw[0x02Eu];
+	pkt->resultRarity = raw[0x02Fu];
+	pkt->resultDest = raw[0x030u];
+	pkt->resultBoxId = raw[0x031u];
+	pkt->resultBoxPos = raw[0x032u];
+	pkt->statusCode = raw[0x033u];
+	memcpy(pkt->activeWeights, raw + 0x034u, sizeof(pkt->activeWeights));
+
+	for (unsigned i = 0; i < POKE_SCOUT_CANDIDATE_COUNT; ++i) {
+		const uint8_t* p = raw + 0x038u + i * 16u;
+		pkt->candidates[i].species = ReadLE16(p + 0);
+		pkt->candidates[i].ability = ReadLE16(p + 2);
+		pkt->candidates[i].heldItem = ReadLE16(p + 4);
+		pkt->candidates[i].move0 = ReadLE16(p + 6);
+		pkt->candidates[i].level = p[8];
+		pkt->candidates[i].rarity = p[9];
+		pkt->candidates[i].type1 = p[10];
+		pkt->candidates[i].type2 = p[11];
+		pkt->candidates[i].teraType = p[12];
+		pkt->candidates[i].nature = p[13];
+		pkt->candidates[i].isShiny = p[14];
+		pkt->candidates[i].flags = p[15];
+	}
+
+	for (unsigned i = 0; i < POKE_SCOUT_DIRECT_VISIBLE; ++i) {
+		const uint8_t* p = raw + 0x0C8u + i * 16u;
+		pkt->directRows[i].price = ReadLE32(p + 0);
+		pkt->directRows[i].species = ReadLE16(p + 4);
+		pkt->directRows[i].ability = ReadLE16(p + 6);
+		pkt->directRows[i].catalogIndex = ReadLE16(p + 8);
+		pkt->directRows[i].rarity = p[10];
+		pkt->directRows[i].requiredTier = p[11];
+		pkt->directRows[i].type1 = p[12];
+		pkt->directRows[i].type2 = p[13];
+		pkt->directRows[i].unlocked = p[14];
+		pkt->directRows[i].nature = p[15];
+	}
+
+	memcpy(pkt->statusUtf8, raw + 0x148u, sizeof(pkt->statusUtf8));
+	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
+
+	ext->validPacketsReceived++;
+	return true;
+}
+
 void GBAPoketopiaInit(struct GBAPoketopiaExt* ext) {
 	memset(ext, 0, sizeof(*ext));
 	ext->hudAnimAlpha = 1.0f;
@@ -1884,6 +1980,7 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	memset(&ext->battleLivePacket, 0, sizeof(ext->battleLivePacket));
 	memset(&ext->colosseumPacket, 0, sizeof(ext->colosseumPacket));
 	memset(&ext->battleUiPacket, 0, sizeof(ext->battleUiPacket));
+	memset(&ext->scoutPacket, 0, sizeof(ext->scoutPacket));
 	memset(ext->hudDispHp, 0, sizeof(ext->hudDispHp));
 	memset(ext->hudTrailHp, 0, sizeof(ext->hudTrailHp));
 	memset(ext->hudTrailHold, 0, sizeof(ext->hudTrailHold));
@@ -1974,6 +2071,13 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 			ext->lastCmd = value;
 			if (SnapshotBattleUiPacketFromEwram(gba, ext)) {
 				ext->battleUiActive = (ext->battleUiPacket.active != 0);
+			}
+		} else if (value == POKE_EXT_CMD_SCOUT_V1) {
+			ext->lastCmd = value;
+			if (SnapshotScoutPacketFromEwram(gba, ext)) {
+				ext->activeScreen = POKE_EXT_CMD_SCOUT_V1;
+				ext->overlayActive = true;
+				ext->dirty = true;
 			}
 		} else {
 			ext->lastCmd = value;
@@ -9464,6 +9568,754 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 	}
 }
 
+/*
+ * Formats an integer yen amount with thousands separators (e.g. 150000 -> "150,000円").
+ */
+static void FormatScoutYen(uint32_t amount, char* dst, size_t dstSize, bool suffixYen) {
+	char digits[24];
+	char rev[32];
+	snprintf(digits, sizeof(digits), "%u", (unsigned) amount);
+	size_t len = strlen(digits);
+	size_t o = 0;
+	for (size_t i = 0; i < len && o + 2 < sizeof(rev); ++i) {
+		if (i > 0 && (i % 3u) == 0) {
+			rev[o++] = ',';
+		}
+		rev[o++] = digits[len - 1u - i];
+	}
+	char num[32];
+	size_t n = 0;
+	while (o > 0 && n + 1 < sizeof(num)) {
+		num[n++] = rev[--o];
+	}
+	num[n] = '\0';
+	if (suffixYen) {
+		snprintf(dst, dstSize, "%s円", num);
+	} else {
+		snprintf(dst, dstSize, "¥%s", num);
+	}
+}
+
+struct ScoutRarityVisual {
+	const char* label;
+	uint32_t badgeBg;
+	uint32_t badgeFg;
+	uint32_t borderCol;
+	uint32_t cardTint;
+	uint32_t barCol;
+};
+
+static const struct ScoutRarityVisual sScoutRarityVisuals[4] = {
+	/* 0: N  - Emerald Slate */
+	{ "N",  0xFFE2F5EDu, 0xFF165B45u, 0xFF62B48Bu, 0xFFFFFFFFu, 0xFF3A8B70u },
+	/* 1: R  - Cobalt Sky */
+	{ "R",  0xFFDBEAFEu, 0xFF1D4ED8u, 0xFF3B82F6u, 0xFFF8FBFFu, 0xFF2563EBu },
+	/* 2: SR - Royal Amethyst */
+	{ "SR", 0xFFF3E8FFu, 0xFF7E22CEu, 0xFF9333EAu, 0xFFFAF5FFu, 0xFF9333EAu },
+	/* 3: UR - Radiant Gold */
+	{ "UR", 0xFFFEF3C7u, 0xFF92400Eu, 0xFFEAB308u, 0xFFFFFBEBu, 0xFFF59E0Bu },
+};
+
+struct ScoutTierUiMeta {
+	const char* name;
+	const char* poolDesc;
+	const char* unlockCond;
+	uint32_t baseCost;
+};
+
+static const struct ScoutTierUiMeta sScoutTierMeta[4] = {
+	{ "ティア1：ベーシック",   "通常種族・序盤向けバランス枠",     "初期解放",                               3000u },
+	{ "ティア2：スタンダード", "対戦定番・進化済みエース枠",       "ゲートコロシアム制覇で解放",             6000u },
+	{ "ティア3：エリート",     "600族・準伝説・パラドックス枠",    "サンセットまたはファクトリー制覇で解放", 12000u },
+	{ "ティア4：マスター",     "禁止伝説・幻のポケモン枠",         "キャッスルまたはスタービュー制覇で解放", 20000u },
+};
+
+/*
+ * Renders the 720x480 HD Poketopia Scout UI (HPTA v1, command 0x000A) in the
+ * Emerald / Scheme C Stadium palette with FreeType Japanese typography,
+ * 3x3 rarity-framed Gacha cards, Direct Scout catalog, and safe confirm modals.
+ */
+static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
+	if (!ext->canvas) {
+		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
+		if (!ext->canvas) {
+			return;
+		}
+	}
+#ifdef USE_FREETYPE
+	EnsureFontLoaded(ext);
+#endif
+	EnsureAssetsLoaded(ext);
+
+	struct mPainter painter;
+	mPainterInit(&painter, ext->canvas);
+	painter.blend = true;
+	painter.font = ext->font;
+
+	const struct PoketopiaScoutPacket* pkt = &ext->scoutPacket;
+	const struct PoketopiaAssetStore* store = ext->assets;
+	const struct PoketopiaNameTable* spTable = store ? &store->speciesNames : NULL;
+	const struct PoketopiaNameTable* abTable = store ? &store->abilityNames : NULL;
+	const struct PoketopiaNameTable* mvTable = store ? &store->moveNames : NULL;
+
+	uint8_t mode = (pkt->mode < POKE_SCOUT_MODE_COUNT) ? pkt->mode : POKE_SCOUT_MODE_GACHA;
+	uint8_t phase = pkt->phase;
+	uint8_t selTier = (pkt->selectedTier < 4u) ? pkt->selectedTier : 0u;
+	uint8_t unlockedTier = (pkt->unlockedTier < 4u) ? pkt->unlockedTier : 0u;
+	bool scoutFree = ((pkt->freeFlags & 1u) != 0) || (pkt->sandboxUnlocked != 0);
+
+	/* Stadium Backdrop + Obsidian Top Bar */
+	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
+	DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu, "ポケトピア・スカウト", 14, 21, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Mode Tabs (Gacha / Direct) */
+	static const char* const sModeLabels[2] = { "ガチャスカウト", "指名スカウト" };
+	for (unsigned m = 0; m < 2u; ++m) {
+		int tx = 186 + (int) m * 120;
+		bool sel = (m == mode);
+		bool lockedTab = (phase == POKE_SCOUT_PHASE_PICK9 || phase == POKE_SCOUT_PHASE_EXIT_CONFIRM);
+		uint32_t bg = sel ? 0xFFF6C038u : (lockedTab ? 0xFF1A202Cu : 0xFF232B3Au);
+		uint32_t border = sel ? 0xFFC57B00u : 0xFF475569u;
+		DrawRoundedRectFill(&painter, tx, 8, 114, 26, 4, bg);
+		DrawRoundedRectBorder(&painter, tx, 8, 114, 26, 4, border, 1);
+		if (sel) {
+			DrawLabelBold(ext, &painter, 8, 0xFF161A22u, sModeLabels[m], tx + 57, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			DrawLabel(&painter, 8, lockedTab ? 0xFF64748Bu : 0xFFE2E8F0u, sModeLabels[m], tx + 57, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+	}
+
+	if (scoutFree) {
+		DrawRoundedRectFill(&painter, 434, 8, 60, 26, 4, 0xFFF6C038u);
+		DrawRoundedRectBorder(&painter, 434, 8, 60, 26, 4, 0xFFC57B00u, 1);
+		DrawLabelBold(ext, &painter, 7, 0xFF161A22u,
+			pkt->sandboxUnlocked ? "全解放" : "無料中", 464, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Live Money & BP Header Badges */
+	char moneyHdr[32];
+	FormatScoutYen(pkt->playerMoney, moneyHdr, sizeof(moneyHdr), false);
+	DrawRoundedRectFill(&painter, 500, 8, 122, 26, 4, 0xFF232B3Au);
+	DrawRoundedRectBorder(&painter, 500, 8, 122, 26, 4, 0xFF62B48Bu, 1);
+	DrawLabelBoldFit(ext, &painter, 9, 7, 112, 0xFFA7F3D0u, moneyHdr, 561, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	char bpHdr[24];
+	snprintf(bpHdr, sizeof(bpHdr), "BP:%u", (unsigned) pkt->playerBp);
+	DrawRoundedRectFill(&painter, 628, 8, 80, 26, 4, 0xFF232B3Au);
+	DrawRoundedRectBorder(&painter, 628, 8, 80, 26, 4, 0xFFF6C038u, 1);
+	DrawLabelBoldFit(ext, &painter, 8, 7, 72, 0xFFFFE57Au, bpHdr, 668, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* =====================================================================
+	 * Body Area (y = 48..412)
+	 * ===================================================================== */
+	const char* footerSpec = "";
+
+	if (mode == POKE_SCOUT_MODE_GACHA && phase == POKE_SCOUT_PHASE_SETUP) {
+		/* Left Pane: 4 Gacha Tier Cards */
+		DrawBox(&painter, 12, 48, 336, 364, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+		for (unsigned t = 0; t < 4u; ++t) {
+			int ry = 58 + (int) t * 88;
+			bool sel = (t == selTier);
+			bool open = (t <= unlockedTier);
+			bool hasMaster = ((pkt->masterBonusMask & (1u << t)) != 0);
+			uint32_t bg = sel ? 0xFFFFF7EEu : (open ? 0xFFFFFFFFu : 0xFFE6EBF2u);
+			uint32_t border = sel ? 0xFFF06824u : 0xFFCBD5E1u;
+
+			DrawRoundedRectFill(&painter, 20, ry, 320, 80, 5, bg);
+			DrawRoundedRectBorder(&painter, 20, ry, 320, 80, 5, border, sel ? 2 : 1);
+			if (sel) {
+				DrawBox(&painter, 20, ry + 2, 5, 76, 0xFF1E9E76u, 0, 0);
+			}
+
+			DrawLabelBold(ext, &painter, 10, open ? 0xFF161A22u : 0xFF7B879Cu,
+				sScoutTierMeta[t].name, 32, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, open ? 0xFF475569u : 0xFF8C97ABu,
+				sScoutTierMeta[t].poolDesc, 32, ry + 42, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, open ? 0xFF1E9E76u : 0xFFB91C1Cu,
+				open ? (hasMaster ? "解放済み ★マスター確率UP" : "解放済み") : sScoutTierMeta[t].unlockCond,
+				32, ry + 63, mALIGN_LEFT | mALIGN_VCENTER);
+
+			char priceBuf[24];
+			if (scoutFree) {
+				snprintf(priceBuf, sizeof(priceBuf), "無料");
+			} else {
+				FormatScoutYen(sScoutTierMeta[t].baseCost, priceBuf, sizeof(priceBuf), true);
+			}
+			DrawRoundedRectFill(&painter, 246, ry + 10, 86, 24, 4,
+				open ? (scoutFree ? 0xFFFEF3C7u : 0xFFE2F5EDu) : 0xFFD5DCE6u);
+			DrawRoundedRectBorder(&painter, 246, ry + 10, 86, 24, 4,
+				open ? (scoutFree ? 0xFFD97706u : 0xFF1E9E76u) : 0xFF94A3B8u, 1);
+			DrawLabelBoldFit(ext, &painter, 8, 6, 78,
+				open ? 0xFF161A22u : 0xFF64748Bu, priceBuf, 289, ry + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		/* Right Pane: Selected Tier Odds & Roll Box */
+		bool tierOpen = (selTier <= unlockedTier);
+		bool hasMaster = ((pkt->masterBonusMask & (1u << selTier)) != 0);
+		bool canAfford = (pkt->playerMoney >= pkt->activeCost);
+		bool hasSpace = (pkt->freeSlots > 0);
+
+		DrawBox(&painter, 358, 48, 350, 364, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+		DrawBox(&painter, 360, 50, 346, 44, 0xFF1F6B58u, 0, 0);
+		DrawBox(&painter, 360, 92, 346, 2, 0xFF62B48Bu, 0, 0);
+		DrawLabelBold(ext, &painter, 11, 0xFFFFFFFFu, sScoutTierMeta[selTier].name, 372, 72, mALIGN_LEFT | mALIGN_VCENTER);
+
+		if (hasMaster) {
+			DrawRoundedRectFill(&painter, 608, 60, 90, 22, 4, 0xFFF6C038u);
+			DrawLabelBold(ext, &painter, 7, 0xFF161A22u, "★マスターUP", 653, 71, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		/* Rarity Probability Bars */
+		DrawLabelBold(ext, &painter, 8, 0xFF343836u, "レア度 排出確率（9候補・種族重複なし）", 372, 112, mALIGN_LEFT | mALIGN_VCENTER);
+		for (unsigned r = 0; r < 4u; ++r) {
+			int by = 132 + (int) r * 34;
+			uint8_t pct = pkt->activeWeights[r];
+			const struct ScoutRarityVisual* rv = &sScoutRarityVisuals[r];
+
+			DrawRoundedRectFill(&painter, 372, by, 38, 24, 4, rv->badgeBg);
+			DrawRoundedRectBorder(&painter, 372, by, 38, 24, 4, rv->borderCol, 1);
+			DrawLabelBold(ext, &painter, 8, rv->badgeFg, rv->label, 391, by + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			DrawRoundedRectFill(&painter, 418, by + 4, 214, 16, 4, 0xFFE2E8F0u);
+			int fillW = (int) ((214u * pct) / 100u);
+			if (fillW > 0) {
+				DrawRoundedRectFill(&painter, 418, by + 4, fillW, 16, 4, rv->barCol);
+			}
+			DrawRoundedRectBorder(&painter, 418, by + 4, 214, 16, 4, 0xFFCBD5E1u, 1);
+
+			char pctBuf[16];
+			snprintf(pctBuf, sizeof(pctBuf), "%u%%", (unsigned) pct);
+			DrawLabelBold(ext, &painter, 9, pct > 0 ? 0xFF161A22u : 0xFF94A3B8u,
+				pctBuf, 694, by + 12, mALIGN_RIGHT | mALIGN_VCENTER);
+		}
+
+		/* Economy & Storage Readiness Card */
+		DrawRoundedRectFill(&painter, 370, 274, 326, 72, 5, 0xFFFFFFFFu);
+		DrawRoundedRectBorder(&painter, 370, 274, 326, 72, 5, 0xFFA7C7B7u, 1);
+		char costLine[48];
+		char costVal[24];
+		if (scoutFree) {
+			snprintf(costLine, sizeof(costLine), "1回コスト：0円（無料設定ON）");
+		} else {
+			FormatScoutYen(pkt->activeCost, costVal, sizeof(costVal), true);
+			snprintf(costLine, sizeof(costLine), "1回コスト：%s", costVal);
+		}
+		DrawLabelBold(ext, &painter, 9, canAfford ? 0xFF1F6B58u : 0xFFD91E3Cu,
+			costLine, 382, 294, mALIGN_LEFT | mALIGN_VCENTER);
+
+		char slotLine[48];
+		snprintf(slotLine, sizeof(slotLine), "空き枠（手持ち+PC）：%u枠", (unsigned) pkt->freeSlots);
+		DrawLabel(&painter, 8, hasSpace ? 0xFF343836u : 0xFFD91E3Cu,
+			slotLine, 382, 316, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(&painter, 7, 0xFF526074u,
+			"抽選後はSELECTで詳細確認し、1匹選んで受け取ります",
+			382, 334, mALIGN_LEFT | mALIGN_VCENTER);
+
+		/* Prominent Action Callout */
+		bool ready = tierOpen && canAfford && hasSpace;
+		DrawRoundedRectFill(&painter, 370, 356, 326, 44, 6, ready ? 0xFF1E9E76u : 0xFFCBD5E1u);
+		DrawRoundedRectBorder(&painter, 370, 356, 326, 44, 6, ready ? 0xFF145C46u : 0xFF94A3B8u, 2);
+		const char* btnText = !tierOpen ? "未解放のティアです"
+			: (!hasSpace ? "手持ち・PC満杯のため抽選不可"
+			: (!canAfford ? "お金が足りません" : "▶ Aボタンで9候補を抽選する"));
+		DrawLabelBold(ext, &painter, 10, ready ? 0xFFFFFFFFu : 0xFF475569u,
+			btnText, 533, 378, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		footerSpec = "[十字] ティア選択  [A] 9候補抽選  [L/R] 指名タブ  [B] 終了";
+	} else if (mode == POKE_SCOUT_MODE_GACHA) {
+		/* PICK9 (also background behind CONFIRM / EXIT_CONFIRM / RESULT) */
+		uint8_t cur = (pkt->gachaCursor < POKE_SCOUT_CANDIDATE_COUNT) ? pkt->gachaCursor : 0u;
+
+		/* 3x3 Candidate Grid (Left/Center: x=12..516, y=48..410) */
+		for (unsigned i = 0; i < POKE_SCOUT_CANDIDATE_COUNT; ++i) {
+			const struct PoketopiaScoutCard* card = &pkt->candidates[i];
+			uint8_t rar = (card->rarity < 4u) ? card->rarity : 0u;
+			const struct ScoutRarityVisual* rv = &sScoutRarityVisuals[rar];
+			bool focused = (i == cur);
+			int col = (int) (i % 3u);
+			int row = (int) (i / 3u);
+			int cx = 12 + col * 170;
+			int cy = 48 + row * 122;
+			int cw = 162;
+			int ch = 114;
+
+			uint32_t bg = focused ? 0xFFFFF7E6u : rv->cardTint;
+			uint32_t border = focused ? 0xFFF06824u : rv->borderCol;
+			DrawRoundedRectFill(&painter, cx, cy, cw, ch, 6, bg);
+			DrawRoundedRectBorder(&painter, cx, cy, cw, ch, 6, border, focused ? 3 : 2);
+			if (rar == 3u && !focused) {
+				/* Subtle inner gold accent for UR cards */
+				DrawRoundedRectBorder(&painter, cx + 2, cy + 2, cw - 4, ch - 4, 4, 0xFFFDE68Au, 1);
+			}
+
+			/* Card Header: Rarity Pill + Lv.50 */
+			DrawRoundedRectFill(&painter, cx + 6, cy + 6, 30, 18, 4, rv->badgeBg);
+			DrawRoundedRectBorder(&painter, cx + 6, cy + 6, 30, 18, 4, rv->borderCol, 1);
+			DrawLabelBold(ext, &painter, 7, rv->badgeFg, rv->label, cx + 21, cy + 15, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			char lvBuf[16];
+			snprintf(lvBuf, sizeof(lvBuf), "Lv.%u", (unsigned) card->level);
+			DrawLabelBold(ext, &painter, 7, 0xFF475569u, lvBuf, cx + cw - 8, cy + 15, mALIGN_RIGHT | mALIGN_VCENTER);
+
+			if (card->species == 0) {
+				continue;
+			}
+
+			/* Front Sprite (64x64) anchored neatly on left side of card */
+			struct mImage* front = LoadCachedSprite(ext, POKE_SPRITE_FRONT, card->species);
+			if (front) {
+				mImageComposite(ext->canvas, front, cx + 2, cy + 24);
+			} else {
+				struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, card->species);
+				if (icon) {
+					mImageComposite(ext->canvas, icon, cx + 14, cy + 38);
+				}
+			}
+
+			/* Right side of card: JP species name + type pills + ability */
+			char spBuf[32];
+			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+				card->species, spBuf, sizeof(spBuf), "MON");
+			DrawLabelBoldFit(ext, &painter, 8, 6, cw - 70, 0xFF161A22u, spName,
+				cx + 66, cy + 38, mALIGN_LEFT | mALIGN_VCENTER);
+
+			uint8_t t1 = (card->type1 <= 20u) ? card->type1 : 10u;
+			uint8_t t2 = (card->type2 <= 20u) ? card->type2 : t1;
+			{
+				const char* n1 = sTypes[(t1 < 21u) ? t1 : 10u].name;
+				uint32_t bg1 = sTypes[(t1 < 21u) ? t1 : 10u].bg;
+				DrawBox(&painter, cx + 66, cy + 52, 45, 16, bg1, 0xFF1F2937u, 1);
+				DrawLabelFit(&painter, 7, 5, 42, 0xFFFFFFFFu, n1,
+					cx + 66 + 22, cy + 60, mALIGN_HCENTER | mALIGN_VCENTER);
+				if (t2 != t1) {
+					const char* n2 = sTypes[(t2 < 21u) ? t2 : 10u].name;
+					uint32_t bg2 = sTypes[(t2 < 21u) ? t2 : 10u].bg;
+					DrawBox(&painter, cx + 113, cy + 52, 45, 16, bg2, 0xFF1F2937u, 1);
+					DrawLabelFit(&painter, 7, 5, 42, 0xFFFFFFFFu, n2,
+						cx + 113 + 22, cy + 60, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
+			}
+
+			char abBuf[32];
+			const char* abName = LookupName(abTable, sAbilityNamesFallback,
+				sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+				card->ability, abBuf, sizeof(abBuf), "AB");
+			DrawLabelFit(&painter, 7, 5, cw - 70, 0xFF475569u, abName,
+				cx + 66, cy + 82, mALIGN_LEFT | mALIGN_VCENTER);
+
+			const char* natName = (card->nature < 25u) ? sNatures[card->nature].name : "---";
+			DrawLabelFit(&painter, 6, 5, cw - 70, 0xFF64748Bu, natName,
+				cx + 66, cy + 98, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+
+		/* Right Inspector Panel (x=526..708, y=48..406) */
+		const struct PoketopiaScoutCard* fCard = &pkt->candidates[cur];
+		uint8_t fRar = (fCard->rarity < 4u) ? fCard->rarity : 0u;
+		const struct ScoutRarityVisual* fRv = &sScoutRarityVisuals[fRar];
+
+		DrawBox(&painter, 526, 48, 182, 358, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+		DrawBox(&painter, 528, 50, 178, 30, 0xFF1F6B58u, 0, 0);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "選択中の候補", 617, 65, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		/* Pedestal + Front Sprite */
+		DrawRoundedRectFill(&painter, 569, 88, 96, 76, 8, 0xFF1B2330u);
+		DrawRoundedRectBorder(&painter, 569, 88, 96, 76, 8, fRv->borderCol, 2);
+		struct mImage* ped = LoadUiSprite(ext, POKE_UI_MON_PEDESTAL);
+		if (ped) {
+			mImageComposite(ext->canvas, ped, 569, 78);
+		}
+		if (fCard->species != 0) {
+			struct mImage* fFront = LoadCachedSprite(ext, POKE_SPRITE_FRONT, fCard->species);
+			if (fFront) {
+				mImageComposite(ext->canvas, fFront, 585, 94);
+			}
+		}
+
+		/* Rarity + Name */
+		DrawRoundedRectFill(&painter, 536, 172, 34, 20, 4, fRv->badgeBg);
+		DrawRoundedRectBorder(&painter, 536, 172, 34, 20, 4, fRv->borderCol, 1);
+		DrawLabelBold(ext, &painter, 8, fRv->badgeFg, fRv->label, 553, 182, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		char fSpBuf[32];
+		const char* fSpName = LookupName(spTable, sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			fCard->species, fSpBuf, sizeof(fSpBuf), "---");
+		DrawLabelBoldFit(ext, &painter, 10, 7, 126, 0xFF161A22u, fSpName,
+			576, 182, mALIGN_LEFT | mALIGN_VCENTER);
+
+		/* Types + Tera */
+		uint8_t ft1 = (fCard->type1 <= 20u) ? fCard->type1 : 10u;
+		uint8_t ft2 = (fCard->type2 <= 20u) ? fCard->type2 : ft1;
+		DrawEditorTypeCapsule(ext, &painter, ext->canvas, 536, 200, 78, ft1);
+		if (ft2 != ft1) {
+			DrawEditorTypeCapsule(ext, &painter, ext->canvas, 620, 200, 78, ft2);
+		}
+
+		uint8_t fTera = (fCard->teraType >= 1u && fCard->teraType <= 20u) ? fCard->teraType : ft1;
+		DrawLabel(&painter, 7, 0xFF526074u, "テラス", 536, 236, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawEditorTypeCapsule(ext, &painter, ext->canvas, 582, 226, 116, fTera);
+
+		/* Metadata rows: Ability, Nature, Signature Move, IVs */
+		char fAbBuf[32];
+		const char* fAbName = LookupName(abTable, sAbilityNamesFallback,
+			sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+			fCard->ability, fAbBuf, sizeof(fAbBuf), "---");
+		DrawLabel(&painter, 7, 0xFF526074u, "特性", 536, 264, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 124, 0xFF161A22u, fAbName, 574, 264, mALIGN_LEFT | mALIGN_VCENTER);
+
+		const char* fNat = (fCard->nature < 25u) ? sNatures[fCard->nature].name : "---";
+		DrawLabel(&painter, 7, 0xFF526074u, "性格", 536, 286, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 124, 0xFF161A22u, fNat, 574, 286, mALIGN_LEFT | mALIGN_VCENTER);
+
+		char fMvBuf[32];
+		const char* fMvName = LookupName(mvTable, sMoveNamesFallback,
+			sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]),
+			fCard->move0, fMvBuf, sizeof(fMvBuf), "---");
+		DrawLabel(&painter, 7, 0xFF526074u, "主力技", 536, 308, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 114, 0xFF161A22u, fMvName, 584, 308, mALIGN_LEFT | mALIGN_VCENTER);
+
+		DrawLabel(&painter, 7, 0xFF1E9E76u,
+			(fCard->flags & 2u) ? "Lv.50 / 5V S0 個体" : "Lv.50 / 6V 個体",
+			536, 334, mALIGN_LEFT | mALIGN_VCENTER);
+
+		DrawRoundedRectFill(&painter, 536, 352, 162, 42, 5, 0xFFE2F5EDu);
+		DrawRoundedRectBorder(&painter, 536, 352, 162, 42, 5, 0xFF1E9E76u, 1);
+		DrawLabelBold(ext, &painter, 8, 0xFF165B45u, "[SELECT] 詳細確認", 617, 365, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 8, 0xFF161A22u, "[A] 受け取りへ進む", 617, 383, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		footerSpec = "[十字] 候補選択  [SELECT] つよさを見る  [A] 受け取る  [B] 破棄確認";
+	} else {
+		/* DIRECT SCOUT CATALOG BROWSER */
+		static const char* const sSortLabels[4] = { "ティア順", "タイプ順", "価格安い順", "価格高い順" };
+		uint8_t sortIdx = (pkt->directSortMode < 4u) ? pkt->directSortMode : 0u;
+
+		/* Left Pane: Scrollable 8-row Catalog List */
+		DrawBox(&painter, 12, 48, 462, 364, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+		DrawBox(&painter, 14, 50, 458, 30, 0xFF1F6B58u, 0, 0);
+		char sortHdr[48];
+		snprintf(sortHdr, sizeof(sortHdr), "指名カタログ  並替：%s", sSortLabels[sortIdx]);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, sortHdr, 24, 65, mALIGN_LEFT | mALIGN_VCENTER);
+
+		char cntHdr[24];
+		snprintf(cntHdr, sizeof(cntHdr), "%u / %u",
+			(unsigned) (pkt->directTotal > 0 ? pkt->directCursor + 1u : 0u),
+			(unsigned) pkt->directTotal);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFE57Au, cntHdr, 462, 65, mALIGN_RIGHT | mALIGN_VCENTER);
+
+		unsigned visCount = pkt->directVisibleCount;
+		if (visCount > POKE_SCOUT_DIRECT_VISIBLE) {
+			visCount = POKE_SCOUT_DIRECT_VISIBLE;
+		}
+
+		const struct PoketopiaScoutCatalogRow* focusedRow = NULL;
+		for (unsigned i = 0; i < visCount; ++i) {
+			const struct PoketopiaScoutCatalogRow* row = &pkt->directRows[i];
+			uint16_t absIdx = (uint16_t) (pkt->directScroll + i);
+			bool sel = (absIdx == pkt->directCursor);
+			if (sel) {
+				focusedRow = row;
+			}
+			uint8_t rar = (row->rarity < 4u) ? row->rarity : 0u;
+			const struct ScoutRarityVisual* rv = &sScoutRarityVisuals[rar];
+			bool open = (row->unlocked != 0);
+			int ry = 84 + (int) i * 40;
+
+			DrawRoundedRectFill(&painter, 20, ry, 446, 36, 4,
+				sel ? 0xFFFFF7E6u : (open ? 0xFFFFFFFFu : 0xFFE8EEF5u));
+			DrawRoundedRectBorder(&painter, 20, ry, 446, 36, 4,
+				sel ? 0xFFF06824u : 0xFFCBD5E1u, sel ? 2 : 1);
+
+			/* Rarity pill */
+			DrawRoundedRectFill(&painter, 26, ry + 8, 28, 20, 4, rv->badgeBg);
+			DrawRoundedRectBorder(&painter, 26, ry + 8, 28, 20, 4, rv->borderCol, 1);
+			DrawLabelBold(ext, &painter, 7, rv->badgeFg, rv->label, 40, ry + 18, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			/* Icon */
+			struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, row->species);
+			if (icon) {
+				mImageComposite(ext->canvas, icon, 58, ry + 2);
+			}
+
+			/* Species name */
+			char spBuf[32];
+			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+				row->species, spBuf, sizeof(spBuf), "MON");
+			DrawLabelBoldFit(ext, &painter, 9, 6, 150, open ? 0xFF161A22u : 0xFF7B879Cu,
+				spName, 94, ry + 18, mALIGN_LEFT | mALIGN_VCENTER);
+
+			/* Types */
+			uint8_t t1 = (row->type1 <= 20u) ? row->type1 : 10u;
+			uint8_t t2 = (row->type2 <= 20u) ? row->type2 : t1;
+			DrawTypeBadge(&painter, 250, ry + 10, 48, 16, t1, NULL, 0);
+			if (t2 != t1) {
+				DrawTypeBadge(&painter, 302, ry + 10, 48, 16, t2, NULL, 0);
+			}
+
+			/* Price or Lock tag */
+			if (!open) {
+				char lockTxt[24];
+				snprintf(lockTxt, sizeof(lockTxt), "未解放 T%u", (unsigned) row->requiredTier + 1u);
+				DrawRoundedRectFill(&painter, 360, ry + 7, 98, 22, 4, 0xFFD5DCE6u);
+				DrawLabelBold(ext, &painter, 7, 0xFF526074u, lockTxt, 409, ry + 18, mALIGN_HCENTER | mALIGN_VCENTER);
+			} else {
+				char pTxt[24];
+				if (row->price == 0) {
+					snprintf(pTxt, sizeof(pTxt), "無料");
+				} else {
+					FormatScoutYen(row->price, pTxt, sizeof(pTxt), true);
+				}
+				bool afford = (pkt->playerMoney >= row->price);
+				DrawLabelBoldFit(ext, &painter, 9, 7, 100,
+					afford ? 0xFF1F6B58u : 0xFFD91E3Cu,
+					pTxt, 458, ry + 18, mALIGN_RIGHT | mALIGN_VCENTER);
+			}
+		}
+
+		/* Right Pane: Focused Direct Catalog Inspector */
+		DrawBox(&painter, 484, 48, 224, 364, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+		DrawBox(&painter, 486, 50, 220, 30, 0xFF1F6B58u, 0, 0);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "指名対象プレビュー", 596, 65, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		if (focusedRow != NULL) {
+			uint8_t fr = (focusedRow->rarity < 4u) ? focusedRow->rarity : 0u;
+			const struct ScoutRarityVisual* frv = &sScoutRarityVisuals[fr];
+			bool open = (focusedRow->unlocked != 0);
+			bool afford = (pkt->playerMoney >= focusedRow->price);
+
+			DrawRoundedRectFill(&painter, 548, 90, 96, 76, 8, 0xFF1B2330u);
+			DrawRoundedRectBorder(&painter, 548, 90, 96, 76, 8, frv->borderCol, 2);
+			struct mImage* front = LoadCachedSprite(ext, POKE_SPRITE_FRONT, focusedRow->species);
+			if (front) {
+				mImageComposite(ext->canvas, front, 564, 96);
+			}
+
+			DrawRoundedRectFill(&painter, 496, 174, 34, 20, 4, frv->badgeBg);
+			DrawRoundedRectBorder(&painter, 496, 174, 34, 20, 4, frv->borderCol, 1);
+			DrawLabelBold(ext, &painter, 8, frv->badgeFg, frv->label, 513, 184, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			char spBuf[32];
+			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+				focusedRow->species, spBuf, sizeof(spBuf), "MON");
+			DrawLabelBoldFit(ext, &painter, 10, 7, 160, 0xFF161A22u, spName, 536, 184, mALIGN_LEFT | mALIGN_VCENTER);
+
+			uint8_t t1 = (focusedRow->type1 <= 20u) ? focusedRow->type1 : 10u;
+			uint8_t t2 = (focusedRow->type2 <= 20u) ? focusedRow->type2 : t1;
+			DrawEditorTypeCapsule(ext, &painter, ext->canvas, 496, 202, 96, t1);
+			if (t2 != t1) {
+				DrawEditorTypeCapsule(ext, &painter, ext->canvas, 598, 202, 96, t2);
+			}
+
+			char abBuf[32];
+			const char* abName = LookupName(abTable, sAbilityNamesFallback,
+				sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+				focusedRow->ability, abBuf, sizeof(abBuf), "---");
+			DrawLabel(&painter, 7, 0xFF526074u, "既定特性", 496, 240, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, 144, 0xFF161A22u, abName, 556, 240, mALIGN_LEFT | mALIGN_VCENTER);
+
+			const char* nat = (focusedRow->nature < 25u) ? sNatures[focusedRow->nature].name : "---";
+			DrawLabel(&painter, 7, 0xFF526074u, "既定性格", 496, 262, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, 144, 0xFF161A22u, nat, 556, 262, mALIGN_LEFT | mALIGN_VCENTER);
+
+			/* Unlock & Price Box */
+			DrawRoundedRectFill(&painter, 494, 282, 204, 72, 5, 0xFFFFFFFFu);
+			DrawRoundedRectBorder(&painter, 494, 282, 204, 72, 5, open ? 0xFFA7C7B7u : 0xFFE5B4B4u, 1);
+			uint8_t reqT = (focusedRow->requiredTier < 4u) ? focusedRow->requiredTier : 0u;
+			DrawLabelFit(&painter, 7, 6, 192, open ? 0xFF1E9E76u : 0xFFB91C1Cu,
+				open ? "解放済み（指名可能）" : sScoutTierMeta[reqT].unlockCond,
+				502, 299, mALIGN_LEFT | mALIGN_VCENTER);
+
+			char priceLine[40];
+			char pVal[24];
+			if (focusedRow->price == 0) {
+				snprintf(priceLine, sizeof(priceLine), "指名価格：無料");
+			} else {
+				FormatScoutYen(focusedRow->price, pVal, sizeof(pVal), true);
+				snprintf(priceLine, sizeof(priceLine), "指名価格：%s", pVal);
+			}
+			DrawLabelBoldFit(ext, &painter, 9, 7, 192, afford ? 0xFF161A22u : 0xFFD91E3Cu,
+				priceLine, 502, 322, mALIGN_LEFT | mALIGN_VCENTER);
+
+			char slotBuf[32];
+			snprintf(slotBuf, sizeof(slotBuf), "空き枠：%u枠 / Lv.50 6V", (unsigned) pkt->freeSlots);
+			DrawLabel(&painter, 7, 0xFF526074u, slotBuf, 502, 342, mALIGN_LEFT | mALIGN_VCENTER);
+
+			bool ready = open && afford && pkt->freeSlots > 0;
+			DrawRoundedRectFill(&painter, 494, 362, 204, 40, 6, ready ? 0xFF1E9E76u : 0xFFCBD5E1u);
+			DrawRoundedRectBorder(&painter, 494, 362, 204, 40, 6, ready ? 0xFF145C46u : 0xFF94A3B8u, 2);
+			DrawLabelBold(ext, &painter, 9, ready ? 0xFFFFFFFFu : 0xFF475569u,
+				!open ? "未解放" : (!afford ? "お金不足" : "▶ Aで指名スカウト"),
+				596, 382, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		footerSpec = "[上下] 選択  [左右] ページ  [Y/SELECT] 並替  [A] 指名  [L/R] ガチャ  [B] 終了";
+	}
+
+	/* =====================================================================
+	 * Status Toast Band (y = 416..442) + Unified Button Chip Footer
+	 * ===================================================================== */
+	if (pkt->statusUtf8[0] != '\0') {
+		bool isErr = (pkt->statusCode != 0);
+		DrawRoundedRectFill(&painter, 12, 416, 696, 26, 4, isErr ? 0xFFFEE2E2u : 0xFFEFF7F1u);
+		DrawRoundedRectBorder(&painter, 12, 416, 696, 26, 4, isErr ? 0xFFDC2626u : 0xFF62B48Bu, 1);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 676, isErr ? 0xFFB91C1Cu : 0xFF1F6B58u,
+			(const char*) pkt->statusUtf8, 360, 429, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+	DrawStadiumFooterGuide(&painter, footerSpec);
+
+	/* =====================================================================
+	 * Modals: CONFIRM / EXIT_CONFIRM / RESULT
+	 * ===================================================================== */
+	if (phase == POKE_SCOUT_PHASE_CONFIRM
+	 || phase == POKE_SCOUT_PHASE_EXIT_CONFIRM
+	 || phase == POKE_SCOUT_PHASE_RESULT) {
+		DrawBox(&painter, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0x9C0D121Cu, 0, 0);
+		int dx = 130, dy = 118, dw = 460, dh = 236;
+		DrawRoundedRectFill(&painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
+		DrawRoundedRectBorder(&painter, dx, dy, dw, dh, 8, 0xFF1F6B58u, 3);
+
+		if (phase == POKE_SCOUT_PHASE_EXIT_CONFIRM) {
+			DrawBox(&painter, dx + 3, dy + 3, dw - 6, 38, 0xFFB91C1Cu, 0, 0);
+			DrawLabelBold(ext, &painter, 11, 0xFFFFFFFFu, "未受け取り終了の確認",
+				dx + dw / 2, dy + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBold(ext, &painter, 10, 0xFF161A22u, "ポケモンを受け取らずに候補を破棄しますか？",
+				dx + dw / 2, dy + 80, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabel(&painter, 9, 0xFFB91C1Cu, "支払ったお金は返金されません。",
+				dx + dw / 2, dy + 108, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			int bx0 = dx + 38, bx1 = dx + 242, by = dy + 142, bw = 180, bh = 46;
+			/* Left = いいえ (safe default cursor == 0) */
+			bool noSel = (pkt->confirmCursor == 0);
+			DrawRoundedRectFill(&painter, bx0, by, bw, bh, 6, noSel ? 0xFFE2F5EDu : 0xFFFFFFFFu);
+			DrawRoundedRectBorder(&painter, bx0, by, bw, bh, 6, noSel ? 0xFF1E9E76u : 0xFF94A3B8u, noSel ? 3 : 2);
+			DrawLabelBold(ext, &painter, 11, 0xFF161A22u, noSel ? "▶ いいえ（戻る）" : "いいえ（戻る）",
+				bx0 + bw / 2, by + bh / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			/* Right = はい（破棄） (crimson warning when cursor == 1) */
+			bool yesSel = (pkt->confirmCursor != 0);
+			DrawRoundedRectFill(&painter, bx1, by, bw, bh, 6, yesSel ? 0xFFE62845u : 0xFFFFFFFFu);
+			DrawRoundedRectBorder(&painter, bx1, by, bw, bh, 6, yesSel ? 0xFFF6C038u : 0xFF94A3B8u, yesSel ? 3 : 2);
+			DrawLabelBold(ext, &painter, 11, yesSel ? 0xFFFFFFFFu : 0xFF161A22u,
+				yesSel ? "▶ はい（破棄）" : "はい（破棄）",
+				bx1 + bw / 2, by + bh / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			DrawBox(&painter, dx + 3, dy + dh - 30, dw - 6, 27, 0xFF222834u, 0, 0);
+			DrawUiChipGuide(&painter, "[◀/▶] 切替  [A] 決定  [B] 候補へ戻る",
+				dx + 12, dy + dh - 17, dx + dw - 12, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+		} else if (phase == POKE_SCOUT_PHASE_CONFIRM) {
+			uint16_t sp = 0;
+			uint8_t rar = 0;
+			if (mode == POKE_SCOUT_MODE_GACHA) {
+				uint8_t cur = (pkt->gachaCursor < POKE_SCOUT_CANDIDATE_COUNT) ? pkt->gachaCursor : 0u;
+				sp = pkt->candidates[cur].species;
+				rar = pkt->candidates[cur].rarity;
+			} else {
+				unsigned rel = (pkt->directCursor >= pkt->directScroll) ? (unsigned) (pkt->directCursor - pkt->directScroll) : 0u;
+				if (rel < pkt->directVisibleCount && rel < POKE_SCOUT_DIRECT_VISIBLE) {
+					sp = pkt->directRows[rel].species;
+					rar = pkt->directRows[rel].rarity;
+				}
+			}
+			const struct ScoutRarityVisual* rv = &sScoutRarityVisuals[(rar < 4u) ? rar : 0u];
+
+			DrawBox(&painter, dx + 3, dy + 3, dw - 6, 38, 0xFF1F6B58u, 0, 0);
+			DrawLabelBold(ext, &painter, 11, 0xFFFFFFFFu,
+				mode == POKE_SCOUT_MODE_GACHA ? "受け取り確認" : "指名スカウト確認",
+				dx + dw / 2, dy + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			struct mImage* front = LoadCachedSprite(ext, POKE_SPRITE_FRONT, sp);
+			if (front) {
+				mImageComposite(ext->canvas, front, dx + 34, dy + 54);
+			}
+			char spBuf[32];
+			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+				sp, spBuf, sizeof(spBuf), "MON");
+
+			DrawRoundedRectFill(&painter, dx + 114, dy + 60, 34, 20, 4, rv->badgeBg);
+			DrawRoundedRectBorder(&painter, dx + 114, dy + 60, 34, 20, 4, rv->borderCol, 1);
+			DrawLabelBold(ext, &painter, 8, rv->badgeFg, rv->label, dx + 131, dy + 70, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 12, 8, 280, 0xFF161A22u, spName, dx + 156, dy + 70, mALIGN_LEFT | mALIGN_VCENTER);
+
+			if (mode == POKE_SCOUT_MODE_GACHA) {
+				DrawLabel(&painter, 9, 0xFF343836u, "このポケモンを受け取りますか？（Lv.50）",
+					dx + 114, dy + 102, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				char pMsg[64];
+				char pVal[24];
+				if (pkt->activeCost == 0) {
+					snprintf(pMsg, sizeof(pMsg), "指名価格：無料（Lv.50）");
+				} else {
+					FormatScoutYen(pkt->activeCost, pVal, sizeof(pVal), true);
+					snprintf(pMsg, sizeof(pMsg), "%s を支払ってスカウトしますか？", pVal);
+				}
+				DrawLabelBoldFit(ext, &painter, 9, 7, 320, 0xFF1F6B58u, pMsg, dx + 114, dy + 102, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+
+			int bx0 = dx + 38, bx1 = dx + 242, by = dy + 142, bw = 180, bh = 46;
+			bool yesSel = (pkt->confirmCursor != 0);
+			bool noSel = (pkt->confirmCursor == 0);
+			DrawRoundedRectFill(&painter, bx0, by, bw, bh, 6, yesSel ? 0xFF1E9E76u : 0xFFFFFFFFu);
+			DrawRoundedRectBorder(&painter, bx0, by, bw, bh, 6, yesSel ? 0xFFF6C038u : 0xFF94A3B8u, yesSel ? 3 : 2);
+			DrawLabelBold(ext, &painter, 11, yesSel ? 0xFFFFFFFFu : 0xFF161A22u,
+				yesSel ? "▶ はい（決定）" : "はい（決定）",
+				bx0 + bw / 2, by + bh / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			DrawRoundedRectFill(&painter, bx1, by, bw, bh, 6, noSel ? 0xFFE2F5EDu : 0xFFFFFFFFu);
+			DrawRoundedRectBorder(&painter, bx1, by, bw, bh, 6, noSel ? 0xFF1E9E76u : 0xFF94A3B8u, noSel ? 3 : 2);
+			DrawLabelBold(ext, &painter, 11, 0xFF161A22u,
+				noSel ? "▶ いいえ" : "いいえ",
+				bx1 + bw / 2, by + bh / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			DrawBox(&painter, dx + 3, dy + dh - 30, dw - 6, 27, 0xFF222834u, 0, 0);
+			DrawUiChipGuide(&painter, "[◀/▶] 切替  [A] 決定  [B] キャンセル",
+				dx + 12, dy + dh - 17, dx + dw - 12, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+		} else {
+			/* RESULT celebration modal */
+			const struct ScoutRarityVisual* rv = &sScoutRarityVisuals[(pkt->resultRarity < 4u) ? pkt->resultRarity : 0u];
+			DrawBox(&painter, dx + 3, dy + 3, dw - 6, 38, 0xFFF6C038u, 0, 0);
+			DrawLabelBold(ext, &painter, 11, 0xFF161A22u, "★ スカウト完了！ ★",
+				dx + dw / 2, dy + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			struct mImage* front = LoadCachedSprite(ext, POKE_SPRITE_FRONT, pkt->resultSpecies);
+			if (front) {
+				mImageComposite(ext->canvas, front, dx + 38, dy + 60);
+			}
+			char spBuf[32];
+			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+				pkt->resultSpecies, spBuf, sizeof(spBuf), "MON");
+
+			DrawRoundedRectFill(&painter, dx + 118, dy + 66, 34, 20, 4, rv->badgeBg);
+			DrawRoundedRectBorder(&painter, dx + 118, dy + 66, 34, 20, 4, rv->borderCol, 1);
+			DrawLabelBold(ext, &painter, 8, rv->badgeFg, rv->label, dx + 135, dy + 76, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 13, 9, 280, 0xFF161A22u, spName, dx + 160, dy + 76, mALIGN_LEFT | mALIGN_VCENTER);
+
+			char destBuf[64];
+			if (pkt->resultDest == 1u) {
+				snprintf(destBuf, sizeof(destBuf), "Lv.50 で手持ちに加わりました！");
+			} else if (pkt->resultDest == 2u) {
+				snprintf(destBuf, sizeof(destBuf), "Lv.50 でPCボックス %u に送りました！", (unsigned) pkt->resultBoxId + 1u);
+			} else {
+				snprintf(destBuf, sizeof(destBuf), "スカウトが完了しました！");
+			}
+			DrawLabelBold(ext, &painter, 9, 0xFF1F6B58u, destBuf, dx + 118, dy + 110, mALIGN_LEFT | mALIGN_VCENTER);
+
+			char balBuf[48];
+			char balVal[24];
+			FormatScoutYen(pkt->playerMoney, balVal, sizeof(balVal), true);
+			snprintf(balBuf, sizeof(balBuf), "残りのお金：%s", balVal);
+			DrawLabel(&painter, 9, 0xFF475569u, balBuf, dx + 118, dy + 138, mALIGN_LEFT | mALIGN_VCENTER);
+
+			DrawBox(&painter, dx + 3, dy + dh - 30, dw - 6, 27, 0xFF222834u, 0, 0);
+			DrawUiChipGuide(&painter, "[A/B] スカウト画面へ戻る",
+				dx + 12, dy + dh - 17, dx + dw - 12, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+		}
+	}
+}
+
 void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColor* out720x480, size_t outStride) {
 	if (!out720x480 || outStride < POKE_EXT_WIDTH) {
 		return;
@@ -9481,6 +10333,8 @@ void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColo
 				RenderBattleHudOverlay(ext);
 			} else if (ext->activeScreen == POKE_EXT_CMD_COLOSSEUM_V1) {
 				RenderColosseumOverlay(ext);
+			} else if (ext->activeScreen == POKE_EXT_CMD_SCOUT_V1) {
+				RenderScoutOverlay(ext);
 			} else {
 				RenderTeamPreviewOverlay(ext);
 			}
