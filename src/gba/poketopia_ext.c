@@ -131,6 +131,7 @@ struct PoketopiaMoveDetailEntry {
 	char* target;    /* UTF-8 target scope (e.g. "相手1体", "相手全体", "自分") */
 	char* tags;      /* Pipe-delimited battle tags (e.g. "反動1/3|こおり解除") or NULL */
 	char* effect;    /* Concrete Japanese battle effect with exact % probabilities */
+	char* notes;     /* Optional pipe-delimited detailed rule bullets (failure/cancel/penetration) */
 	uint8_t contact; /* 1 = 接触, 0 = 非接触, 2 = - (self/field status) */
 	uint8_t valid;   /* 1 = populated from moves_detail.tsv */
 };
@@ -546,6 +547,7 @@ static void FreeMoveDetailTable(struct PoketopiaMoveDetailTable* table) {
 		free(table->entries[i].target);
 		free(table->entries[i].tags);
 		free(table->entries[i].effect);
+		free(table->entries[i].notes);
 	}
 	free(table->entries);
 	table->entries = NULL;
@@ -553,9 +555,9 @@ static void FreeMoveDetailTable(struct PoketopiaMoveDetailTable* table) {
 }
 
 /*
- * Loads moves_detail.tsv ("<id>\t<target>\t<contact>\t<tags_pipe>\t<effect>")
- * into store->moveDetails. Splits strictly on '\t' so empty tag columns never
- * shift the effect column. Missing files leave the table empty for safe fallback.
+ * Loads moves_detail.tsv ("<id>\t<target>\t<contact>\t<tags_pipe>\t<effect>[\t<notes_pipe>]")
+ * into store->moveDetails. Splits strictly on '\t' so empty tag or notes columns
+ * never shift adjacent fields. Missing files leave the table empty for safe fallback.
  */
 static void LoadMoveDetailTsv(struct PoketopiaAssetStore* store) {
 	if (!store || !store->assetsDir[0]) {
@@ -569,9 +571,9 @@ static void LoadMoveDetailTsv(struct PoketopiaAssetStore* store) {
 	}
 
 	struct PoketopiaMoveDetailTable* table = &store->moveDetails;
-	char line[768];
+	char line[1536];
 	while (fgets(line, sizeof(line), f)) {
-		/* Locate the 4 required tab delimiters without skipping empty column 4 (tags). */
+		/* Locate the 4 required tab delimiters (plus optional 5th for notes_pipe). */
 		char* tab1 = strchr(line, '\t');
 		if (!tab1) {
 			continue;
@@ -588,10 +590,14 @@ static void LoadMoveDetailTsv(struct PoketopiaAssetStore* store) {
 		if (!tab4) {
 			continue;
 		}
+		char* tab5 = strchr(tab4 + 1, '\t');
 		*tab1 = '\0';
 		*tab2 = '\0';
 		*tab3 = '\0';
 		*tab4 = '\0';
+		if (tab5) {
+			*tab5 = '\0';
+		}
 
 		unsigned long id = strtoul(line, NULL, 10);
 		if (id >= POKE_MOVE_META_CAPACITY) {
@@ -605,6 +611,11 @@ static void LoadMoveDetailTsv(struct PoketopiaAssetStore* store) {
 		size_t effectLen = strlen(effectStr);
 		while (effectLen > 0 && (effectStr[effectLen - 1] == '\n' || effectStr[effectLen - 1] == '\r')) {
 			effectStr[--effectLen] = '\0';
+		}
+		char* notesStr = tab5 ? (tab5 + 1) : NULL;
+		size_t notesLen = notesStr ? strlen(notesStr) : 0u;
+		while (notesLen > 0 && (notesStr[notesLen - 1] == '\n' || notesStr[notesLen - 1] == '\r')) {
+			notesStr[--notesLen] = '\0';
 		}
 
 		if (id >= table->capacity) {
@@ -625,9 +636,11 @@ static void LoadMoveDetailTsv(struct PoketopiaAssetStore* store) {
 		free(ent->target);
 		free(ent->tags);
 		free(ent->effect);
+		free(ent->notes);
 		ent->target = DupStringLen(targetStr, strlen(targetStr));
 		ent->tags = DupStringLen(tagsStr, strlen(tagsStr));
 		ent->effect = DupStringLen(effectStr, effectLen);
+		ent->notes = DupStringLen(notesStr, notesLen);
 		ent->contact = (contactCode <= 2ul) ? (uint8_t) contactCode : 2u;
 		ent->valid = 1u;
 	}
@@ -1425,6 +1438,7 @@ static bool SnapshotMovePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	pkt->stabOnly = raw[0x116];
 	pkt->hasForgetEntry = raw[0x117];
 	pkt->detailOpen = raw[0x118];
+	pkt->detailPage = raw[0x119];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -5167,34 +5181,41 @@ static bool IsJapaneseLineEndPunct(const char* s) {
 }
 
 /*
- * Draws UTF-8 text wrapped cleanly across at most `maxLines` lines inside `maxW`
- * pixels using real FreeType glyph metrics (never splits mid-UTF-8 codepoint).
- *
- * Params:
- *   p, pt, color - Painter, font point size, and ARGB ink color.
- *   text         - NUL-terminated UTF-8 paragraph.
- *   x, y         - Top-left origin of the first line box.
- *   maxW         - Maximum line width in pixels.
- *   lineH        - Vertical pitch per line in pixels.
- *   maxLines     - Maximum lines to draw before truncating with ellipsis.
- * Returns:
- *   Number of rendered lines in [0, maxLines].
+ * One laid-out visual row inside the HPT4 Champions Move Detail specification box.
+ * Supports 2-tier layout (Core Effect + "細かい仕様・条件" hanging-indent bullets)
+ * and automatic pagination with zero ellipsis truncation.
  */
-static int DrawWrappedLabel(
-	struct mPainter* p, int pt, uint32_t color, const char* text,
-	int x, int y, int maxW, int lineH, int maxLines) {
-	if (!p || !text || !text[0] || maxW <= 0 || maxLines <= 0) {
-		return 0;
+enum DetailLineKind {
+	DETAIL_LINE_PRIMARY = 0,
+	DETAIL_LINE_DIVIDER = 1,
+	DETAIL_LINE_BULLET_FIRST = 2,
+	DETAIL_LINE_BULLET_CONT = 3,
+};
+
+struct DetailLayoutLine {
+	uint8_t kind;
+	char text[256];
+};
+
+/*
+ * Wraps one UTF-8 paragraph into `outLines[*ioCount .. maxOut)` using FreeType
+ * glyph metrics with Japanese closing-punctuation kinsoku slack. Never splits
+ * mid-codepoint and never drops text when `maxOut` has room.
+ */
+static void AppendWrappedDetailLines(
+	struct mPainter* p, int pt, const char* text, int maxW,
+	uint8_t firstKind, uint8_t contKind,
+	struct DetailLayoutLine* outLines, int* ioCount, int maxOut) {
+	if (!p || !text || !text[0] || maxW <= 0 || !outLines || !ioCount) {
+		return;
 	}
-
 	const char* cur = text;
-	int linesDrawn = 0;
+	bool first = true;
 
-	while (*cur && linesDrawn < maxLines) {
-		char lineBuf[320];
+	while (*cur && *ioCount < maxOut) {
+		char lineBuf[256];
 		size_t used = 0;
 		const char* scan = cur;
-		bool isLastLine = (linesDrawn + 1 == maxLines);
 
 		while (*scan) {
 			if (*scan == '\n') {
@@ -5202,26 +5223,20 @@ static int DrawWrappedLabel(
 				break;
 			}
 			size_t step = Utf8StepBytes(scan);
-			if (used + step + 4u >= sizeof(lineBuf)) {
+			if (used + step + 1u >= sizeof(lineBuf)) {
 				break;
 			}
 
-			char trial[320];
+			char trial[256];
 			memcpy(trial, lineBuf, used);
 			memcpy(trial + used, scan, step);
 			trial[used + step] = '\0';
 
-			int w = TextWidthPx(p, pt, trial);
 			int limit = maxW;
-			if (isLastLine && scan[step] != '\0') {
-				/* Reserve room for trailing ellipsis on the final allowed line. */
-				limit = maxW - 14;
-			} else if (used > 0 && IsJapaneseLineEndPunct(scan)) {
-				/* Allow modest right-margin kinsoku slack so "。"/"、" never starts a line. */
-				limit = maxW + 12;
+			if (used > 0 && IsJapaneseLineEndPunct(scan)) {
+				limit = maxW + 10;
 			}
-
-			if (w > limit && used > 0) {
+			if (TextWidthPx(p, pt, trial) > limit && used > 0) {
 				break;
 			}
 			memcpy(lineBuf + used, scan, step);
@@ -5229,7 +5244,6 @@ static int DrawWrappedLabel(
 			scan += step;
 		}
 
-		/* Ensure progress even for an extremely narrow maxW. */
 		if (used == 0 && *scan) {
 			size_t step = Utf8StepBytes(scan);
 			if (step < sizeof(lineBuf)) {
@@ -5239,17 +5253,14 @@ static int DrawWrappedLabel(
 			}
 		}
 
-		if (isLastLine && *scan && used + 4u < sizeof(lineBuf)) {
-			memcpy(lineBuf + used, "…", 3u);
-			used += 3u;
-		}
 		lineBuf[used] = '\0';
-		DrawLabel(p, pt, color, lineBuf, x, y + linesDrawn * lineH + lineH / 2, mALIGN_LEFT | mALIGN_VCENTER);
-		linesDrawn++;
+		struct DetailLayoutLine* dst = &outLines[*ioCount];
+		dst->kind = first ? firstKind : contKind;
+		memcpy(dst->text, lineBuf, used + 1u);
+		(*ioCount)++;
+		first = false;
 		cur = scan;
 	}
-
-	return linesDrawn;
 }
 
 /*
@@ -5273,19 +5284,21 @@ static void DrawMoveDetailTagPill(
 		}
 		(*ioRow)++;
 		*ioX = minX;
-		*ioY += 24;
+		*ioY += 23;
 	}
-	DrawRoundedRectFill(p, *ioX, *ioY, w, 20, 4, bg);
-	DrawRoundedRectBorder(p, *ioX, *ioY, w, 20, 4, border, 1);
-	DrawLabelBold(ext, p, 7, fg, label, *ioX + w / 2, *ioY + 10, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(p, *ioX, *ioY, w, 19, 4, bg);
+	DrawRoundedRectBorder(p, *ioX, *ioY, w, 19, 4, border, 1);
+	DrawLabelBold(ext, p, 7, fg, label, *ioX + w / 2, *ioY + 9, mALIGN_HCENTER | mALIGN_VCENTER);
 	*ioX += w + 6;
 }
 
 /*
  * Renders the Pokemon Champions-style Move Detail Modal over HPT4 when
  * pkt->detailOpen != 0, showing exact power/accuracy/PP/target, explicit
- * contact judgment, live STAB badge, competitive property tags, and concrete
- * probability-explicit effect specifications from moves_detail.tsv.
+ * contact judgment, live STAB badge, competitive property tags, a 2-tier
+ * structured effect specification (Core Effect + "細かい仕様・条件" hanging-indent
+ * bullets), and automatic [左右] page splitting whenever a long move exceeds
+ * one screen so zero text is ever truncated.
  */
 static void DrawEditorMoveDetailModal(
 	struct GBAPoketopiaExt* ext, struct mPainter* p, struct mImage* frameImg,
@@ -5357,31 +5370,31 @@ static void DrawEditorMoveDetailModal(
 	/* Semi-transparent dark stadium veil */
 	DrawBox(p, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0xAC0B101Au, 0, 0);
 
-	/* Centered Stadium Data Lab Modal Frame (592x376 at x=64, y=50) */
-	const int dx = 64, dy = 50, dw = 592, dh = 376;
+	/* Spacious Centered Stadium Data Lab Modal Frame (608x412 at x=56, y=34) */
+	const int dx = 56, dy = 34, dw = 608, dh = 412;
 	DrawRoundedRectFill(p, dx + 4, dy + 5, dw, dh, 10, 0x9905070Cu);
 	DrawRoundedRectFill(p, dx, dy, dw, dh, 10, 0xFFF3F6F9u);
 	DrawRoundedRectBorder(p, dx, dy, dw, dh, 10, 0xFF161A22u, 3);
 
-	/* 1. Top Obsidian Header Bar (h=54) with Move-Type Accent Slab */
-	DrawBox(p, dx + 3, dy + 3, dw - 6, 54, 0xFF161A22u, 0, 0);
-	DrawSlantedSlab(p, dx + 3, dy + 3, 22, 54, 0, -10, sTypes[tIdx].bg, 0, 0);
-	DrawBox(p, dx + 3, dy + 55, (dw - 6) / 2, 2, sTypes[tIdx].bg, 0, 0);
-	DrawBox(p, dx + 3 + (dw - 6) / 2, dy + 55, (dw - 6) - (dw - 6) / 2, 2, 0xFF1E9E76u, 0, 0);
+	/* 1. Top Obsidian Header Bar (h=50) with Move-Type Accent Slab */
+	DrawBox(p, dx + 3, dy + 3, dw - 6, 50, 0xFF161A22u, 0, 0);
+	DrawSlantedSlab(p, dx + 3, dy + 3, 22, 50, 0, -10, sTypes[tIdx].bg, 0, 0);
+	DrawBox(p, dx + 3, dy + 51, (dw - 6) / 2, 2, sTypes[tIdx].bg, 0, 0);
+	DrawBox(p, dx + 3 + (dw - 6) / 2, dy + 51, (dw - 6) - (dw - 6) / 2, 2, 0xFF1E9E76u, 0, 0);
 
 	char mvBuf[32];
 	const char* mvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), moveId, mvBuf, sizeof(mvBuf), "MV");
-	DrawLabelBoldFit(ext, p, 13, 9, 246, 0xFFFFFFFFu, mvName, dx + 32, dy + 30, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, p, 13, 9, 254, 0xFFFFFFFFu, mvName, dx + 32, dy + 28, mALIGN_LEFT | mALIGN_VCENTER);
 
 	/* Type Capsule + Category Pill + Priority Badge */
-	DrawEditorTypeCapsule(ext, p, frameImg, dx + 286, dy + 20, 88, tIdx);
+	DrawEditorTypeCapsule(ext, p, frameImg, dx + 294, dy + 18, 88, tIdx);
 
 	const char* catName = (category == 1u) ? "物理" : ((category == 2u) ? "特殊" : "変化");
 	uint32_t catBorder = (category == 1u) ? 0xFFF06824u : ((category == 2u) ? 0xFF60A5FAu : 0xFF94A3B8u);
-	DrawRoundedRectFill(p, dx + 382, dy + 17, 82, 26, 5, 0xFF232B3Cu);
-	DrawRoundedRectBorder(p, dx + 382, dy + 17, 82, 26, 5, catBorder, 1);
-	DrawCategoryIconSprite(ext, p, frameImg, category, dx + 389, dy + 22);
-	DrawLabelBold(ext, p, 8, 0xFFFFFFFFu, catName, dx + 438, dy + 30, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(p, dx + 390, dy + 15, 82, 26, 5, 0xFF232B3Cu);
+	DrawRoundedRectBorder(p, dx + 390, dy + 15, 82, 26, 5, catBorder, 1);
+	DrawCategoryIconSprite(ext, p, frameImg, category, dx + 397, dy + 20);
+	DrawLabelBold(ext, p, 8, 0xFFFFFFFFu, catName, dx + 446, dy + 28, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	char prioBuf[24];
 	uint32_t prioBg = 0xFF232B3Cu;
@@ -5400,15 +5413,15 @@ static void DrawEditorMoveDetailModal(
 	} else {
 		snprintf(prioBuf, sizeof(prioBuf), "優先度 0");
 	}
-	DrawRoundedRectFill(p, dx + 472, dy + 17, 108, 26, 5, prioBg);
-	DrawRoundedRectBorder(p, dx + 472, dy + 17, 108, 26, 5, prioBd, 1);
-	DrawLabelBold(ext, p, 8, prioFg, prioBuf, dx + 526, dy + 30, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(p, dx + 480, dy + 15, 112, 26, 5, prioBg);
+	DrawRoundedRectBorder(p, dx + 480, dy + 15, 112, 26, 5, prioBd, 1);
+	DrawLabelBold(ext, p, 8, prioFg, prioBuf, dx + 536, dy + 28, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	/* 2. 4-Column Core Combat Spec Strip (Power / Accuracy / PP / Target) */
-	const int specY = dy + 68;
-	const int specH = 54;
-	const int colX[4] = { dx + 18, dx + 144, dx + 270, dx + 434 };
-	const int colW[4] = { 118, 118, 156, 140 };
+	const int specY = dy + 61;
+	const int specH = 49;
+	const int colX[4] = { dx + 16, dx + 144, dx + 272, dx + 442 };
+	const int colW[4] = { 120, 120, 162, 150 };
 	static const char* const sSpecTitles[4] = { "威力", "命中", "PP", "対象" };
 	static const uint32_t sSpecAccents[4] = { 0xFFE62845u, 0xFF2563EBu, 0xFF1E9E76u, 0xFF475569u };
 
@@ -5416,29 +5429,29 @@ static void DrawEditorMoveDetailModal(
 		DrawRoundedRectFill(p, colX[c], specY, colW[c], specH, 5, 0xFFFFFFFFu);
 		DrawBox(p, colX[c] + 1, specY + 1, colW[c] - 2, 3, sSpecAccents[c], 0, 0);
 		DrawRoundedRectBorder(p, colX[c], specY, colW[c], specH, 5, 0xFFCBD5E1u, 1);
-		DrawLabelBold(ext, p, 7, 0xFF64748Bu, sSpecTitles[c], colX[c] + colW[c] / 2, specY + 15, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, p, 7, 0xFF64748Bu, sSpecTitles[c], colX[c] + colW[c] / 2, specY + 14, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
 	/* Col 0: Power */
 	if (power > 1u) {
 		char powBuf[16];
 		snprintf(powBuf, sizeof(powBuf), "%u", (unsigned) power);
-		DrawLabelBold(ext, p, 13, 0xFF161A22u, powBuf, colX[0] + colW[0] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, p, 12, 0xFF161A22u, powBuf, colX[0] + colW[0] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 	} else if (category == 3u) {
-		DrawLabelBold(ext, p, 11, 0xFF94A3B8u, "—", colX[0] + colW[0] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, p, 11, 0xFF94A3B8u, "—", colX[0] + colW[0] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 	} else {
-		DrawLabelBold(ext, p, 10, 0xFFB45309u, "変動", colX[0] + colW[0] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, p, 10, 0xFFB45309u, "変動", colX[0] + colW[0] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
 	/* Col 1: Accuracy */
 	if (accuracy > 0u) {
 		char accBuf[16];
 		snprintf(accBuf, sizeof(accBuf), "%u%%", (unsigned) accuracy);
-		DrawLabelBold(ext, p, 13, 0xFF161A22u, accBuf, colX[1] + colW[1] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, p, 12, 0xFF161A22u, accBuf, colX[1] + colW[1] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 	} else if (category == 3u) {
-		DrawLabelBold(ext, p, 11, 0xFF94A3B8u, "—", colX[1] + colW[1] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, p, 11, 0xFF94A3B8u, "—", colX[1] + colW[1] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 	} else {
-		DrawLabelBold(ext, p, 11, 0xFF0E7C5Bu, "必中", colX[1] + colW[1] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, p, 11, 0xFF0E7C5Bu, "必中", colX[1] + colW[1] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
 	/* Col 2: PP (Current/Max + MAX badge in Slots; Base & PP-Max in Candidates) */
@@ -5446,38 +5459,38 @@ static void DrawEditorMoveDetailModal(
 		char ppBuf[20];
 		snprintf(ppBuf, sizeof(ppBuf), "%u / %u", (unsigned) curPp, (unsigned) maxPp);
 		if (ppBonus >= 3u) {
-			DrawLabelBold(ext, p, 11, 0xFF161A22u, ppBuf, colX[2] + 54, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawRoundedRectFill(p, colX[2] + 106, specY + 28, 40, 18, 3, 0xFFF6C038u);
-			DrawRoundedRectBorder(p, colX[2] + 106, specY + 28, 40, 18, 3, 0xFFC57B00u, 1);
-			DrawLabelBold(ext, p, 6, 0xFF161A22u, "MAX", colX[2] + 126, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBold(ext, p, 11, 0xFF161A22u, ppBuf, colX[2] + 56, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawRoundedRectFill(p, colX[2] + 110, specY + 25, 40, 18, 3, 0xFFF6C038u);
+			DrawRoundedRectBorder(p, colX[2] + 110, specY + 25, 40, 18, 3, 0xFFC57B00u, 1);
+			DrawLabelBold(ext, p, 6, 0xFF161A22u, "MAX", colX[2] + 130, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 		} else {
-			DrawLabelBold(ext, p, 12, 0xFF161A22u, ppBuf, colX[2] + colW[2] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBold(ext, p, 12, 0xFF161A22u, ppBuf, colX[2] + colW[2] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 	} else {
 		char ppBuf[28];
 		snprintf(ppBuf, sizeof(ppBuf), "%u (最大 %u)", (unsigned) basePp, (unsigned) maxPp);
-		DrawLabelBoldFit(ext, p, 10, 8, colW[2] - 12, 0xFF161A22u, ppBuf, colX[2] + colW[2] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, p, 10, 8, colW[2] - 12, 0xFF161A22u, ppBuf, colX[2] + colW[2] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
 	/* Col 3: Target Scope */
 	const char* targetLabel = (detail && detail->target) ? detail->target : "—";
-	DrawLabelBoldFit(ext, p, 10, 7, colW[3] - 12, 0xFF161A22u, targetLabel, colX[3] + colW[3] / 2, specY + 37, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, p, 10, 7, colW[3] - 12, 0xFF161A22u, targetLabel, colX[3] + colW[3] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	/* 3. Contact Judgment + Live STAB + Competitive Property Tags Strip (1..2 rows) */
-	int tagX = dx + 18;
-	int tagY = dy + 132;
+	int tagX = dx + 16;
+	int tagY = dy + 118;
 	int tagRow = 0;
-	const int tagMaxX = dx + dw - 18;
+	const int tagMaxX = dx + dw - 16;
 
 	if (detail) {
 		if (detail->contact == 1u) {
-			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 16, tagMaxX, 2, &tagRow,
 				0xFFFFE4E8u, 0xFFE62845u, 0xFF9E162Bu, "直接攻撃 (接触)");
 		} else if (detail->contact == 0u) {
-			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 16, tagMaxX, 2, &tagRow,
 				0xFFE8F1FBu, 0xFF3B82F6u, 0xFF1E40AFu, "非接触");
 		} else {
-			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 16, tagMaxX, 2, &tagRow,
 				0xFFE2E8F0u, 0xFF94A3B8u, 0xFF475569u, "接触なし");
 		}
 	}
@@ -5487,13 +5500,13 @@ static void DrawEditorMoveDetailModal(
 		bool nativeStab = (typeId == pkt->type1 || typeId == pkt->type2);
 		bool teraStab = (pkt->teraType >= 1u && pkt->teraType <= 19u && typeId == pkt->teraType);
 		if (nativeStab && teraStab) {
-			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 16, tagMaxX, 2, &tagRow,
 				0xFFE3F7EEu, 0xFF1E9E76u, 0xFF0E5A42u, "タイプ一致 (テラス時×2.0)");
 		} else if (nativeStab) {
-			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 16, tagMaxX, 2, &tagRow,
 				0xFFE3F7EEu, 0xFF1E9E76u, 0xFF0E5A42u, "タイプ一致 ×1.5");
 		} else if (teraStab) {
-			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow,
+			DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 16, tagMaxX, 2, &tagRow,
 				0xFFE0F7FAu, 0xFF0891B2u, 0xFF155E75u, "テラス一致 ×1.5");
 		}
 	}
@@ -5521,7 +5534,7 @@ static void DrawEditorMoveDetailModal(
 				} else if (strstr(tagBuf, "貫通") || strstr(tagBuf, "特性無視")) {
 					bg = 0xFFF3E8FFu; bd = 0xFF7C3AEDu; fg = 0xFF5B21B6u;
 				}
-				DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 18, tagMaxX, 2, &tagRow, bg, bd, fg, tagBuf);
+				DrawMoveDetailTagPill(ext, p, &tagX, &tagY, dx + 16, tagMaxX, 2, &tagRow, bg, bd, fg, tagBuf);
 			}
 			if (!sep) {
 				break;
@@ -5530,34 +5543,153 @@ static void DrawEditorMoveDetailModal(
 		}
 	}
 
-	/* 4. Concrete Champions Effect Specification Box */
-	int effY = (tagRow > 0) ? (dy + 182) : (dy + 162);
-	int effH = (dy + dh - 38) - effY;
-	const int effX = dx + 18;
-	const int effW = dw - 36;
+	/* 4. 2-Tier Concrete Champions Effect Specification Box w/ Auto-Pagination */
+	int effY = (tagRow > 0) ? (dy + 168) : (dy + 145);
+	int effH = (dy + dh - 36) - effY;
+	const int effX = dx + 16;
+	const int effW = dw - 32;
 	DrawRoundedRectFill(p, effX, effY, effW, effH, 6, 0xFFFFFFFFu);
 	DrawRoundedRectBorder(p, effX, effY, effW, effH, 6, 0xFFCBD5E1u, 1);
 	DrawBox(p, effX + 1, effY + 2, 5, effH - 4, 0xFF1E9E76u, 0, 0);
 
-	DrawLabelBold(ext, p, 9, 0xFF0E5A42u, "わざの効果（詳細・確率）", effX + 16, effY + 17, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawLabel(p, 7, 0xFF64748Bu, "具体仕様・確率明記", effX + effW - 14, effY + 17, mALIGN_RIGHT | mALIGN_VCENTER);
-	DrawBox(p, effX + 14, effY + 31, effW - 28, 1, 0xFFE2E8F0u, 0, 0);
-
 	const char* effectText = (detail && detail->effect && detail->effect[0])
 		? detail->effect
 		: "わざ詳細データ（moves_detail.tsv）が未読込のため、基本スペックのみ表示しています。";
-	int maxLines = (effH - 42) / 24;
-	if (maxLines < 3) {
-		maxLines = 3;
+	bool hasNotes = (detail && detail->notes && detail->notes[0]);
+
+	/* Measure and pack lines using 9pt for rich 2-tier moves and crisp 10pt for simple moves. */
+	int fontPt = hasNotes ? 9 : 10;
+	int lineH = hasNotes ? 19 : 23;
+	int primaryMaxW = effW - 38;
+	int bulletMaxW = effW - 50;
+	struct DetailLayoutLine lines[32];
+	int totalLines = 0;
+
+	AppendWrappedDetailLines(p, fontPt, effectText, primaryMaxW,
+		DETAIL_LINE_PRIMARY, DETAIL_LINE_PRIMARY, lines, &totalLines, 32);
+
+	if (hasNotes && totalLines < 31) {
+		lines[totalLines].kind = DETAIL_LINE_DIVIDER;
+		snprintf(lines[totalLines].text, sizeof(lines[totalLines].text), "細かい仕様・条件");
+		totalLines++;
+
+		const char* ns = detail->notes;
+		while (*ns && totalLines < 32) {
+			const char* sep = strchr(ns, '|');
+			size_t nlen = sep ? (size_t) (sep - ns) : strlen(ns);
+			if (nlen > 0) {
+				char noteBuf[512];
+				if (nlen >= sizeof(noteBuf)) {
+					nlen = sizeof(noteBuf) - 1u;
+				}
+				memcpy(noteBuf, ns, nlen);
+				noteBuf[nlen] = '\0';
+				AppendWrappedDetailLines(p, fontPt, noteBuf, bulletMaxW,
+					DETAIL_LINE_BULLET_FIRST, DETAIL_LINE_BULLET_CONT, lines, &totalLines, 32);
+			}
+			if (!sep) {
+				break;
+			}
+			ns = sep + 1;
+		}
 	}
-	DrawWrappedLabel(p, 10, 0xFF161A22u, effectText, effX + 18, effY + 39, effW - 36, 24, maxLines);
+
+	const int bodyY = effY + 33;
+	const int bodyH = effH - 38;
+	int visLines = bodyH / lineH;
+	if (visLines < 4) {
+		visLines = 4;
+	}
+
+	/*
+	 * Split into 2 pages only when totalLines exceeds one screen.
+	 * Break strictly at a bullet or section boundary (never mid-bullet or leaving
+	 * an orphan section divider at the bottom of page 1).
+	 */
+	int page1End = visLines;
+	if (totalLines > visLines) {
+		int cleanEnd = page1End;
+		while (cleanEnd > 1 && lines[cleanEnd].kind == DETAIL_LINE_BULLET_CONT) {
+			cleanEnd--;
+		}
+		if (cleanEnd > 1 && lines[cleanEnd - 1].kind == DETAIL_LINE_DIVIDER) {
+			cleanEnd--;
+		}
+		if (cleanEnd >= 2 && (totalLines - cleanEnd) <= visLines) {
+			page1End = cleanEnd;
+		} else if (page1End > 1 && lines[page1End - 1].kind == DETAIL_LINE_DIVIDER) {
+			page1End--;
+		}
+	}
+	int totalPages = (totalLines <= visLines) ? 1 : 2;
+	int activePage = (totalPages > 1) ? ((int) pkt->detailPage % totalPages) : 0;
+	int startLine = (activePage == 0) ? 0 : page1End;
+	int endLine = (activePage == 0) ? ((totalLines < page1End) ? totalLines : page1End) : totalLines;
+	if (endLine - startLine > visLines) {
+		endLine = startLine + visLines;
+	}
+
+	/* Specification Box Header + Optional Page Pill */
+	DrawLabelBold(ext, p, 9, 0xFF0E5A42u, "わざの効果（詳細・確率）", effX + 16, effY + 15, mALIGN_LEFT | mALIGN_VCENTER);
+	if (totalPages > 1) {
+		char pageBuf[24];
+		snprintf(pageBuf, sizeof(pageBuf), "ページ %d / %d", activePage + 1, totalPages);
+		DrawRoundedRectFill(p, effX + effW - 102, effY + 6, 90, 19, 4, 0xFFF6C038u);
+		DrawRoundedRectBorder(p, effX + effW - 102, effY + 6, 90, 19, 4, 0xFFC57B00u, 1);
+		DrawLabelBold(ext, p, 7, 0xFF161A22u, pageBuf, effX + effW - 57, effY + 15, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		DrawLabel(p, 7, 0xFF64748Bu, hasNotes ? "2段詳細・確率明記" : "具体仕様・確率明記", effX + effW - 14, effY + 15, mALIGN_RIGHT | mALIGN_VCENTER);
+	}
+	DrawBox(p, effX + 14, effY + 29, effW - 28, 1, 0xFFE2E8F0u, 0, 0);
+
+	/* Render visible lines for activePage */
+	for (int idx = startLine; idx < endLine; ++idx) {
+		int row = idx - startLine;
+		int ry = bodyY + row * lineH + lineH / 2;
+		const struct DetailLayoutLine* ln = &lines[idx];
+
+		if (ln->kind == DETAIL_LINE_PRIMARY) {
+			if (hasNotes) {
+				DrawLabelBold(ext, p, fontPt, 0xFF161A22u, ln->text, effX + 16, ry, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				DrawLabel(p, fontPt, 0xFF161A22u, ln->text, effX + 16, ry, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+		} else if (ln->kind == DETAIL_LINE_DIVIDER) {
+			DrawBox(p, effX + 16, ry - 9, effW - 36, 1, 0xFFE2E8F0u, 0, 0);
+			DrawRoundedRectFill(p, effX + 16, ry - 6, 102, 15, 3, 0xFFE3F7EEu);
+			DrawLabelBold(ext, p, 7, 0xFF0E5A42u, ln->text, effX + 67, ry + 1, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else if (ln->kind == DETAIL_LINE_BULLET_FIRST) {
+			DrawLabelBold(ext, p, fontPt, 0xFF1E9E76u, "・", effX + 14, ry, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(p, fontPt, 0xFF334155u, ln->text, effX + 29, ry, mALIGN_LEFT | mALIGN_VCENTER);
+		} else {
+			DrawLabel(p, fontPt, 0xFF334155u, ln->text, effX + 29, ry, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+	}
+
+	/* Right-edge scrollbar when multi-page */
+	if (totalPages > 1) {
+		int sbX = effX + effW - 10;
+		int sbY = bodyY + 2;
+		int sbH = bodyH - 4;
+		int thumbH = sbH / 2;
+		int thumbY = (activePage == 0) ? sbY : (sbY + sbH - thumbH);
+		DrawRoundedRectFill(p, sbX, sbY, 4, sbH, 2, 0xFFE2E8F0u);
+		DrawRoundedRectFill(p, sbX, thumbY, 4, thumbH, 2, 0xFFF06824u);
+	}
 
 	/* 5. Bottom Obsidian Modal Action Guide */
 	DrawBox(p, dx + 3, dy + dh - 31, dw - 6, 28, 0xFF161A22u, 0, 0);
 	DrawBox(p, dx + 3, dy + dh - 31, dw - 6, 1, 0xFF1E9E76u, 0, 0);
-	const char* modalGuide = inCandidates
-		? "[上下] 別の候補技   [A] この技を習得   [X/START/B] 閉じる"
-		: "[上下] 別の技枠   [X/B] 閉じる";
+	const char* modalGuide;
+	if (totalPages > 1) {
+		modalGuide = inCandidates
+			? "[上下] 別の候補技  [左右] ページ切替  [A] 習得  [X/B] 閉じる"
+			: "[上下] 別の技枠   [左右] ページ切替   [X/B] 閉じる";
+	} else {
+		modalGuide = inCandidates
+			? "[上下] 別の候補技   [A] この技を習得   [X/START/B] 閉じる"
+			: "[上下] 別の技枠   [X/B] 閉じる";
+	}
 	DrawUiChipGuide(p, modalGuide, dx + 16, dy + dh - 17, dx + dw - 16, 0xFFE2E8F0u, 8, mALIGN_HCENTER, NULL, NULL);
 }
 

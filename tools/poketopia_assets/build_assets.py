@@ -709,8 +709,8 @@ def main() -> int:
             except Exception:
                 meta_vals.append(0)
         move_meta_out[mid] = "\t".join(str(v) for v in meta_vals)
-        t_ja, c_code, tags_s, eff_ja = build_move_detail_row(enum_name, block, eval_detail)
-        move_detail_out[mid] = (t_ja, str(c_code), tags_s, eff_ja)
+        t_ja, c_code, tags_s, eff_ja, notes_s = build_move_detail_row(enum_name, block, eval_detail)
+        move_detail_out[mid] = (t_ja, str(c_code), tags_s, eff_ja, notes_s)
         en_name = parse_field_str(block, "name")
         if enum_name in CUSTOM_MOVE_JA_OVERRIDES:
             move_names_out[mid] = CUSTOM_MOVE_JA_OVERRIDES[enum_name]
