@@ -110,185 +110,136 @@ local function saveSprite(spr, nameBase)
 end
 
 -- =========================================================================
--- 1. Sculpted Stadium HD Healthbar Plates v2 (4 PNGs)
---    Aligned to exact DrawBattleHdHealthbarPlate() inner coordinates so
---    the recessed metallic HP gauge socket surrounds the live HP bar cleanly.
+-- 1. XY-Style Frameless Floating Dark Metallic HP Capsules (4 PNGs)
+--    Transparent background (no white card) matching Plan A XY HUD.
+--    Anti-aliased SDF rounded pill with subtle stadium faction rim glint
+--    and recessed rounded gauge trough aligned to DrawBattleHdHealthbarPlate().
 -- =========================================================================
+local function capsuleSdf(px, py, cx0, cx1, cy, radius)
+  local qx = math.max(cx0, math.min(cx1, px))
+  local dx = px - qx
+  local dy = py - cy
+  return math.sqrt(dx * dx + dy * dy) - radius
+end
+
 local function makeRichHealthbarPlate(w, h, isOpp, nameBase)
   local spr = Sprite(w, h, ColorMode.RGB)
   local img = spr.cels[1].image
-  local isDouble = (h < 52)
-  local slant = isDouble and 10 or 12
+  local isDouble = (h < 56)
 
-  local cShadow   = hex(0x070A10, 155)
-  local cObsid    = hex(0x161A22, 255)
-  local cSteelRim = hex(0x46546C, 255)
-  local cBevelD   = hex(0x283244, 255)
-  local cWhite    = hex(0xFFFFFF, 255)
-  local cPearl    = hex(0xF3F7FB, 255)
-  local cIceBot   = hex(0xDCE5F0, 255)
-  local cStripe   = hex(0xE4ECF5, 255)
-  local cAccent   = isOpp and hex(0xE62845, 255) or hex(0x1E9E76, 255)
-  local cAccentHi = isOpp and hex(0xFF7088, 255) or hex(0x5AE2B4, 255)
-  local cAccentLo = isOpp and hex(0x8C1226, 255) or hex(0x0E5A42, 255)
-  local cGold     = hex(0xF6C038, 255)
-  local cGoldHi   = hex(0xFFF0A6, 255)
+  -- Capsule geometry inside transparent canvas (matches poketopia_ext.c)
+  local capX = 4
+  local capW = w - 8
+  local capH = isDouble and 18 or 20
+  local capY = isDouble and 19 or 21
+  local capR = capH * 0.5
+  local capCy = capY + capR - 0.5
+  local capCx0 = capX + capR - 0.5
+  local capCx1 = capX + capW - capR - 0.5
 
-  local function rowSpan(py, pad)
-    local t = py / math.max(1, h - 3)
-    local lx, rx
-    if isOpp then
-      lx = pad
-      rx = (w - 3 - pad) - math.floor(slant * t + 0.5)
-    else
-      lx = pad + math.floor(slant * (1.0 - t) + 0.5)
-      rx = (w - 3 - pad)
-    end
-    return lx, rx
-  end
+  -- Recessed inner HP trough geometry (right of lime-green "HP" label)
+  local barX = capX + (isDouble and 38 or 40)
+  local barW = capW - (isDouble and 46 or 48)
+  local barH = isDouble and 10 or 12
+  local barY = capY + 4
+  local barR = barH * 0.5
+  local barCy = barY + barR - 0.5
+  local barCx0 = barX + barR - 0.5
+  local barCx1 = barX + barW - barR - 0.5
 
-  -- Soft drop shadow (+2, +2)
-  for py = 0, h - 3 do
-    local lx, rx = rowSpan(py, 0)
-    for px = lx + 2, rx + 2 do
-      put(img, px, py + 2, cShadow)
-    end
-  end
+  local cRimDark   = hex(0x070A10, 255)
+  local cBevelTop  = hex(0x63748E, 255)
+  local cUpperHi   = hex(0x323D50, 255)
+  local cMidBody   = hex(0x1B222F, 255)
+  local cLowerBody = hex(0x0E121B, 255)
+  local cBottomRim = hex(0x334054, 255)
+  local cTroughBg  = hex(0x070A10, 255)
+  local cTroughTop = hex(0x030508, 255)
+  local cTroughLip = hex(0x45546B, 255)
+  local cAccent    = isOpp and hex(0xE62845, 255) or hex(0x1E9E76, 255)
 
-  -- Outer jet-obsidian stadium chassis
-  for py = 0, h - 3 do
-    local lx, rx = rowSpan(py, 0)
-    for px = lx, rx do
-      put(img, px, py, cObsid)
-    end
-  end
-
-  -- 1px chamfered metallic inner rim
-  for py = 1, h - 4 do
-    local lx, rx = rowSpan(py, 1)
-    for px = lx, rx do
-      if py == 1 or py == h - 4 or px == lx or px == rx then
-        put(img, px, py, (py == 1) and cSteelRim or cBevelD)
+  -- Pass 1: Soft grounded drop shadow (+1px X, +2px Y)
+  for py = math.max(0, capY - 2), math.min(h - 1, capY + capH + 5) do
+    for px = math.max(0, capX - 2), math.min(w - 1, capX + capW + 4) do
+      local ds = capsuleSdf(px - 1.0, py - 2.0, capCx0, capCx1, capCy, capR)
+      if ds < 2.4 then
+        local cov = math.max(0.0, math.min(1.0, (2.4 - ds) / 2.8))
+        local a = math.floor(cov * cov * 135 + 0.5)
+        if a > 0 then
+          put(img, px, py, rgba(6, 9, 14, a))
+        end
       end
     end
   end
 
-  -- Layered pearl/ice metallic body with diagonal brushed stadium sheen
-  local splitRow = isDouble and 23 or 26
-  for py = 2, h - 5 do
-    local lx, rx = rowSpan(py, 2)
-    local t = (py - 2) / math.max(1, h - 7)
-    local baseCol
-    if py < splitRow then
-      baseCol = mixColor(cWhite, cPearl, t * 1.4)
-    else
-      baseCol = mixColor(cPearl, cIceBot, (py - splitRow) / math.max(1, h - 5 - splitRow))
-    end
-    for px = lx, rx do
-      local col = baseCol
-      -- Subtle brushed metallic diagonal speed-lines
-      local diag = px + py
-      if diag % 24 >= 18 and diag % 24 <= 20 then
-        col = mixColor(col, cStripe, 0.70)
+  -- Pass 2: Anti-aliased XY dark metallic glossy capsule body
+  for py = math.max(0, capY - 1), math.min(h - 1, capY + capH + 1) do
+    local t = (py - capY) / math.max(1.0, capH - 1.0)
+    for px = math.max(0, capX - 1), math.min(w - 1, capX + capW + 1) do
+      local d = capsuleSdf(px, py, capCx0, capCx1, capCy, capR)
+      if d < 0.75 then
+        local cov = math.max(0.0, math.min(1.0, 0.5 - d))
+        local col
+        if d > -1.25 then
+          -- Crisp 1.25px jet-black outer contour for bright-arena contrast
+          col = cRimDark
+        elseif d > -2.35 then
+          -- Chamfered metallic inner ring (brighter on top arc, subtle bounce on bottom)
+          if t < 0.45 then
+            col = mixColor(cBevelTop, cUpperHi, t / 0.45)
+          else
+            col = mixColor(cMidBody, cBottomRim, (t - 0.45) / 0.55)
+          end
+          -- Subtle Poketopia faction rim tint on the outer rounded end only
+          if isOpp and px < capX + 12 then
+            local f = (1.0 - (px - capX) / 12.0) * 0.45
+            col = mixColor(col, cAccent, math.max(0.0, f))
+          elseif (not isOpp) and px > capX + capW - 12 then
+            local f = ((px - (capX + capW - 12)) / 12.0) * 0.45
+            col = mixColor(col, cAccent, math.max(0.0, f))
+          end
+        else
+          -- Glossy dark gunmetal XY pill interior (upper half sheen + lower obsidian depth)
+          if t < 0.46 then
+            local u = t / 0.46
+            col = mixColor(cUpperHi, cMidBody, u)
+            -- Top glossy highlight arc
+            if py == capY + 2 then
+              col = mixColor(col, hex(0x8A9CB8), 0.35)
+            end
+          else
+            local u = (t - 0.46) / 0.54
+            col = mixColor(cMidBody, cLowerBody, u)
+          end
+        end
+        put(img, px, py, rgba(col.red, col.green, col.blue, cov * 255.0))
       end
-      -- Top crisp specular rim
-      if py == 2 then
-        col = cWhite
-      elseif py == 3 then
-        col = mixColor(cWhite, col, 0.5)
-      elseif py == splitRow then
-        -- Hairline metallic groove separating Name row from HP row
-        col = mixColor(col, hex(0xB8C7D9), 0.55)
-      elseif py == splitRow + 1 then
-        col = mixColor(col, cWhite, 0.65)
-      end
-      put(img, px, py, col)
-    end
-  end
-
-  -- Recessed metallic HP gauge housing pocket matching DrawBattleHdHealthbarPlate()
-  local innerL = isOpp and 14 or 18
-  local innerR = isOpp and (w - 18) or (w - 14)
-  local row2Y  = h - (isDouble and 15 or 18)
-  local hpReserve = isOpp and 38 or 66
-  local barX = innerL + 26
-  local barW = math.max(70, innerR - barX - hpReserve)
-  local barY = row2Y - 5
-  local barH = 10
-
-  -- Sculpted outer metallic recess around [HP badge + bar track]
-  local trayX = innerL - 2
-  local trayY = barY - 2
-  local trayW = (barX + barW + 2) - trayX
-  local trayH = barH + 4
-  fillRect(img, trayX, trayY, trayW, trayH, hex(0xCBD7E6))
-  fillRect(img, trayX + 1, trayY + 1, trayW - 2, trayH - 2, hex(0x202736))
-  fillRect(img, trayX + 1, trayY + trayH - 1, trayW - 2, 1, cWhite)
-  fillRect(img, trayX, trayY, trayW, 1, hex(0x9FB0C4))
-
-  -- Faceted 7px faction accent pillar on flat outer edge + bright inner slant trim
-  for py = 2, h - 5 do
-    local lx, rx = rowSpan(py, 2)
-    local t = (py - 2) / math.max(1, h - 7)
-    local barCol = (t < 0.22) and cAccentHi or ((t > 0.78) and cAccentLo or cAccent)
-    if isOpp then
-      for px = lx, lx + 6 do
-        local c = barCol
-        if px == lx then c = cAccentHi elseif px == lx + 6 then c = cAccentLo end
-        put(img, px, py, c)
-      end
-      put(img, lx + 7, py, cObsid)
-      put(img, lx + 8, py, cWhite)
-      -- Inner slanted crystal trim
-      put(img, rx - 2, py, cAccentHi)
-      put(img, rx - 1, py, cAccent)
-      put(img, rx, py, cObsid)
-    else
-      for px = rx - 6, rx do
-        local c = barCol
-        if px == rx - 6 then c = cAccentHi elseif px == rx then c = cAccentLo end
-        put(img, px, py, c)
-      end
-      put(img, rx - 7, py, cObsid)
-      put(img, rx - 8, py, cWhite)
-      -- Inner slanted crystal trim
-      put(img, lx + 2, py, cAccentHi)
-      put(img, lx + 1, py, cAccent)
-      put(img, lx, py, cObsid)
     end
   end
 
-  -- Bottom obsidian metallic lip + thin faction energy strip
-  for py = h - 5, h - 4 do
-    local lx, rx = rowSpan(py, 1)
-    for px = lx, rx do
-      put(img, px, py, (py == h - 5) and cBevelD or cObsid)
+  -- Pass 3: Recessed rounded HP gauge trough inside the capsule
+  for py = barY - 1, barY + barH + 1 do
+    for px = barX - 1, barX + barW + 1 do
+      local dt = capsuleSdf(px, py, barCx0, barCx1, barCy, barR)
+      if dt >= 0.0 and dt < 1.25 and py > barCy then
+        -- Crisp metallic lower-rim lip catching light underneath the sunken bar
+        local lipCov = math.max(0.0, math.min(1.0, 1.25 - dt))
+        put(img, px, py, rgba(cTroughLip.red, cTroughLip.green, cTroughLip.blue, lipCov * 200.0))
+      elseif dt < 0.5 then
+        local cov = math.max(0.0, math.min(1.0, 0.5 - dt))
+        local tCol = (py <= barY + 1) and cTroughTop or cTroughBg
+        put(img, px, py, rgba(tCol.red, tCol.green, tCol.blue, cov * 255.0))
+      end
     end
-  end
-
-  -- Corner gold chamfered notch
-  if isOpp then
-    local lx, _ = rowSpan(2, 2)
-    fillRect(img, lx, 2, 7, 3, cGold)
-    fillRect(img, lx, 2, 7, 1, cGoldHi)
-    -- Small metallic corner rivet on bottom-right slant
-    local _, rxB = rowSpan(h - 7, 4)
-    put(img, rxB - 2, h - 7, cSteelRim)
-  else
-    local _, rx = rowSpan(2, 2)
-    fillRect(img, rx - 6, 2, 7, 3, cGold)
-    fillRect(img, rx - 6, 2, 7, 1, cGoldHi)
-    local lxB, _ = rowSpan(h - 7, 4)
-    put(img, lxB + 2, h - 7, cSteelRim)
   end
 
   saveSprite(spr, nameBase)
 end
 
-makeRichHealthbarPlate(294, 56, false, "hp_plate_rich_player_single")
-makeRichHealthbarPlate(294, 56, true,  "hp_plate_rich_opp_single")
-makeRichHealthbarPlate(290, 48, false, "hp_plate_rich_player_double")
-makeRichHealthbarPlate(290, 48, true,  "hp_plate_rich_opp_double")
+makeRichHealthbarPlate(294, 60, false, "hp_plate_rich_player_single")
+makeRichHealthbarPlate(294, 60, true,  "hp_plate_rich_opp_single")
+makeRichHealthbarPlate(290, 54, false, "hp_plate_rich_player_double")
+makeRichHealthbarPlate(290, 54, true,  "hp_plate_rich_opp_double")
 
 -- =========================================================================
 -- 2. HPT8 Rich Top Bar (720x27) & Footer Strip (720x24)

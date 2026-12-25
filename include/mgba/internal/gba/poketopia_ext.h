@@ -505,6 +505,12 @@ struct PoketopiaBattleMonView {
 	uint8_t futureSightTurns;
 };
 
+enum PoketopiaBattleHudPage {
+	POKE_BATTLE_HUD_PAGE_FIELD = 0,
+	POKE_BATTLE_HUD_PAGE_DETAIL = 1,
+	POKE_BATTLE_HUD_PAGE_COUNT = 2,
+};
+
 /*
  * 464-byte HPT5 v1 In-Battle Field State HUD packet mirrored symmetrically
  * with emerald-poketopia include/custom/mgba_ext.h.
@@ -533,7 +539,7 @@ struct PoketopiaBattleHudPacket {
 	uint8_t waterSportTurns;
 	uint8_t fairyLockTurns;
 	uint8_t fieldFlags;
-	uint8_t headerReserved;
+	uint8_t activePage;
 
 	struct PoketopiaBattleSideState sides[2];
 	struct PoketopiaBattleMonView battlers[4];
@@ -556,6 +562,8 @@ enum PoketopiaTypeEffCode {
 	POKE_EFF_NEUTRAL = 4,
 	POKE_EFF_SUPER = 5,
 	POKE_EFF_QUAD = 6,
+	POKE_EFF_OCTUPLE = 7,
+	POKE_EFF_EIGHTH = 8,
 };
 
 struct PoketopiaBattleLiveBadge {
@@ -744,7 +752,7 @@ struct PoketopiaBattleUiMove {
 	uint8_t effVsOpp0;
 	uint8_t effVsOpp1;
 	uint8_t moveFlags;
-	uint8_t reserved;
+	uint8_t effVsAlly;
 };
 
 /*
