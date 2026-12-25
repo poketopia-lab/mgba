@@ -12,6 +12,7 @@
  *   (24x24 & 8x8), full Japanese name tables, and TypeDisplayPolicy disclosure
  */
 #include <mgba/internal/gba/poketopia_ext.h>
+#include <mgba/internal/gba/poketopia_ai_select.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/memory.h>
 
@@ -1202,6 +1203,18 @@ static uint32_t ReadLE32(const uint8_t* p) {
 		| ((uint32_t) p[3] << 24);
 }
 
+static void WriteLE16(uint8_t* p, uint16_t v) {
+	p[0] = (uint8_t) (v & 0xFFu);
+	p[1] = (uint8_t) ((v >> 8) & 0xFFu);
+}
+
+static void WriteLE32(uint8_t* p, uint32_t v) {
+	p[0] = (uint8_t) (v & 0xFFu);
+	p[1] = (uint8_t) ((v >> 8) & 0xFFu);
+	p[2] = (uint8_t) ((v >> 16) & 0xFFu);
+	p[3] = (uint8_t) ((v >> 24) & 0xFFu);
+}
+
 static void ParseMon(const uint8_t* src, struct PoketopiaPreviewMon* dst) {
 	dst->species = ReadLE16(src + 0);
 	dst->item = ReadLE16(src + 2);
@@ -2145,6 +2158,12 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 }
 
 void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext) {
+	if (ext->aiSelectDb) {
+		PoketopiaAiDbDeinit(ext->aiSelectDb);
+		free(ext->aiSelectDb);
+		ext->aiSelectDb = NULL;
+	}
+	ext->aiSelectDbChecked = false;
 	DestroyAssets(ext);
 #ifdef USE_FREETYPE
 	if (ext->fontBold) {
@@ -2294,6 +2313,129 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	return true;
 }
 
+/*
+ * Lazily loads the host AI team-selection metadata TSVs on first HPTB RPC call.
+ * Uses the same asset directory lookup (POKE_HD_ASSETS / executable-relative /
+ * compile-time default) as the HD UI renderer.
+ */
+static struct PoketopiaAiDatabase* EnsureAiSelectDb(struct GBAPoketopiaExt* ext) {
+	if (ext->aiSelectDbChecked) {
+		return ext->aiSelectDb;
+	}
+	ext->aiSelectDbChecked = true;
+
+	char assetsDir[512];
+	ResolveAssetsDir(assetsDir, sizeof(assetsDir));
+	if (!assetsDir[0]) {
+		return NULL;
+	}
+
+	struct PoketopiaAiDatabase* db = calloc(1, sizeof(*db));
+	if (!db) {
+		return NULL;
+	}
+	if (!PoketopiaAiDbInit(db, assetsDir, true)) {
+		PoketopiaAiDbDeinit(db);
+		free(db);
+		return NULL;
+	}
+	ext->aiSelectDb = db;
+	return ext->aiSelectDb;
+}
+
+/*
+ * Executes synchronous HPTB v1 AI team-selection RPC directly against EWRAM.
+ * Reads request inputs from ext->packetPtr and writes outStatus..outPlansEvaluated
+ * back into the same EWRAM packet without disturbing overlayActive or activeScreen.
+ */
+static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	uint32_t ptr = ext->packetPtr;
+	if (ptr < GBA_BASE_EWRAM) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+	uint32_t offset = ptr - GBA_BASE_EWRAM;
+	if (offset > GBA_SIZE_EWRAM - sizeof(struct PoketopiaAiSelectPacket)) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	uint8_t* raw = (uint8_t*) gba->memory.wram + offset;
+	uint32_t magic = ReadLE32(raw + 0x000u);
+	uint16_t version = ReadLE16(raw + 0x004u);
+	if (magic != POKE_EXT_AI_SELECT_MAGIC || version != POKE_EXT_ABI_VERSION) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	/* Default failure status before executing host engine. */
+	raw[0x012u] = POKE_AI_SELECT_STATUS_ERR_INVALID;
+	raw[0x013u] = 0u;
+
+	struct PoketopiaAiDatabase* db = EnsureAiSelectDb(ext);
+	if (!db || !db->loaded) {
+		raw[0x012u] = POKE_AI_SELECT_STATUS_ERR_NO_DB;
+		ext->validPacketsReceived++;
+		return false;
+	}
+
+	struct PoketopiaAiSelectRequest req;
+	memset(&req, 0, sizeof(req));
+	req.format = raw[0x00Cu];
+	req.selfCount = raw[0x00Du];
+	req.oppCount = raw[0x00Eu];
+	req.pickCount = raw[0x00Fu];
+	req.hintCoreMask = raw[0x010u];
+	req.aceReserveLast = raw[0x011u];
+
+	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
+		const uint8_t* sb = raw + 0x030u + (size_t) i * 32u;
+		struct PoketopiaAiMonFull* sm = &req.selfParty[i];
+		sm->species = ReadLE16(sb + 0x00u);
+		sm->item = ReadLE16(sb + 0x02u);
+		sm->ability = ReadLE16(sb + 0x04u);
+		for (int m = 0; m < 4; ++m) {
+			sm->moves[m] = ReadLE16(sb + 0x06u + (size_t) m * 2u);
+		}
+		sm->teraType = sb[0x0Eu];
+		sm->level = sb[0x0Fu];
+		sm->type1 = sb[0x10u];
+		sm->type2 = sb[0x11u];
+		for (int st = 0; st < 6; ++st) {
+			sm->stats[st] = ReadLE16(sb + 0x12u + (size_t) st * 2u);
+		}
+
+		const uint8_t* ob = raw + 0x0F0u + (size_t) i * 8u;
+		struct PoketopiaAiMonPublic* om = &req.oppParty[i];
+		om->species = ReadLE16(ob + 0x00u);
+		om->type1 = ob[0x02u];
+		om->type2 = ob[0x03u];
+		om->typeDisplayPolicy = ob[0x04u];
+		om->level = ob[0x05u];
+	}
+
+	struct PoketopiaAiSelectResult res;
+	if (!PoketopiaAiSelectTeam(db, &req, &res) || !res.ok || res.outCount == 0u) {
+		raw[0x012u] = POKE_AI_SELECT_STATUS_ERR_INVALID;
+		ext->validPacketsReceived++;
+		return false;
+	}
+
+	raw[0x012u] = POKE_AI_SELECT_STATUS_OK;
+	raw[0x013u] = res.outCount;
+	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
+		raw[0x014u + i] = (i < res.outCount) ? res.outIndices[i] : 0u;
+	}
+	WriteLE32(raw + 0x01Cu, res.detectedSelfComboMask);
+	WriteLE32(raw + 0x020u, res.detectedOppComboMask);
+	WriteLE32(raw + 0x024u, (uint32_t) res.topSelfPlans[0].finalScore);
+	WriteLE32(raw + 0x028u, (uint32_t) res.topSelfPlans[0].worstCaseScore);
+	WriteLE16(raw + 0x02Cu, res.totalSelfPlansEvaluated);
+
+	ext->validPacketsReceived++;
+	return true;
+}
+
 void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 	struct GBAPoketopiaExt* ext = &gba->poketopia;
 	switch (address) {
@@ -2371,6 +2513,9 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 				ext->overlayActive = true;
 				ext->dirty = true;
 			}
+		} else if (value == POKE_EXT_CMD_AI_SELECT_V1) {
+			/* Pure compute RPC: never alters activeScreen or overlayActive. */
+			HandleAiTeamSelectRpc(gba, ext);
 		} else {
 			ext->lastCmd = value;
 		}

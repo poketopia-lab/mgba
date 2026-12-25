@@ -13,6 +13,7 @@ CXX_GUARD_START
 
 struct GBA;
 struct PoketopiaAssetStore;
+struct PoketopiaAiDatabase;
 
 /* Unused GBA I/O register offsets (0x04FFF800..0x04FFF80F), right after mGBA debug regs. */
 #define POKE_EXT_REG_BASE            0xFFF800u
@@ -35,6 +36,7 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_BATTLE_UI_MAGIC     0x38545048u /* "HPT8" */
 #define POKE_EXT_PARTY_UI_MAGIC      0x39545048u /* "HPT9" */
 #define POKE_EXT_SCOUT_MAGIC         0x41545048u /* "HPTA" */
+#define POKE_EXT_AI_SELECT_MAGIC     0x42545048u /* "HPTB" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -48,6 +50,12 @@ struct PoketopiaAssetStore;
 #define POKE_EXT_CMD_BATTLE_UI_V1     0x0008u
 #define POKE_EXT_CMD_PARTY_UI_V1      0x0009u
 #define POKE_EXT_CMD_SCOUT_V1         0x000Au
+#define POKE_EXT_CMD_AI_SELECT_V1     0x000Bu
+
+#define POKE_AI_SELECT_STATUS_PENDING     0u
+#define POKE_AI_SELECT_STATUS_OK          1u
+#define POKE_AI_SELECT_STATUS_ERR_INVALID 2u
+#define POKE_AI_SELECT_STATUS_ERR_NO_DB   3u
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
@@ -1126,6 +1134,66 @@ static_assert(sizeof(struct PoketopiaScoutCard) == 16, "PoketopiaScoutCard ABI s
 static_assert(sizeof(struct PoketopiaScoutCatalogRow) == 16, "PoketopiaScoutCatalogRow ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaScoutPacket) == 464, "PoketopiaScoutPacket ABI size must be 464 B");
 
+struct PoketopiaAiSelectSelfMon {
+	uint16_t species;
+	uint16_t item;
+	uint16_t ability;
+	uint16_t moves[4];
+	uint8_t teraType;
+	uint8_t level;
+	uint8_t type1;
+	uint8_t type2;
+	uint16_t stats[6];
+	uint8_t pad[2];
+};
+
+struct PoketopiaAiSelectOppMon {
+	uint16_t species;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t typeDisplayPolicy;
+	uint8_t level;
+	uint8_t pad[2];
+};
+
+/*
+ * 464-byte HPTB v1 synchronous host RPC packet for AI Team Selection.
+ * Mirrors emerald-poketopia include/custom/mgba_ext.h byte-for-byte.
+ * Host reads inputs and writes outStatus..outPlansEvaluated back into EWRAM
+ * without modifying overlay visibility or activeScreen.
+ */
+struct PoketopiaAiSelectPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t commandId;
+	uint32_t sequence;
+	uint8_t format;
+	uint8_t selfCount;
+	uint8_t oppCount;
+	uint8_t pickCount;
+
+	uint8_t hintCoreMask;
+	uint8_t aceReserveLast;
+	uint8_t outStatus;
+	uint8_t outCount;
+	uint8_t outIndices[6];
+	uint8_t reserved0[2];
+	uint32_t outDetectedSelfCombo;
+	uint32_t outDetectedOppCombo;
+	int32_t outBestScore;
+	int32_t outWorstScore;
+	uint16_t outPlansEvaluated;
+	uint8_t reserved1[2];
+
+	struct PoketopiaAiSelectSelfMon selfParty[6];
+	struct PoketopiaAiSelectOppMon oppParty[6];
+	uint8_t reservedTail[176];
+};
+
+static_assert(sizeof(struct PoketopiaAiSelectSelfMon) == 32, "PoketopiaAiSelectSelfMon ABI size must be 32 B");
+static_assert(sizeof(struct PoketopiaAiSelectOppMon) == 8, "PoketopiaAiSelectOppMon ABI size must be 8 B");
+static_assert(sizeof(struct PoketopiaAiSelectPacket) == 464, "PoketopiaAiSelectPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -1133,6 +1201,7 @@ struct GBAPoketopiaExt {
 	bool battleUiActive;
 	bool dirty;
 	bool fontChecked;
+	bool aiSelectDbChecked;
 	uint16_t lastCmd;
 	uint16_t activeScreen;
 	uint16_t seq;
@@ -1155,6 +1224,7 @@ struct GBAPoketopiaExt {
 	struct mFont* font;
 	struct mFont* fontBold;
 	struct PoketopiaAssetStore* assets;
+	struct PoketopiaAiDatabase* aiSelectDb;
 	float hudDispHp[4];
 	float hudTrailHp[4];
 	uint8_t hudTrailHold[4];

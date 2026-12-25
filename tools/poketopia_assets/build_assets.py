@@ -36,6 +36,7 @@ from pathlib import Path
 from PIL import Image
 
 from move_detail_gen import build_move_detail_row
+from ai_meta_gen import generate_ai_metadata
 
 
 POKEAPI_BASE = "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv"
@@ -749,13 +750,14 @@ def main() -> int:
             shutil.copy2(png, ui_dst_dir / png.name)
             ui_copied += 1
 
-    print("[6/6] Writing UTF-8 TSV Japanese name tables...", flush=True)
+    print("[6/6] Writing UTF-8 TSV Japanese name tables & AI selection metadata...", flush=True)
     write_tsv(out_dir / "names_species.tsv", species_names_out)
     write_tsv(out_dir / "names_items.tsv", item_names_out)
     write_tsv(out_dir / "names_abilities.tsv", ability_names_out)
     write_tsv(out_dir / "names_moves.tsv", move_names_out)
     write_tsv(out_dir / "moves_meta.tsv", move_meta_out)
     write_multi_tsv(out_dir / "moves_detail.tsv", move_detail_out)
+    ai_counts = generate_ai_metadata(emerald, out_dir, Path(__file__).resolve().parent)
 
     print(
         f"DONE -> {out_dir}\n"
@@ -764,7 +766,9 @@ def main() -> int:
         f"  balls:     {balls_ok} sprites (16x16)\n"
         f"  abilities: {len(ability_names_out)} names\n"
         f"  moves:     {len(move_names_out)} names\n"
-        f"  ui_pngs:   {ui_copied} files",
+        f"  ui_pngs:   {ui_copied} files\n"
+        f"  ai_meta:   species={ai_counts['species_ai']} moves={ai_counts['moves_ai']} "
+        f"abilities={ai_counts['abilities_ai']} items={ai_counts['items_ai']} overrides={ai_counts['meta_overrides']}",
         flush=True,
     )
     return 0

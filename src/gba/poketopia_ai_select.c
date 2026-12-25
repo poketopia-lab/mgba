@@ -1,0 +1,2147 @@
+/* Copyright (c) 2026 Poketopia Lab
+ *
+ * Host-side competitive AI team-selection engine implementation.
+ * See include/mgba/internal/gba/poketopia_ai_select.h for architecture flow.
+ */
+#include <mgba/internal/gba/poketopia_ai_select.h>
+
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Type ID constants matching emerald-poketopia include/constants/pokemon.h. */
+#define T_NONE     0u
+#define T_NORMAL   1u
+#define T_FIGHTING 2u
+#define T_FLYING   3u
+#define T_POISON   4u
+#define T_GROUND   5u
+#define T_ROCK     6u
+#define T_BUG      7u
+#define T_GHOST    8u
+#define T_STEEL    9u
+#define T_MYSTERY  10u
+#define T_FIRE     11u
+#define T_WATER    12u
+#define T_GRASS    13u
+#define T_ELECTRIC 14u
+#define T_PSYCHIC  15u
+#define T_ICE      16u
+#define T_DRAGON   17u
+#define T_DARK     18u
+#define T_FAIRY    19u
+#define T_STELLAR  20u
+
+/*
+ * Single-type effectiveness chart scaled by 2: 0 = 0x, 1 = 0.5x, 2 = 1x, 4 = 2x.
+ * Mirrors emerald-poketopia src/data/types_info.h (Gen 6+ matchups).
+ */
+static const uint8_t sTypeChartX2[POKE_AI_NUM_TYPES][POKE_AI_NUM_TYPES] = {
+	/*              N0 No Fi Fl Po Gr Ro Bu Gh St My Fr Wa Gr El Ps Ic Dr Da Fa Stl */
+	/* NONE     */ { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 },
+	/* NORMAL   */ { 2, 2, 2, 2, 2, 2, 1, 2, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 },
+	/* FIGHTING */ { 2, 4, 2, 1, 1, 2, 4, 1, 0, 4, 2, 2, 2, 2, 2, 1, 4, 2, 4, 1, 2 },
+	/* FLYING   */ { 2, 2, 4, 2, 2, 2, 1, 4, 2, 1, 2, 2, 2, 4, 1, 2, 2, 2, 2, 2, 2 },
+	/* POISON   */ { 2, 2, 2, 2, 1, 1, 1, 2, 1, 0, 2, 2, 2, 4, 2, 2, 2, 2, 2, 4, 2 },
+	/* GROUND   */ { 2, 2, 2, 0, 4, 2, 4, 1, 2, 4, 2, 4, 2, 1, 4, 2, 2, 2, 2, 2, 2 },
+	/* ROCK     */ { 2, 2, 1, 4, 2, 1, 2, 4, 2, 1, 2, 4, 2, 2, 2, 2, 4, 2, 2, 2, 2 },
+	/* BUG      */ { 2, 2, 1, 1, 1, 2, 2, 2, 1, 1, 2, 1, 2, 4, 2, 4, 2, 2, 4, 1, 2 },
+	/* GHOST    */ { 2, 0, 2, 2, 2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 4, 2, 2, 1, 2, 2 },
+	/* STEEL    */ { 2, 2, 2, 2, 2, 2, 4, 2, 2, 1, 2, 1, 1, 2, 1, 2, 4, 2, 2, 4, 2 },
+	/* MYSTERY  */ { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 },
+	/* FIRE     */ { 2, 2, 2, 2, 2, 2, 1, 4, 2, 4, 2, 1, 1, 4, 2, 2, 4, 1, 2, 2, 2 },
+	/* WATER    */ { 2, 2, 2, 2, 2, 4, 4, 2, 2, 2, 2, 4, 1, 1, 2, 2, 2, 1, 2, 2, 2 },
+	/* GRASS    */ { 2, 2, 2, 1, 1, 4, 4, 1, 2, 1, 2, 1, 4, 1, 2, 2, 2, 1, 2, 2, 2 },
+	/* ELECTRIC */ { 2, 2, 2, 4, 2, 0, 2, 2, 2, 2, 2, 2, 4, 1, 1, 2, 2, 1, 2, 2, 2 },
+	/* PSYCHIC  */ { 2, 2, 4, 2, 4, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 1, 2, 2, 0, 2, 2 },
+	/* ICE      */ { 2, 2, 2, 4, 2, 4, 2, 2, 2, 1, 2, 1, 1, 4, 2, 2, 1, 4, 2, 2, 2 },
+	/* DRAGON   */ { 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 2, 4, 2, 0, 2 },
+	/* DARK     */ { 2, 2, 1, 2, 2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 4, 2, 2, 1, 1, 2 },
+	/* FAIRY    */ { 2, 2, 4, 2, 1, 2, 2, 2, 2, 1, 2, 1, 2, 2, 2, 2, 2, 4, 4, 2, 2 },
+	/* STELLAR  */ { 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2 },
+};
+
+static int32_t ClampI32(int32_t v, int32_t lo, int32_t hi) {
+	if (v < lo) return lo;
+	if (v > hi) return hi;
+	return v;
+}
+
+static uint16_t EstimateLv50Hp(uint8_t baseHp, uint8_t invest) {
+	/* Lv50 formula: base + 60 + 15 (31 IV) + invest (0..32). */
+	return (uint16_t) (baseHp + 75u + invest);
+}
+
+static uint16_t EstimateLv50Stat(uint8_t baseStat, uint8_t invest, int naturePct) {
+	/* Lv50 formula: (base + 5 + 15 (31 IV) + invest) * naturePct / 100. */
+	uint32_t raw = (uint32_t) baseStat + 20u + invest;
+	return (uint16_t) ((raw * (uint32_t) naturePct) / 100u);
+}
+
+uint8_t PoketopiaAiTypeEffX4(uint8_t atkType, uint8_t defType1, uint8_t defType2) {
+	/* Guard: invalid or hidden types default to neutral 1x (4). */
+	if (atkType >= POKE_AI_NUM_TYPES || atkType == T_NONE || atkType == T_MYSTERY || atkType == T_STELLAR) {
+		return 4u;
+	}
+	if (defType1 == T_NONE || defType1 >= POKE_AI_NUM_TYPES || defType1 == T_MYSTERY) {
+		return 4u;
+	}
+
+	uint8_t e1 = sTypeChartX2[atkType][defType1];
+	uint8_t e2 = 2u;
+	if (defType2 != T_NONE && defType2 != defType1 && defType2 < POKE_AI_NUM_TYPES && defType2 != T_MYSTERY) {
+		e2 = sTypeChartX2[atkType][defType2];
+	}
+	/* Product of two x2 values yields exact x4 scale (0, 1, 2, 4, 8, 16). */
+	return (uint8_t) (e1 * e2);
+}
+
+void PoketopiaAiSetDefaultWeights(struct PoketopiaAiWeights* outWeights) {
+	if (!outWeights) {
+		return;
+	}
+	memset(outWeights, 0, sizeof(*outWeights));
+	outWeights->expectedWeightPct = 65;
+	outWeights->worstCaseWeightPct = 35;
+	outWeights->oppTopK = 5;
+	outWeights->oppDiversityPenalty = 45;
+
+	outWeights->leadDamageWeight = 120;
+	outWeights->leadSpeedWeight = 38;
+	outWeights->leadDisruptWeight = 30;
+
+	outWeights->sharedWeaknessAllPenalty = 95;
+	outWeights->sharedWeaknessMostPenalty = 35;
+	outWeights->defensiveResistBonus = 22;
+	outWeights->offenseWallStuckPenalty = 75;
+	outWeights->offenseCoverageBonus = 20;
+	outWeights->physSpecSkewPenalty = 20;
+
+	outWeights->selfComboFullWeight = 115;
+	outWeights->selfComboLeadBonusPct = 45;
+	outWeights->selfComboOrphanPenalty = 110;
+	outWeights->comboDisruptDampenPct = 45;
+	outWeights->comboAntiDisruptRestorePct = 65;
+
+	outWeights->noSpeedAnswerPenalty = 55;
+	outWeights->speedControlMatchBonus = 28;
+
+	outWeights->rosterHintBonus = 18;
+
+	outWeights->singlesDeadDoublesMovePenalty = 40;
+	outWeights->singlesLeadMatchupWeight = 130;
+}
+
+/* -------------------------------------------------------------------------
+ * TSV loaders (strict tab parsing, resilient against missing optional files)
+ * ------------------------------------------------------------------------- */
+
+static void StripLineEnding(char* s) {
+	size_t n = strlen(s);
+	while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r')) {
+		s[--n] = '\0';
+	}
+}
+
+static bool LoadMovesMeta(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return false;
+	}
+	char line[256];
+	uint32_t loaded = 0;
+	while (fgets(line, sizeof(line), fp)) {
+		unsigned id = 0, type = 0, cat = 0, power = 0, acc = 0, target = 0;
+		int prio = 0;
+		unsigned long long flags = 0;
+		if (sscanf(line, "%u\t%u\t%u\t%u\t%u\t%d\t%u\t%llx",
+				&id, &type, &cat, &power, &acc, &prio, &target, &flags) == 8) {
+			if (id < POKE_AI_MAX_MOVES_CAP) {
+				struct PoketopiaAiMoveMeta* m = &db->moves[id];
+				m->valid = 1u;
+				m->type = (uint8_t) type;
+				m->category = (uint8_t) cat;
+				m->power = (uint8_t) (power > 255u ? 255u : power);
+				m->accuracy = (uint8_t) (acc > 100u ? 100u : acc);
+				m->priority = (int8_t) ClampI32(prio, -7, 7);
+				m->targetKind = (uint8_t) target;
+				m->flags = (uint64_t) flags;
+				loaded++;
+			}
+		}
+	}
+	fclose(fp);
+	return loaded > 0;
+}
+
+static bool LoadAbilitiesMeta(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return false;
+	}
+	char line[128];
+	while (fgets(line, sizeof(line), fp)) {
+		unsigned id = 0, immType = 0;
+		unsigned long long flags = 0;
+		if (sscanf(line, "%u\t%llx\t%u", &id, &flags, &immType) == 3) {
+			if (id < POKE_AI_MAX_ABILITIES_CAP) {
+				db->abilities[id].valid = 1u;
+				db->abilities[id].flags = (uint64_t) flags;
+				db->abilities[id].immuneType = (uint8_t) immType;
+			}
+		}
+	}
+	fclose(fp);
+	return true;
+}
+
+static bool LoadItemsMeta(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return false;
+	}
+	char line[128];
+	while (fgets(line, sizeof(line), fp)) {
+		unsigned id = 0;
+		unsigned flags = 0;
+		if (sscanf(line, "%u\t%x", &id, &flags) == 2) {
+			if (id < POKE_AI_MAX_ITEMS_CAP) {
+				db->items[id].valid = 1u;
+				db->items[id].flags = (uint32_t) flags;
+			}
+		}
+	}
+	fclose(fp);
+	return true;
+}
+
+static bool LoadSpeciesMeta(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return false;
+	}
+	char line[512];
+	uint32_t loaded = 0;
+	while (fgets(line, sizeof(line), fp)) {
+		unsigned id = 0, t1 = 0, t2 = 0, hp = 0, atk = 0, dfn = 0, spa = 0, spd = 0, spe = 0;
+		unsigned ab0 = 0, ab1 = 0, ab2 = 0, canEvo = 0;
+		unsigned long long rflags = 0;
+		unsigned iaff = 0;
+		char scoresBuf[128];
+		scoresBuf[0] = '\0';
+		int n = sscanf(line,
+			"%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%u\t%llx\t%x\t%127s",
+			&id, &t1, &t2, &hp, &atk, &dfn, &spa, &spd, &spe,
+			&ab0, &ab1, &ab2, &canEvo, &rflags, &iaff, scoresBuf);
+		if (n == 16 && id < POKE_AI_MAX_SPECIES_CAP) {
+			struct PoketopiaAiSpeciesMeta* sp = &db->species[id];
+			sp->valid = 1u;
+			sp->type1 = (uint8_t) t1;
+			sp->type2 = (uint8_t) t2;
+			sp->baseStats[0] = (uint8_t) hp;
+			sp->baseStats[1] = (uint8_t) atk;
+			sp->baseStats[2] = (uint8_t) dfn;
+			sp->baseStats[3] = (uint8_t) spa;
+			sp->baseStats[4] = (uint8_t) spd;
+			sp->baseStats[5] = (uint8_t) spe;
+			sp->abilities[0] = (uint16_t) ab0;
+			sp->abilities[1] = (uint16_t) ab1;
+			sp->abilities[2] = (uint16_t) ab2;
+			sp->canEvolve = (uint8_t) canEvo;
+			sp->roleFlags = (uint64_t) rflags;
+			sp->itemAffFlags = (uint32_t) iaff;
+
+			/* Parse 12 comma-separated 0..100 role scores. */
+			char* p = scoresBuf;
+			for (int k = 0; k < POKE_AI_RS_COUNT && p && *p; ++k) {
+				char* endp = NULL;
+				long val = strtol(p, &endp, 10);
+				sp->roleScores[k] = (uint8_t) ClampI32((int32_t) val, 0, 100);
+				if (endp && *endp == ',') {
+					p = endp + 1;
+				} else {
+					break;
+				}
+			}
+			loaded++;
+		}
+	}
+	fclose(fp);
+	return loaded > 0;
+}
+
+static void LoadMetaOverrides(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return;
+	}
+	char line[384];
+	while (fgets(line, sizeof(line), fp)) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#') {
+			continue;
+		}
+		if (strncmp(line, "MON\t", 4) == 0) {
+			unsigned sid = 0;
+			int bonus = 0;
+			unsigned long long extraFlags = 0;
+			char movesBuf[128];
+			movesBuf[0] = '\0';
+			int n = sscanf(line + 4, "%u\t%d\t%llx\t%127s", &sid, &bonus, &extraFlags, movesBuf);
+			if (n >= 3 && sid < POKE_AI_MAX_SPECIES_CAP && db->species[sid].valid) {
+				struct PoketopiaAiSpeciesMeta* sp = &db->species[sid];
+				sp->metaThreatBonus = (int8_t) ClampI32(bonus, -40, 60);
+				sp->metaExtraRoleFlags |= (uint64_t) extraFlags;
+				sp->metaMoveCount = 0;
+				if (n == 4) {
+					char* p = movesBuf;
+					while (p && *p && sp->metaMoveCount < POKE_AI_MAX_MOVES) {
+						char* endp = NULL;
+						unsigned long mid = strtoul(p, &endp, 10);
+						if (mid > 0 && mid < POKE_AI_MAX_MOVES_CAP) {
+							sp->metaMoves[sp->metaMoveCount++] = (uint16_t) mid;
+						}
+						if (endp && *endp == ',') {
+							p = endp + 1;
+						} else {
+							break;
+						}
+					}
+				}
+			}
+		} else if (strncmp(line, "PAIR\t", 5) == 0 && db->pairOverrideCount < POKE_AI_MAX_PAIR_OVERRIDES) {
+			unsigned s1 = 0, s2 = 0;
+			int bonus = 0;
+			char tag[32];
+			tag[0] = '\0';
+			if (sscanf(line + 5, "%u\t%u\t%d\t%31s", &s1, &s2, &bonus, tag) >= 3) {
+				struct PoketopiaAiPairOverride* po = &db->pairOverrides[db->pairOverrideCount++];
+				po->speciesA = (uint16_t) s1;
+				po->speciesB = (uint16_t) s2;
+				po->bonus = (int16_t) ClampI32(bonus, -60, 100);
+				snprintf(po->tag, sizeof(po->tag), "%s", tag);
+			}
+		}
+	}
+	fclose(fp);
+}
+
+static void LoadWeightsConfig(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return;
+	}
+	char line[256];
+	struct PoketopiaAiWeights* w = &db->weights;
+	while (fgets(line, sizeof(line), fp)) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#') {
+			continue;
+		}
+		char key[64];
+		int val = 0;
+		if (sscanf(line, "%63s\t%d", key, &val) != 2) {
+			continue;
+		}
+		if (strcmp(key, "expected_weight_pct") == 0) w->expectedWeightPct = ClampI32(val, 0, 100);
+		else if (strcmp(key, "worst_case_weight_pct") == 0) w->worstCaseWeightPct = ClampI32(val, 0, 100);
+		else if (strcmp(key, "opp_top_k") == 0) w->oppTopK = ClampI32(val, 1, (int32_t) POKE_AI_MAX_OPP_TOP_K);
+		else if (strcmp(key, "opp_diversity_penalty") == 0) w->oppDiversityPenalty = val;
+		else if (strcmp(key, "lead_damage_weight") == 0) w->leadDamageWeight = val;
+		else if (strcmp(key, "lead_speed_weight") == 0) w->leadSpeedWeight = val;
+		else if (strcmp(key, "lead_disrupt_weight") == 0) w->leadDisruptWeight = val;
+		else if (strcmp(key, "shared_weakness_all_penalty") == 0) w->sharedWeaknessAllPenalty = val;
+		else if (strcmp(key, "shared_weakness_most_penalty") == 0) w->sharedWeaknessMostPenalty = val;
+		else if (strcmp(key, "defensive_resist_bonus") == 0) w->defensiveResistBonus = val;
+		else if (strcmp(key, "offense_wall_stuck_penalty") == 0) w->offenseWallStuckPenalty = val;
+		else if (strcmp(key, "offense_coverage_bonus") == 0) w->offenseCoverageBonus = val;
+		else if (strcmp(key, "phys_spec_skew_penalty") == 0) w->physSpecSkewPenalty = val;
+		else if (strcmp(key, "self_combo_full_weight") == 0) w->selfComboFullWeight = val;
+		else if (strcmp(key, "self_combo_lead_bonus_pct") == 0) w->selfComboLeadBonusPct = val;
+		else if (strcmp(key, "self_combo_orphan_penalty") == 0) w->selfComboOrphanPenalty = val;
+		else if (strcmp(key, "combo_disrupt_dampen_pct") == 0) w->comboDisruptDampenPct = val;
+		else if (strcmp(key, "combo_anti_disrupt_restore_pct") == 0) w->comboAntiDisruptRestorePct = val;
+		else if (strcmp(key, "no_speed_answer_penalty") == 0) w->noSpeedAnswerPenalty = val;
+		else if (strcmp(key, "speed_control_match_bonus") == 0) w->speedControlMatchBonus = val;
+		else if (strcmp(key, "roster_hint_bonus") == 0) w->rosterHintBonus = val;
+		else if (strcmp(key, "singles_dead_doubles_move_penalty") == 0) w->singlesDeadDoublesMovePenalty = val;
+		else if (strcmp(key, "singles_lead_matchup_weight") == 0) w->singlesLeadMatchupWeight = val;
+	}
+	fclose(fp);
+}
+
+bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bool loadOverrides) {
+	/* Guard: require valid destination and assets directory path. */
+	if (!db || !assetsDir || !assetsDir[0]) {
+		return false;
+	}
+	memset(db, 0, sizeof(*db));
+	PoketopiaAiSetDefaultWeights(&db->weights);
+
+	/* Allocate dense lookup tables on host heap (roughly ~220 KB total). */
+	db->moves = calloc(POKE_AI_MAX_MOVES_CAP, sizeof(*db->moves));
+	db->abilities = calloc(POKE_AI_MAX_ABILITIES_CAP, sizeof(*db->abilities));
+	db->items = calloc(POKE_AI_MAX_ITEMS_CAP, sizeof(*db->items));
+	db->species = calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(*db->species));
+	if (!db->moves || !db->abilities || !db->items || !db->species) {
+		PoketopiaAiDbDeinit(db);
+		return false;
+	}
+
+	char path[512];
+	snprintf(path, sizeof(path), "%s/moves_ai_meta.tsv", assetsDir);
+	bool movesOk = LoadMovesMeta(db, path);
+	snprintf(path, sizeof(path), "%s/abilities_ai_meta.tsv", assetsDir);
+	LoadAbilitiesMeta(db, path);
+	snprintf(path, sizeof(path), "%s/items_ai_meta.tsv", assetsDir);
+	LoadItemsMeta(db, path);
+	snprintf(path, sizeof(path), "%s/species_battle_meta.tsv", assetsDir);
+	bool speciesOk = LoadSpeciesMeta(db, path);
+
+	if (!movesOk || !speciesOk) {
+		PoketopiaAiDbDeinit(db);
+		return false;
+	}
+
+	if (loadOverrides) {
+		snprintf(path, sizeof(path), "%s/meta_overrides.tsv", assetsDir);
+		LoadMetaOverrides(db, path);
+	}
+	snprintf(path, sizeof(path), "%s/weights_config.tsv", assetsDir);
+	LoadWeightsConfig(db, path);
+
+	db->loaded = true;
+	return true;
+}
+
+void PoketopiaAiDbDeinit(struct PoketopiaAiDatabase* db) {
+	if (!db) {
+		return;
+	}
+	free(db->moves);
+	free(db->abilities);
+	free(db->items);
+	free(db->species);
+	memset(db, 0, sizeof(*db));
+}
+
+/* -------------------------------------------------------------------------
+ * Internal working profiles for self (full data) and opponent (public data)
+ * ------------------------------------------------------------------------- */
+
+struct SelfMonProfile {
+	bool valid;
+	uint16_t species;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t teraType;
+	uint8_t immuneType;
+	uint16_t stats[6]; /* HP, Atk, Def, SpA, SpD, Spe */
+	uint16_t moves[POKE_AI_MAX_MOVES];
+	uint64_t moveFlags;
+	uint64_t abilityFlags;
+	uint32_t itemFlags;
+	uint64_t speciesRoleFlags;
+	uint8_t atkMoveCount;
+	uint8_t physMoveCount;
+	uint8_t specMoveCount;
+	uint8_t deadDoublesMoveCount;
+	int32_t orphanPenalty;
+	int32_t baseQuality;
+};
+
+struct OppMonProfile {
+	bool valid;
+	uint16_t species;
+	uint8_t type1;
+	uint8_t type2;
+	bool typeHidden;
+	uint8_t immuneTypeLikely; /* Only set if all non-zero abilities share an immunity (e.g. Levitate-only) */
+	uint16_t estHp;
+	uint16_t estAtk;
+	uint16_t estDef;
+	uint16_t estSpA;
+	uint16_t estSpD;
+	uint16_t estSpeFast;
+	uint16_t estSpeMid;
+	uint16_t estSpeSlow;
+	uint64_t roleFlags;
+	uint32_t itemAffFlags;
+	uint8_t roleScores[POKE_AI_RS_COUNT];
+	uint16_t projMoves[POKE_AI_MAX_MOVES];
+	uint8_t projMoveCount;
+	int32_t contextThreat;
+	int32_t complementScore;
+	int32_t baseQuality;
+};
+
+struct PairEdge {
+	int32_t score;
+	uint32_t comboMask;
+	bool leadPreferred;
+};
+
+struct SelectionPlan {
+	uint8_t indices[POKE_AI_MAX_PARTY];
+	uint8_t count;
+};
+
+struct RosterContext {
+	const struct PoketopiaAiDatabase* db;
+	const struct PoketopiaAiSelectRequest* req;
+	uint8_t pickCount;
+	bool isDoubles;
+
+	struct SelfMonProfile self[POKE_AI_MAX_PARTY];
+	struct OppMonProfile opp[POKE_AI_MAX_PARTY];
+
+	/* Directed synergy selfEdge[i][j] (sum of [i][j] and [j][i] represents unordered pair). */
+	struct PairEdge selfEdge[POKE_AI_MAX_PARTY][POKE_AI_MAX_PARTY];
+	struct PairEdge oppEdge[POKE_AI_MAX_PARTY][POKE_AI_MAX_PARTY];
+
+	uint32_t detectedSelfComboMask;
+	uint32_t detectedOppComboMask;
+
+	struct PoketopiaAiOppPlanSummary oppPlans[POKE_AI_MAX_OPP_TOP_K];
+	uint8_t oppPlanCount;
+};
+
+static const struct PoketopiaAiSpeciesMeta* GetSpeciesMeta(const struct PoketopiaAiDatabase* db, uint16_t species) {
+	if (species == 0 || species >= POKE_AI_MAX_SPECIES_CAP || !db->species[species].valid) {
+		return NULL;
+	}
+	return &db->species[species];
+}
+
+static const struct PoketopiaAiMoveMeta* GetMoveMeta(const struct PoketopiaAiDatabase* db, uint16_t move) {
+	if (move == 0 || move >= POKE_AI_MAX_MOVES_CAP || !db->moves[move].valid) {
+		return NULL;
+	}
+	return &db->moves[move];
+}
+
+static const struct PoketopiaAiAbilityMeta* GetAbilityMeta(const struct PoketopiaAiDatabase* db, uint16_t ability) {
+	if (ability == 0 || ability >= POKE_AI_MAX_ABILITIES_CAP || !db->abilities[ability].valid) {
+		return NULL;
+	}
+	return &db->abilities[ability];
+}
+
+static uint32_t GetItemFlags(const struct PoketopiaAiDatabase* db, uint16_t item) {
+	if (item == 0 || item >= POKE_AI_MAX_ITEMS_CAP || !db->items[item].valid) {
+		return 0u;
+	}
+	return db->items[item].flags;
+}
+
+static int32_t LookupPairOverrideBonus(const struct PoketopiaAiDatabase* db, uint16_t sA, uint16_t sB) {
+	for (uint16_t i = 0; i < db->pairOverrideCount; ++i) {
+		const struct PoketopiaAiPairOverride* po = &db->pairOverrides[i];
+		if ((po->speciesA == sA && po->speciesB == sB) || (po->speciesA == sB && po->speciesB == sA)) {
+			return po->bonus;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Computes an approximate Lv50 damage percentage (0..160) from a concrete move
+ * against a defender profile, accounting for STAB, type chart, immunity, and item/ability scaling.
+ */
+static int32_t CalcDamagePct(
+	uint8_t moveType,
+	uint8_t moveCat,
+	uint8_t movePower,
+	uint8_t atkType1,
+	uint8_t atkType2,
+	uint16_t atkStat,
+	uint64_t atkAbFlags,
+	uint32_t atkItemFlags,
+	uint8_t defType1,
+	uint8_t defType2,
+	uint8_t defImmuneType,
+	uint16_t defHp,
+	uint16_t defStat,
+	uint64_t defAbFlags,
+	uint32_t defItemFlags) {
+	/* Guard: status/none moves or zero-power/zero-stat entries deal no direct damage. */
+	if (moveCat == POKE_AI_CAT_NONE || moveCat == POKE_AI_CAT_STATUS || movePower == 0 || defHp == 0 || defStat == 0) {
+		return 0;
+	}
+	if (defImmuneType != T_NONE && moveType == defImmuneType) {
+		return 0;
+	}
+
+	uint8_t effX4 = PoketopiaAiTypeEffX4(moveType, defType1, defType2);
+	if (effX4 == 0) {
+		return 0;
+	}
+
+	uint32_t effAtk = atkStat;
+	uint32_t effDef = defStat;
+
+	/* Apply common battle stat modifiers conservatively. */
+	if (atkAbFlags & POKE_AI_AFLAG_OFFENSIVE_BOOST) {
+		effAtk = (effAtk * 125u) / 100u;
+	}
+	if (moveCat == POKE_AI_CAT_PHYSICAL && (atkItemFlags & POKE_AI_IFLAG_CHOICE_BAND)) {
+		effAtk = (effAtk * 150u) / 100u;
+	} else if (moveCat == POKE_AI_CAT_SPECIAL && (atkItemFlags & POKE_AI_IFLAG_CHOICE_SPECS)) {
+		effAtk = (effAtk * 150u) / 100u;
+	} else if (atkItemFlags & POKE_AI_IFLAG_LIFE_ORB) {
+		effAtk = (effAtk * 130u) / 100u;
+	}
+
+	if (moveCat == POKE_AI_CAT_SPECIAL && (defItemFlags & POKE_AI_IFLAG_ASSAULT_VEST)) {
+		effDef = (effDef * 150u) / 100u;
+	}
+	if (defItemFlags & POKE_AI_IFLAG_EVIOLITE) {
+		effDef = (effDef * 150u) / 100u;
+	}
+	if (defAbFlags & POKE_AI_AFLAG_DEFENSIVE_TRAIT) {
+		effDef = (effDef * 118u) / 100u;
+	}
+
+	/* Standard Lv50 base damage formula: (((22 * power * A / D) / 50) + 2). */
+	uint32_t dmg = ((22u * (uint32_t) movePower * effAtk) / (effDef > 0u ? effDef : 1u)) / 50u + 2u;
+	if (moveType != T_NONE && (moveType == atkType1 || moveType == atkType2)) {
+		dmg = (dmg * 3u) / 2u;
+	}
+	dmg = (dmg * (uint32_t) effX4) / 4u;
+
+	int32_t pct = (int32_t) ((dmg * 100u) / (uint32_t) defHp);
+	return ClampI32(pct, 0, 160);
+}
+
+/*
+ * Computes best expected damage percentage from AI mon s against opponent mon o,
+ * returning both best direct damage and whether a spread attack is available.
+ */
+static int32_t BestSelfAttackPct(const struct RosterContext* ctx, uint8_t sIdx, uint8_t oIdx) {
+	const struct SelfMonProfile* s = &ctx->self[sIdx];
+	const struct OppMonProfile* o = &ctx->opp[oIdx];
+	int32_t best = 0;
+
+	for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
+		const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(ctx->db, s->moves[m]);
+		if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS) {
+			continue;
+		}
+		uint8_t power = mm->power;
+		/* Treat variable-power signature attacks (e.g. Low Kick, Gyro Ball, Stored Power) as moderate base power. */
+		if (power == 0) {
+			power = (mm->flags & POKE_AI_MFLAG_STORED_POWER) ? 40u : 70u;
+		}
+		if (mm->flags & POKE_AI_MFLAG_MULTI_HIT) {
+			power = (uint8_t) ClampI32((int32_t) power * 3, 40, 130);
+		}
+		if (mm->flags & POKE_AI_MFLAG_ALWAYS_CRIT) {
+			power = (uint8_t) ClampI32(((int32_t) power * 3) / 2, 40, 150);
+		}
+		if (ctx->isDoubles && (mm->flags & POKE_AI_MFLAG_SPREAD_ATK)) {
+			/* Doubles spread modifier 0.75x per target, slightly boosted for dual-target pressure. */
+			power = (uint8_t) ((power * 85u) / 100u);
+		}
+
+		uint16_t atkStat = (mm->category == POKE_AI_CAT_PHYSICAL) ? s->stats[1] : s->stats[3];
+		uint16_t defStat = (mm->category == POKE_AI_CAT_PHYSICAL) ? o->estDef : o->estSpD;
+		int32_t pct = CalcDamagePct(
+			mm->type, mm->category, power,
+			s->type1, s->type2, atkStat, s->abilityFlags, s->itemFlags,
+			o->type1, o->type2, o->immuneTypeLikely, o->estHp, defStat, 0ULL,
+			(o->itemAffFlags & POKE_AI_IFLAG_EVIOLITE));
+		if (pct > best) {
+			best = pct;
+		}
+	}
+	return best;
+}
+
+/*
+ * Computes expected offensive pressure from opponent mon o against AI mon s
+ * using ONLY public species info (+ optional meta_overrides representative moves).
+ */
+static int32_t BestOppPublicAttackPct(const struct RosterContext* ctx, uint8_t oIdx, uint8_t sIdx) {
+	const struct OppMonProfile* o = &ctx->opp[oIdx];
+	const struct SelfMonProfile* s = &ctx->self[sIdx];
+	int32_t best = 0;
+
+	/* First evaluate representative moves if provided by meta_overrides.tsv. */
+	for (uint8_t m = 0; m < o->projMoveCount; ++m) {
+		const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(ctx->db, o->projMoves[m]);
+		if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS) {
+			continue;
+		}
+		uint8_t power = mm->power > 0 ? mm->power : 75u;
+		if (mm->flags & POKE_AI_MFLAG_MULTI_HIT) {
+			power = (uint8_t) ClampI32((int32_t) power * 3, 45, 130);
+		}
+		if (mm->flags & POKE_AI_MFLAG_ALWAYS_CRIT) {
+			power = (uint8_t) ClampI32(((int32_t) power * 3) / 2, 45, 150);
+		}
+		uint16_t atkStat = (mm->category == POKE_AI_CAT_PHYSICAL) ? o->estAtk : o->estSpA;
+		uint16_t defStat = (mm->category == POKE_AI_CAT_PHYSICAL) ? s->stats[2] : s->stats[4];
+		int32_t pct = CalcDamagePct(
+			mm->type, mm->category, power,
+			o->type1, o->type2, atkStat, 0ULL, 0u,
+			s->type1, s->type2, s->immuneType, s->stats[0], defStat,
+			s->abilityFlags, s->itemFlags);
+		if (pct > best) {
+			best = pct;
+		}
+	}
+
+	/* Always also evaluate generic STAB attacks from public types (covers 100% of minors). */
+	uint8_t stabCat = (o->estAtk >= o->estSpA) ? POKE_AI_CAT_PHYSICAL : POKE_AI_CAT_SPECIAL;
+	uint16_t atkStat = (stabCat == POKE_AI_CAT_PHYSICAL) ? o->estAtk : o->estSpA;
+	uint16_t defStat = (stabCat == POKE_AI_CAT_PHYSICAL) ? s->stats[2] : s->stats[4];
+
+	if (!o->typeHidden) {
+		uint8_t types[2] = { o->type1, o->type2 };
+		for (int t = 0; t < 2; ++t) {
+			if (types[t] == T_NONE || (t == 1 && types[1] == types[0])) {
+				continue;
+			}
+			int32_t pct = CalcDamagePct(
+				types[t], stabCat, 85u,
+				o->type1, o->type2, atkStat, 0ULL, 0u,
+				s->type1, s->type2, s->immuneType, s->stats[0], defStat,
+				s->abilityFlags, s->itemFlags);
+			if (pct > best) {
+				best = pct;
+			}
+		}
+	} else {
+		/* Hidden-type mon (e.g. Arceus): neutral STAB estimate so AI neither ignores nor cheats. */
+		int32_t pct = CalcDamagePct(
+			T_NONE, stabCat, 90u,
+			T_NONE, T_NONE, atkStat, 0ULL, 0u,
+			s->type1, s->type2, T_NONE, s->stats[0], defStat,
+			s->abilityFlags, s->itemFlags);
+		pct = (pct * 135) / 100;
+		if (pct > best) {
+			best = pct;
+		}
+	}
+	return best;
+}
+
+/* -------------------------------------------------------------------------
+ * Stage 1: Analyze AI's own 6-mon roster & detect exact 6x6 combo synergy
+ * ------------------------------------------------------------------------- */
+
+static void AnalyzeSelfParty(struct RosterContext* ctx) {
+	const struct PoketopiaAiSelectRequest* req = ctx->req;
+	const struct PoketopiaAiDatabase* db = ctx->db;
+
+	for (uint8_t i = 0; i < req->selfCount && i < POKE_AI_MAX_PARTY; ++i) {
+		const struct PoketopiaAiMonFull* src = &req->selfParty[i];
+		struct SelfMonProfile* dst = &ctx->self[i];
+		if (src->species == 0) {
+			continue;
+		}
+		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMeta(db, src->species);
+		dst->valid = true;
+		dst->species = src->species;
+		dst->teraType = src->teraType;
+		dst->type1 = (src->type1 != T_NONE) ? src->type1 : (sp ? sp->type1 : T_NORMAL);
+		dst->type2 = (src->type2 != T_NONE) ? src->type2 : (sp ? sp->type2 : dst->type1);
+		dst->speciesRoleFlags = sp ? sp->roleFlags : 0ULL;
+
+		/* Fill stats from runtime truth, falling back to Lv50 estimate if zero. */
+		for (int st = 0; st < 6; ++st) {
+			if (src->stats[st] > 0) {
+				dst->stats[st] = src->stats[st];
+			} else if (sp) {
+				dst->stats[st] = (st == 0)
+					? EstimateLv50Hp(sp->baseStats[0], 16u)
+					: EstimateLv50Stat(sp->baseStats[st], 16u, 100);
+			} else {
+				dst->stats[st] = 100u;
+			}
+		}
+
+		const struct PoketopiaAiAbilityMeta* am = GetAbilityMeta(db, src->ability);
+		if (am) {
+			dst->abilityFlags = am->flags;
+			dst->immuneType = am->immuneType;
+		}
+		dst->itemFlags = GetItemFlags(db, src->item);
+		if (dst->itemFlags & POKE_AI_IFLAG_AIR_BALLOON) {
+			dst->immuneType = T_GROUND;
+		}
+
+		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
+			dst->moves[m] = src->moves[m];
+			const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(db, src->moves[m]);
+			if (!mm) {
+				continue;
+			}
+			dst->moveFlags |= mm->flags;
+			if (mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS) {
+				dst->atkMoveCount++;
+				if (mm->category == POKE_AI_CAT_PHYSICAL) dst->physMoveCount++;
+				else dst->specMoveCount++;
+			}
+			if (mm->flags & (POKE_AI_MFLAG_REDIRECT | POKE_AI_MFLAG_WIDE_GUARD | POKE_AI_MFLAG_QUICK_GUARD | POKE_AI_MFLAG_ALLY_BOOST)) {
+				dst->deadDoublesMoveCount++;
+			}
+		}
+
+		/* Base intrinsic strength so high-BST sweepers edge out weak filler slots. */
+		int32_t offMax = (dst->stats[1] > dst->stats[3]) ? (int32_t) dst->stats[1] : (int32_t) dst->stats[3];
+		int32_t bulk = ((int32_t) dst->stats[0] * ((int32_t) dst->stats[2] + (int32_t) dst->stats[4])) / 600;
+		dst->baseQuality = (offMax / 4) + (bulk / 5);
+
+		/* Compute orphan dependency for combo-reliant pieces. */
+		if (dst->abilityFlags & POKE_AI_AFLAG_COMMANDER) {
+			dst->orphanPenalty = 135;
+		} else if (dst->abilityFlags & POKE_AI_AFLAG_NEGATIVE_ABILITY) {
+			dst->orphanPenalty = 85;
+		} else if (dst->atkMoveCount <= 1 && (dst->moveFlags & (POKE_AI_MFLAG_SIMPLE_BEAM | POKE_AI_MFLAG_ABILITY_SWAP | POKE_AI_MFLAG_BEAT_UP | POKE_AI_MFLAG_REDIRECT | POKE_AI_MFLAG_ALLY_BOOST))) {
+			dst->orphanPenalty = 65;
+		} else if (dst->stats[5] <= 75 && !(dst->moveFlags & (POKE_AI_MFLAG_PRIORITY_ATK | POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_FAKE_OUT))) {
+			/* Slow sweeper only penalizes if a Trick Room setter exists on the roster. */
+			dst->orphanPenalty = 35;
+		}
+	}
+
+	/* Build exact 6x6 self combo edges across all 16 structural categories. */
+	for (uint8_t i = 0; i < req->selfCount && i < POKE_AI_MAX_PARTY; ++i) {
+		const struct SelfMonProfile* a = &ctx->self[i];
+		if (!a->valid) continue;
+		for (uint8_t j = 0; j < req->selfCount && j < POKE_AI_MAX_PARTY; ++j) {
+			const struct SelfMonProfile* b = &ctx->self[j];
+			if (i == j || !b->valid) continue;
+
+			struct PairEdge* e = &ctx->selfEdge[i][j];
+			bool aFaster = (a->stats[5] >= b->stats[5]);
+
+			if (ctx->isDoubles) {
+				/* 1. Beat Up + Justified/Stamina/Rattled/Rage Fist (Whimsicott+Terrakion, Maushold+Annihilape, minors). */
+				if ((a->moveFlags & POKE_AI_MFLAG_BEAT_UP)
+					&& ((b->abilityFlags & POKE_AI_AFLAG_JUSTIFIED_LIKE) || (b->moveFlags & POKE_AI_MFLAG_RAGE_FIST))) {
+					e->score += aFaster ? 100 : 50;
+					e->comboMask |= POKE_AI_COMBO_BEAT_UP;
+					e->leadPreferred = true;
+				}
+
+				/* 2. Guaranteed Crit + Anger Point. */
+				if ((a->moveFlags & POKE_AI_MFLAG_ALWAYS_CRIT) && (b->abilityFlags & POKE_AI_AFLAG_ANGER_POINT)) {
+					e->score += aFaster ? 95 : 50;
+					e->comboMask |= POKE_AI_COMBO_CRIT_ANGER;
+					e->leadPreferred = true;
+				}
+
+				/* 3. Self Weakness Policy / Steam Engine activation (exact move type vs ally weakness). */
+				if ((b->itemFlags & POKE_AI_IFLAG_WEAKNESS_POLICY) || (b->abilityFlags & POKE_AI_AFLAG_STEAM_ENGINE)) {
+					int32_t bestWp = 0;
+					for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
+						const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(db, a->moves[m]);
+						if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS || (mm->flags & POKE_AI_MFLAG_FAKE_OUT)) {
+							continue;
+						}
+						if (mm->targetKind != POKE_AI_MTARGET_SINGLE_FOE && mm->targetKind != POKE_AI_MTARGET_FOES_AND_ALLY) {
+							continue;
+						}
+						uint8_t eff = PoketopiaAiTypeEffX4(mm->type, b->type1, b->type2);
+						bool steamHit = (b->abilityFlags & POKE_AI_AFLAG_STEAM_ENGINE) && (mm->type == T_WATER || mm->type == T_FIRE);
+						bool wpHit = (b->itemFlags & POKE_AI_IFLAG_WEAKNESS_POLICY) && eff >= 8u;
+						if (steamHit || wpHit) {
+							bool lowChip = (mm->power > 0 && mm->power <= 65) || (mm->flags & POKE_AI_MFLAG_LOW_POW_WP_TRIGGER);
+							if (lowChip || steamHit) {
+								int32_t pts = 65;
+								if (aFaster || mm->priority >= 1) pts += 30;
+								if (mm->power <= 50) pts += 15;
+								if (steamHit && wpHit) pts += 25; /* Coalossal Steam Engine + WP */
+								if (pts > bestWp) bestWp = pts;
+							}
+						}
+					}
+					if (bestWp > 0) {
+						e->score += bestWp;
+						e->comboMask |= POKE_AI_COMBO_SELF_WP;
+						e->leadPreferred = true;
+					}
+				}
+
+				/* 4a. Simple Beam + Setup / Stored Power sweeper. */
+				if ((a->moveFlags & POKE_AI_MFLAG_SIMPLE_BEAM)
+					&& (b->moveFlags & (POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA | POKE_AI_MFLAG_SETUP_BULK))) {
+					int32_t pts = 85;
+					if (b->moveFlags & POKE_AI_MFLAG_STORED_POWER) pts += 30;
+					if (aFaster) pts += 15;
+					e->score += pts;
+					e->comboMask |= POKE_AI_COMBO_SIMPLE_BEAM;
+					e->leadPreferred = true;
+				}
+
+				/* 4b. Ability Swap / Neutralizing Gas + Negative Ability (Slaking / Regigigas / Archeops) or High-Value donor. */
+				if (((a->moveFlags & POKE_AI_MFLAG_ABILITY_SWAP) || (a->abilityFlags & POKE_AI_AFLAG_NEUTRALIZING_GAS))
+					&& (b->abilityFlags & POKE_AI_AFLAG_NEGATIVE_ABILITY)) {
+					e->score += 105;
+					e->comboMask |= POKE_AI_COMBO_ABILITY_SWAP;
+					e->leadPreferred = true;
+				} else if ((a->moveFlags & POKE_AI_MFLAG_ABILITY_SWAP)
+					&& ((a->abilityFlags & POKE_AI_AFLAG_HIGH_VALUE_SWAP) || (b->abilityFlags & POKE_AI_AFLAG_HIGH_VALUE_SWAP))) {
+					e->score += 70;
+					e->comboMask |= POKE_AI_COMBO_ABILITY_SWAP;
+					e->leadPreferred = true;
+				}
+
+				/* 5. Commander Duo (Dondozo + Tatsugiri). */
+				if ((a->speciesRoleFlags & POKE_AI_RFLAG_DONDOZO) && (b->abilityFlags & POKE_AI_AFLAG_COMMANDER)) {
+					e->score += 130;
+					e->comboMask |= POKE_AI_COMBO_COMMANDER;
+				}
+
+				/* 10. Redirection (Follow Me / Rage Powder) + Trick Room or Setup. */
+				if ((a->moveFlags & POKE_AI_MFLAG_REDIRECT)
+					&& (b->moveFlags & (POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA | POKE_AI_MFLAG_SETUP_BULK))) {
+					e->score += 75;
+					e->comboMask |= POKE_AI_COMBO_REDIRECT_SETUP;
+					e->leadPreferred = true;
+				}
+
+				/* 11. Fake Out + Speed Control / Setup. */
+				if ((a->moveFlags & POKE_AI_MFLAG_FAKE_OUT)
+					&& (b->moveFlags & (POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_TAILWIND | POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA))) {
+					e->score += 55;
+					e->comboMask |= POKE_AI_COMBO_FAKE_OUT_SETUP;
+					e->leadPreferred = true;
+				}
+
+				/* 13. Perish Song + Shadow Tag / Trap. */
+				if ((a->moveFlags & POKE_AI_MFLAG_PERISH_SONG)
+					&& ((b->abilityFlags & POKE_AI_AFLAG_SHADOW_TRAP) || (b->moveFlags & POKE_AI_MFLAG_TRAP))) {
+					e->score += 80;
+					e->comboMask |= POKE_AI_COMBO_PERISH_TRAP;
+					e->leadPreferred = true;
+				}
+
+				/* 14. Ally-hitting Spread Move (EQ/Surf/Discharge) + Telepathy / Type Immunity (or anti-synergy). */
+				if (a->moveFlags & POKE_AI_MFLAG_HITS_ALLY) {
+					for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
+						const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(db, a->moves[m]);
+						if (!mm || !(mm->flags & POKE_AI_MFLAG_HITS_ALLY) || mm->power < 55u) {
+							continue;
+						}
+						uint8_t eff = PoketopiaAiTypeEffX4(mm->type, b->type1, b->type2);
+						bool immune = (b->abilityFlags & POKE_AI_AFLAG_TELEPATHY)
+							|| (b->immuneType != T_NONE && b->immuneType == mm->type)
+							|| eff == 0u;
+						if (immune) {
+							e->score += 42;
+							e->comboMask |= POKE_AI_COMBO_SPREAD_IMMUNE;
+							break;
+						}
+					}
+				}
+
+				/* 16. Ally Boost (Coaching / Decorate / Helping Hand / After You) + strong sweeper. */
+				if ((a->moveFlags & POKE_AI_MFLAG_ALLY_BOOST) && b->baseQuality >= 45) {
+					e->score += 42;
+					e->comboMask |= POKE_AI_COMBO_ALLY_BOOST;
+					e->leadPreferred = true;
+				}
+			}
+
+			/* --- Singles & Doubles shared structural combos --- */
+
+			/* 6. Trick Room setter + slow high-offense sweeper. */
+			if ((a->moveFlags & POKE_AI_MFLAG_TRICK_ROOM) && b->stats[5] <= 85u
+				&& (b->stats[1] >= 120u || b->stats[3] >= 120u)) {
+				int32_t trPts = ctx->isDoubles ? 78 : 55;
+				if (b->stats[5] <= 60u) trPts += 18;
+				e->score += trPts;
+				e->comboMask |= POKE_AI_COMBO_TRICK_ROOM;
+				if (ctx->isDoubles) e->leadPreferred = true;
+			}
+
+			/* 7. Tailwind setter + mid-to-fast attacker. */
+			if ((a->moveFlags & POKE_AI_MFLAG_TAILWIND) && b->stats[5] >= 80u
+				&& (b->stats[1] >= 120u || b->stats[3] >= 120u)) {
+				int32_t twPts = ctx->isDoubles ? 68 : 32;
+				if (a->abilityFlags & (POKE_AI_AFLAG_PRANKSTER | POKE_AI_AFLAG_GALE_WINGS)) twPts += 16;
+				e->score += twPts;
+				e->comboMask |= POKE_AI_COMBO_TAILWIND;
+				if (ctx->isDoubles) e->leadPreferred = true;
+			}
+
+			/* 8. Weather 4x (Sun, Rain, Sand, Snow) setter + abuser or matching STAB/move. */
+			bool sunPair = ((a->abilityFlags & POKE_AI_AFLAG_SUN_SETTER) || ((a->abilityFlags & POKE_AI_AFLAG_PRANKSTER) && (a->moveFlags & POKE_AI_MFLAG_WEATHER_SUN)))
+				&& ((b->abilityFlags & POKE_AI_AFLAG_SUN_ABUSER) || b->type1 == T_FIRE || b->type2 == T_FIRE);
+			bool rainPair = ((a->abilityFlags & POKE_AI_AFLAG_RAIN_SETTER) || ((a->abilityFlags & POKE_AI_AFLAG_PRANKSTER) && (a->moveFlags & POKE_AI_MFLAG_WEATHER_RAIN)))
+				&& ((b->abilityFlags & POKE_AI_AFLAG_RAIN_ABUSER) || b->type1 == T_WATER || b->type2 == T_WATER);
+			bool sandPair = (a->abilityFlags & POKE_AI_AFLAG_SAND_SETTER)
+				&& ((b->abilityFlags & POKE_AI_AFLAG_SAND_ABUSER) || b->type1 == T_ROCK || b->type2 == T_ROCK);
+			bool snowPair = (a->abilityFlags & POKE_AI_AFLAG_SNOW_SETTER)
+				&& ((b->abilityFlags & POKE_AI_AFLAG_SNOW_ABUSER) || b->type1 == T_ICE || b->type2 == T_ICE);
+			if (sunPair || rainPair || sandPair || snowPair) {
+				bool abilityAbuser = (sunPair && (b->abilityFlags & POKE_AI_AFLAG_SUN_ABUSER))
+					|| (rainPair && (b->abilityFlags & POKE_AI_AFLAG_RAIN_ABUSER))
+					|| (sandPair && (b->abilityFlags & POKE_AI_AFLAG_SAND_ABUSER))
+					|| (snowPair && (b->abilityFlags & POKE_AI_AFLAG_SNOW_ABUSER));
+				e->score += abilityAbuser ? 82 : 22;
+				e->comboMask |= POKE_AI_COMBO_WEATHER;
+				if (ctx->isDoubles && abilityAbuser) e->leadPreferred = true;
+			}
+
+			/* 9. Terrain 4x (Electric, Grassy, Psychic, Misty) setter + abuser. */
+			bool eTerrPair = (a->abilityFlags & POKE_AI_AFLAG_ETERR_SETTER)
+				&& ((b->abilityFlags & POKE_AI_AFLAG_ETERR_ABUSER) || b->type1 == T_ELECTRIC || b->type2 == T_ELECTRIC);
+			bool gTerrPair = (a->abilityFlags & POKE_AI_AFLAG_GTERR_SETTER)
+				&& ((b->abilityFlags & POKE_AI_AFLAG_GTERR_ABUSER) || b->type1 == T_GRASS || b->type2 == T_GRASS);
+			bool pTerrPair = (a->abilityFlags & POKE_AI_AFLAG_PTERR_SETTER)
+				&& ((b->moveFlags & POKE_AI_MFLAG_EXPANDING_FORCE) || b->type1 == T_PSYCHIC || b->type2 == T_PSYCHIC);
+			if (eTerrPair || gTerrPair || pTerrPair) {
+				int32_t tPts = 55;
+				if (pTerrPair && (b->moveFlags & POKE_AI_MFLAG_EXPANDING_FORCE)) tPts = 92;
+				else if (eTerrPair && (b->abilityFlags & POKE_AI_AFLAG_ETERR_ABUSER)) tPts = 75;
+				e->score += tPts;
+				e->comboMask |= POKE_AI_COMBO_TERRAIN;
+				if (ctx->isDoubles && tPts >= 75) e->leadPreferred = true;
+			}
+
+			/* 12. Screens + Setup sweeper. */
+			if ((a->moveFlags & POKE_AI_MFLAG_SCREENS)
+				&& (b->moveFlags & (POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA | POKE_AI_MFLAG_SETUP_BULK))) {
+				e->score += (a->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) ? 62 : 48;
+				e->comboMask |= POKE_AI_COMBO_SCREENS_SETUP;
+			}
+
+			/* 15. Pivot + Defensive Switch-in covering pivot's weakness. */
+			if ((a->moveFlags & POKE_AI_MFLAG_PIVOT) && (b->speciesRoleFlags & POKE_AI_RFLAG_WALL_BULKY)) {
+				int32_t covered = 0;
+				for (uint8_t atkT = 1; atkT < POKE_AI_NUM_TYPES; ++atkT) {
+					if (atkT == T_MYSTERY || atkT == T_STELLAR) continue;
+					if (PoketopiaAiTypeEffX4(atkT, a->type1, a->type2) >= 8u
+						&& (PoketopiaAiTypeEffX4(atkT, b->type1, b->type2) <= 2u || b->immuneType == atkT)) {
+						covered++;
+					}
+				}
+				if (covered >= 1) {
+					e->score += 24 + covered * 8;
+					e->comboMask |= POKE_AI_COMBO_PIVOT_CYCLE;
+				}
+			}
+
+			/* Optional pair override refinement. */
+			int32_t ov = LookupPairOverrideBonus(db, a->species, b->species);
+			if (ov > 0 && ctx->isDoubles) {
+				e->score += ov / 2;
+				e->comboMask |= POKE_AI_COMBO_PAIR_OVERRIDE;
+			}
+
+			ctx->detectedSelfComboMask |= e->comboMask;
+		}
+	}
+
+	/* Clear slow-sweeper orphan penalty if the roster does not contain any Trick Room setter. */
+	bool rosterHasTR = false;
+	for (uint8_t i = 0; i < req->selfCount && i < POKE_AI_MAX_PARTY; ++i) {
+		if (ctx->self[i].valid && (ctx->self[i].moveFlags & POKE_AI_MFLAG_TRICK_ROOM)) {
+			rosterHasTR = true;
+		}
+	}
+	if (!rosterHasTR) {
+		for (uint8_t i = 0; i < req->selfCount && i < POKE_AI_MAX_PARTY; ++i) {
+			if (ctx->self[i].orphanPenalty == 35) {
+				ctx->self[i].orphanPenalty = 0;
+			}
+		}
+	}
+}
+
+/* -------------------------------------------------------------------------
+ * Stage 2: Analyze opponent's 6-mon public preview & infer adoption context
+ * ------------------------------------------------------------------------- */
+
+static void AnalyzeOpponentParty(struct RosterContext* ctx) {
+	const struct PoketopiaAiSelectRequest* req = ctx->req;
+	const struct PoketopiaAiDatabase* db = ctx->db;
+
+	for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
+		const struct PoketopiaAiMonPublic* src = &req->oppParty[i];
+		struct OppMonProfile* dst = &ctx->opp[i];
+		if (src->species == 0) {
+			continue;
+		}
+		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMeta(db, src->species);
+		dst->valid = true;
+		dst->species = src->species;
+		dst->typeHidden = (src->typeDisplayPolicy == POKE_AI_POLICY_HIDDEN);
+		if (dst->typeHidden) {
+			/* Strictly treat hidden types as unknown neutral — never peek plate/memory type. */
+			dst->type1 = T_NONE;
+			dst->type2 = T_NONE;
+		} else {
+			dst->type1 = (src->type1 != T_NONE) ? src->type1 : (sp ? sp->type1 : T_NORMAL);
+			dst->type2 = (src->type2 != T_NONE) ? src->type2 : (sp ? sp->type2 : dst->type1);
+		}
+
+		if (sp) {
+			dst->estHp = EstimateLv50Hp(sp->baseStats[0], 16u);
+			dst->estAtk = EstimateLv50Stat(sp->baseStats[1], 24u, sp->baseStats[1] >= sp->baseStats[3] ? 105 : 100);
+			dst->estDef = EstimateLv50Stat(sp->baseStats[2], 12u, 100);
+			dst->estSpA = EstimateLv50Stat(sp->baseStats[3], 24u, sp->baseStats[3] > sp->baseStats[1] ? 105 : 100);
+			dst->estSpD = EstimateLv50Stat(sp->baseStats[4], 12u, 100);
+			dst->estSpeFast = EstimateLv50Stat(sp->baseStats[5], 32u, 110);
+			dst->estSpeMid = EstimateLv50Stat(sp->baseStats[5], 16u, 100);
+			dst->estSpeSlow = EstimateLv50Stat(sp->baseStats[5], 0u, 90);
+			dst->roleFlags = sp->roleFlags | sp->metaExtraRoleFlags;
+			dst->itemAffFlags = sp->itemAffFlags;
+			memcpy(dst->roleScores, sp->roleScores, sizeof(dst->roleScores));
+			dst->projMoveCount = sp->metaMoveCount;
+			memcpy(dst->projMoves, sp->metaMoves, sizeof(dst->projMoves));
+
+			/* Infer deterministic ability immunity only when ALL legal abilities share it (e.g. Levitate-only). */
+			uint8_t sharedImm = 0xFFu;
+			int validAbs = 0;
+			for (int a = 0; a < 3; ++a) {
+				if (sp->abilities[a] == 0) continue;
+				validAbs++;
+				const struct PoketopiaAiAbilityMeta* am = GetAbilityMeta(db, sp->abilities[a]);
+				uint8_t imm = am ? am->immuneType : T_NONE;
+				if (sharedImm == 0xFFu) sharedImm = imm;
+				else if (sharedImm != imm) sharedImm = T_NONE;
+			}
+			dst->immuneTypeLikely = (validAbs > 0 && sharedImm != 0xFFu) ? sharedImm : T_NONE;
+
+			int32_t offMax = (dst->estAtk > dst->estSpA) ? (int32_t) dst->estAtk : (int32_t) dst->estSpA;
+			int32_t bulk = ((int32_t) dst->estHp * ((int32_t) dst->estDef + (int32_t) dst->estSpD)) / 600;
+			dst->baseQuality = (offMax / 4) + (bulk / 5) + sp->metaThreatBonus;
+		} else {
+			dst->estHp = 155u;
+			dst->estAtk = 120u;
+			dst->estDef = 100u;
+			dst->estSpA = 120u;
+			dst->estSpD = 100u;
+			dst->estSpeFast = 130u;
+			dst->estSpeMid = 105u;
+			dst->estSpeSlow = 85u;
+			dst->baseQuality = 40;
+		}
+		dst->contextThreat = dst->baseQuality;
+	}
+
+	/* Infer opponent 6x6 adoption context (combo pairs across minors & staples alike). */
+	for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
+		const struct OppMonProfile* a = &ctx->opp[i];
+		if (!a->valid) continue;
+		for (uint8_t j = 0; j < req->oppCount && j < POKE_AI_MAX_PARTY; ++j) {
+			const struct OppMonProfile* b = &ctx->opp[j];
+			if (i == j || !b->valid) continue;
+
+			struct PairEdge* e = &ctx->oppEdge[i][j];
+			bool aFaster = (a->estSpeFast >= b->estSpeMid);
+
+			if (ctx->isDoubles) {
+				if ((a->roleFlags & POKE_AI_RFLAG_BEAT_UP_USER) && (b->roleFlags & POKE_AI_RFLAG_JUSTIFIED_TARGET) && aFaster) {
+					e->score += 75;
+					e->comboMask |= POKE_AI_COMBO_BEAT_UP;
+					e->leadPreferred = true;
+				}
+				if ((a->roleFlags & POKE_AI_RFLAG_CRIT_TRIGGER_USER) && (b->roleFlags & POKE_AI_RFLAG_ANGER_POINT_TARGET) && aFaster) {
+					e->score += 70;
+					e->comboMask |= POKE_AI_COMBO_CRIT_ANGER;
+					e->leadPreferred = true;
+				}
+				if ((a->roleFlags & POKE_AI_RFLAG_WP_TRIGGER_USER) && (b->roleFlags & POKE_AI_RFLAG_WP_RECEIVER) && aFaster
+					&& b->roleScores[POKE_AI_RS_WP_TARGET] >= 65u) {
+					e->score += 48;
+					e->comboMask |= POKE_AI_COMBO_SELF_WP;
+					e->leadPreferred = true;
+				}
+				if ((a->roleFlags & POKE_AI_RFLAG_SIMPLE_BEAM_USER) && (b->roleFlags & POKE_AI_RFLAG_SETUP_SWEEPER)) {
+					e->score += (b->roleFlags & POKE_AI_RFLAG_STORED_POWER_USER) ? 80 : 58;
+					e->comboMask |= POKE_AI_COMBO_SIMPLE_BEAM;
+					e->leadPreferred = true;
+				}
+				if ((a->roleFlags & (POKE_AI_RFLAG_ABILITY_SWAP_USER | POKE_AI_RFLAG_NEUTRALIZING_GAS))
+					&& (b->roleFlags & POKE_AI_RFLAG_NEG_ABILITY_MON)) {
+					e->score += 90;
+					e->comboMask |= POKE_AI_COMBO_ABILITY_SWAP;
+					e->leadPreferred = true;
+				}
+				if ((a->roleFlags & POKE_AI_RFLAG_DONDOZO) && (b->roleFlags & POKE_AI_RFLAG_TATSUGIRI)) {
+					e->score += 115;
+					e->comboMask |= POKE_AI_COMBO_COMMANDER;
+				}
+				if ((a->roleFlags & POKE_AI_RFLAG_REDIRECTOR) && (b->roleFlags & (POKE_AI_RFLAG_TR_SETTER | POKE_AI_RFLAG_SETUP_SWEEPER))) {
+					e->score += 55;
+					e->comboMask |= POKE_AI_COMBO_REDIRECT_SETUP;
+					e->leadPreferred = true;
+				}
+				if ((a->roleFlags & POKE_AI_RFLAG_FAKE_OUT_USER) && (b->roleFlags & (POKE_AI_RFLAG_TR_SETTER | POKE_AI_RFLAG_TW_SETTER))) {
+					e->score += 42;
+					e->comboMask |= POKE_AI_COMBO_FAKE_OUT_SETUP;
+					e->leadPreferred = true;
+				}
+				if ((a->roleFlags & POKE_AI_RFLAG_PERISH_TRAPPER) && (b->roleFlags & POKE_AI_RFLAG_PERISH_TRAPPER)) {
+					e->score += 55;
+					e->comboMask |= POKE_AI_COMBO_PERISH_TRAP;
+					e->leadPreferred = true;
+				}
+			}
+
+			/* Singles & Doubles shared inferred opponent synergies. */
+			if ((a->roleFlags & POKE_AI_RFLAG_TR_SETTER) && (b->roleFlags & POKE_AI_RFLAG_TR_SWEEPER)) {
+				e->score += ctx->isDoubles ? 68 : 42;
+				e->comboMask |= POKE_AI_COMBO_TRICK_ROOM;
+				if (ctx->isDoubles) e->leadPreferred = true;
+			}
+			if ((a->roleFlags & POKE_AI_RFLAG_TW_SETTER) && b->roleScores[POKE_AI_RS_SPEED_TIER] >= 45u
+				&& (b->roleScores[POKE_AI_RS_PHYS_OFF] >= 55u || b->roleScores[POKE_AI_RS_SPEC_OFF] >= 55u)) {
+				e->score += ctx->isDoubles ? 55 : 22;
+				e->comboMask |= POKE_AI_COMBO_TAILWIND;
+				if (ctx->isDoubles) e->leadPreferred = true;
+			}
+			bool oppWeather =
+				(((a->roleFlags & POKE_AI_RFLAG_RAIN_SETTER) && (b->roleFlags & POKE_AI_RFLAG_RAIN_ABUSER))
+				|| ((a->roleFlags & POKE_AI_RFLAG_SUN_SETTER) && (b->roleFlags & POKE_AI_RFLAG_SUN_ABUSER))
+				|| ((a->roleFlags & POKE_AI_RFLAG_SAND_SETTER) && (b->roleFlags & POKE_AI_RFLAG_SAND_ABUSER))
+				|| ((a->roleFlags & POKE_AI_RFLAG_SNOW_SETTER) && (b->roleFlags & POKE_AI_RFLAG_SNOW_ABUSER)));
+			if (oppWeather) {
+				e->score += 78;
+				e->comboMask |= POKE_AI_COMBO_WEATHER;
+				if (ctx->isDoubles) e->leadPreferred = true;
+			}
+			bool oppTerrain =
+				(((a->roleFlags & POKE_AI_RFLAG_PTERR_SETTER) && (b->roleFlags & POKE_AI_RFLAG_EXPANDING_FORCE))
+				|| ((a->roleFlags & POKE_AI_RFLAG_ETERR_SETTER) && (b->roleFlags & POKE_AI_RFLAG_TERRAIN_ABUSER))
+				|| ((a->roleFlags & POKE_AI_RFLAG_GTERR_SETTER) && (b->roleFlags & POKE_AI_RFLAG_TERRAIN_ABUSER)));
+			if (oppTerrain) {
+				e->score += 72;
+				e->comboMask |= POKE_AI_COMBO_TERRAIN;
+				if (ctx->isDoubles) e->leadPreferred = true;
+			}
+
+			int32_t ov = LookupPairOverrideBonus(db, a->species, b->species);
+			if (ov > 0 && ctx->isDoubles) {
+				e->score += ov;
+				e->comboMask |= POKE_AI_COMBO_PAIR_OVERRIDE;
+				e->leadPreferred = true;
+			}
+
+			if (e->score > 0) {
+				ctx->opp[i].contextThreat += e->score / 3;
+				ctx->opp[j].contextThreat += (e->score * 2) / 5;
+				ctx->detectedOppComboMask |= e->comboMask;
+			}
+		}
+	}
+
+	/* Identify type-complement defensive pivots inside opponent's 6-mon team. */
+	for (uint8_t atkT = 1; atkT < POKE_AI_NUM_TYPES; ++atkT) {
+		if (atkT == T_MYSTERY || atkT == T_STELLAR) continue;
+		uint8_t weakCount = 0;
+		for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
+			if (!ctx->opp[i].valid || ctx->opp[i].typeHidden) continue;
+			if (PoketopiaAiTypeEffX4(atkT, ctx->opp[i].type1, ctx->opp[i].type2) >= 8u) {
+				weakCount++;
+			}
+		}
+		if (weakCount < 2u) continue;
+		for (uint8_t j = 0; j < req->oppCount && j < POKE_AI_MAX_PARTY; ++j) {
+			if (!ctx->opp[j].valid || ctx->opp[j].typeHidden) continue;
+			uint8_t eff = PoketopiaAiTypeEffX4(atkT, ctx->opp[j].type1, ctx->opp[j].type2);
+			if (eff <= 2u || ctx->opp[j].immuneTypeLikely == atkT) {
+				ctx->opp[j].complementScore += (int32_t) (weakCount * 6u);
+			}
+		}
+	}
+	for (uint8_t j = 0; j < req->oppCount && j < POKE_AI_MAX_PARTY; ++j) {
+		if (ctx->opp[j].valid) {
+			ctx->opp[j].contextThreat += ctx->opp[j].complementScore / 3;
+		}
+	}
+}
+
+/* -------------------------------------------------------------------------
+ * Plan enumerator (Singles: lead + bench combinations, max 60;
+ *                  Doubles: lead pair + bench combinations, max 90)
+ * ------------------------------------------------------------------------- */
+
+static uint16_t EnumeratePlans(uint8_t rosterCount, uint8_t pickCount, bool isDoubles, struct SelectionPlan* outPlans, uint16_t maxPlans) {
+	if (rosterCount == 0 || pickCount == 0 || maxPlans == 0) {
+		return 0;
+	}
+	if (pickCount > rosterCount) {
+		pickCount = rosterCount;
+	}
+	uint16_t nPlans = 0;
+
+	if (!isDoubles || pickCount == 1u) {
+		/* Singles (or 1-mon pick): choose lead l, then combinations of (pickCount - 1) bench slots. */
+		for (uint8_t l = 0; l < rosterCount; ++l) {
+			uint8_t rem[POKE_AI_MAX_PARTY];
+			uint8_t remCount = 0;
+			for (uint8_t i = 0; i < rosterCount; ++i) {
+				if (i != l) rem[remCount++] = i;
+			}
+			uint8_t needBench = (uint8_t) (pickCount - 1u);
+			if (needBench == 0u) {
+				if (nPlans < maxPlans) {
+					outPlans[nPlans].indices[0] = l;
+					outPlans[nPlans].count = 1u;
+					nPlans++;
+				}
+				continue;
+			}
+			/* Enumerate all bitmasks over rem[0..remCount-1] with popcount == needBench. */
+			uint32_t limit = 1u << remCount;
+			for (uint32_t mask = 0; mask < limit; ++mask) {
+				uint8_t bits = 0;
+				for (uint8_t k = 0; k < remCount; ++k) {
+					if (mask & (1u << k)) bits++;
+				}
+				if (bits != needBench) continue;
+				if (nPlans >= maxPlans) return nPlans;
+				struct SelectionPlan* pl = &outPlans[nPlans++];
+				pl->indices[0] = l;
+				uint8_t pos = 1u;
+				for (uint8_t k = 0; k < remCount; ++k) {
+					if (mask & (1u << k)) pl->indices[pos++] = rem[k];
+				}
+				pl->count = pos;
+			}
+		}
+		return nPlans;
+	}
+
+	/* Doubles (pickCount >= 2): choose unordered lead pair (l1 < l2), then bench combinations. */
+	for (uint8_t l1 = 0; l1 < rosterCount; ++l1) {
+		for (uint8_t l2 = (uint8_t) (l1 + 1u); l2 < rosterCount; ++l2) {
+			uint8_t rem[POKE_AI_MAX_PARTY];
+			uint8_t remCount = 0;
+			for (uint8_t i = 0; i < rosterCount; ++i) {
+				if (i != l1 && i != l2) rem[remCount++] = i;
+			}
+			uint8_t needBench = (uint8_t) (pickCount - 2u);
+			if (needBench == 0u) {
+				if (nPlans < maxPlans) {
+					outPlans[nPlans].indices[0] = l1;
+					outPlans[nPlans].indices[1] = l2;
+					outPlans[nPlans].count = 2u;
+					nPlans++;
+				}
+				continue;
+			}
+			uint32_t limit = 1u << remCount;
+			for (uint32_t mask = 0; mask < limit; ++mask) {
+				uint8_t bits = 0;
+				for (uint8_t k = 0; k < remCount; ++k) {
+					if (mask & (1u << k)) bits++;
+				}
+				if (bits != needBench) continue;
+				if (nPlans >= maxPlans) return nPlans;
+				struct SelectionPlan* pl = &outPlans[nPlans++];
+				pl->indices[0] = l1;
+				pl->indices[1] = l2;
+				uint8_t pos = 2u;
+				for (uint8_t k = 0; k < remCount; ++k) {
+					if (mask & (1u << k)) pl->indices[pos++] = rem[k];
+				}
+				pl->count = pos;
+			}
+		}
+	}
+	return nPlans;
+}
+
+/* -------------------------------------------------------------------------
+ * Stage 3: Project Opponent's Top-K likely team-preview plans
+ * ------------------------------------------------------------------------- */
+
+static int32_t ScoreOpponentProjectedPlan(
+	const struct RosterContext* ctx,
+	const struct SelectionPlan* pl,
+	uint32_t* outComboMask) {
+	int32_t score = 0;
+	uint32_t cmask = 0u;
+	uint8_t leadCount = ctx->isDoubles ? (pl->count >= 2u ? 2u : pl->count) : 1u;
+
+	/* Individual public threat + matchup against AI's public species/types. */
+	for (uint8_t i = 0; i < pl->count; ++i) {
+		uint8_t oi = pl->indices[i];
+		const struct OppMonProfile* o = &ctx->opp[oi];
+		score += o->contextThreat;
+		if (!ctx->isDoubles && (o->roleFlags & POKE_AI_RFLAG_TATSUGIRI)) {
+			score -= 90;
+		}
+		if (o->roleFlags & POKE_AI_RFLAG_NEG_ABILITY_MON) {
+			bool hasEnabler = false;
+			for (uint8_t j = 0; j < pl->count; ++j) {
+				if (j != i && (ctx->opp[pl->indices[j]].roleFlags & (POKE_AI_RFLAG_ABILITY_SWAP_USER | POKE_AI_RFLAG_NEUTRALIZING_GAS))) {
+					hasEnabler = true;
+				}
+			}
+			if (!hasEnabler) score -= 90;
+		}
+
+		/* Approximate opponent's public matchup against AI's 6 public species. */
+		int32_t pubMatch = 0;
+		for (uint8_t s = 0; s < ctx->req->selfCount && s < POKE_AI_MAX_PARTY; ++s) {
+			if (!ctx->self[s].valid) continue;
+			if (!o->typeHidden) {
+				uint8_t e1 = PoketopiaAiTypeEffX4(o->type1, ctx->self[s].type1, ctx->self[s].type2);
+				uint8_t e2 = PoketopiaAiTypeEffX4(o->type2, ctx->self[s].type1, ctx->self[s].type2);
+				uint8_t bestOff = (e1 > e2) ? e1 : e2;
+				if (bestOff >= 8u) pubMatch += 12;
+				else if (bestOff <= 2u) pubMatch -= 6;
+
+				uint8_t d1 = PoketopiaAiTypeEffX4(ctx->self[s].type1, o->type1, o->type2);
+				uint8_t d2 = PoketopiaAiTypeEffX4(ctx->self[s].type2, o->type1, o->type2);
+				uint8_t worstDef = (d1 > d2) ? d1 : d2;
+				if (worstDef >= 8u) pubMatch -= 10;
+				else if (worstDef <= 2u) pubMatch += 7;
+			}
+		}
+		score += pubMatch;
+	}
+
+	/* Pair combo synergy within opponent's projected selection. */
+	for (uint8_t a = 0; a < pl->count; ++a) {
+		for (uint8_t b = 0; b < pl->count; ++b) {
+			if (a == b) continue;
+			const struct PairEdge* e = &ctx->oppEdge[pl->indices[a]][pl->indices[b]];
+			if (e->score > 0) {
+				bool bothLead = (a < leadCount && b < leadCount);
+				int32_t pts = e->score;
+				if (bothLead && e->leadPreferred) {
+					pts = (pts * 145) / 100;
+				}
+				score += pts;
+				cmask |= e->comboMask;
+			}
+		}
+	}
+
+	/* Penalize selecting Tatsugiri without Dondozo in opponent's projection. */
+	for (uint8_t a = 0; a < pl->count; ++a) {
+		if (ctx->opp[pl->indices[a]].roleFlags & POKE_AI_RFLAG_TATSUGIRI) {
+			bool hasDondozo = false;
+			for (uint8_t b = 0; b < pl->count; ++b) {
+				if (b != a && (ctx->opp[pl->indices[b]].roleFlags & POKE_AI_RFLAG_DONDOZO)) {
+					hasDondozo = true;
+				}
+			}
+			if (!hasDondozo) score -= 110;
+		}
+	}
+
+	/* Basic defensive type-complement check for opponent's plan. */
+	for (uint8_t s = 0; s < ctx->req->selfCount && s < POKE_AI_MAX_PARTY; ++s) {
+		if (!ctx->self[s].valid) continue;
+		uint8_t stypes[2] = { ctx->self[s].type1, ctx->self[s].type2 };
+		for (int t = 0; t < 2; ++t) {
+			if (stypes[t] == T_NONE || (t == 1 && stypes[1] == stypes[0])) continue;
+			uint8_t weakAll = 0;
+			for (uint8_t i = 0; i < pl->count; ++i) {
+				const struct OppMonProfile* o = &ctx->opp[pl->indices[i]];
+				if (!o->typeHidden && PoketopiaAiTypeEffX4(stypes[t], o->type1, o->type2) >= 8u) {
+					weakAll++;
+				}
+			}
+			if (weakAll == pl->count && pl->count >= 2u) {
+				score -= 32;
+			}
+		}
+	}
+
+	if (outComboMask) {
+		*outComboMask = cmask;
+	}
+	return score;
+}
+
+static void GenerateOpponentTopPlans(struct RosterContext* ctx) {
+	uint8_t oppPick = ctx->isDoubles ? 4u : 3u;
+	if (oppPick > ctx->req->oppCount) {
+		oppPick = ctx->req->oppCount;
+	}
+
+	struct SelectionPlan allPlans[POKE_AI_MAX_PLANS];
+	int32_t rawScores[POKE_AI_MAX_PLANS];
+	uint32_t comboMasks[POKE_AI_MAX_PLANS];
+	bool chosen[POKE_AI_MAX_PLANS];
+	memset(chosen, 0, sizeof(chosen));
+
+	uint16_t nPlans = EnumeratePlans(ctx->req->oppCount, oppPick, ctx->isDoubles, allPlans, POKE_AI_MAX_PLANS);
+	if (nPlans == 0) {
+		return;
+	}
+	for (uint16_t i = 0; i < nPlans; ++i) {
+		rawScores[i] = ScoreOpponentProjectedPlan(ctx, &allPlans[i], &comboMasks[i]);
+	}
+
+	uint8_t maxK = (uint8_t) ClampI32(ctx->db->weights.oppTopK, 1, (int32_t) POKE_AI_MAX_OPP_TOP_K);
+	if (maxK > nPlans) {
+		maxK = (uint8_t) nPlans;
+	}
+	uint8_t leadCount = ctx->isDoubles ? (oppPick >= 2u ? 2u : oppPick) : 1u;
+
+	/* Iteratively select Top-K opponent plans with diversity penalty on duplicate leads/cores. */
+	ctx->oppPlanCount = 0;
+	for (uint8_t k = 0; k < maxK; ++k) {
+		int32_t bestAdj = INT32_MIN;
+		uint16_t bestIdx = 0;
+		bool found = false;
+
+		for (uint16_t i = 0; i < nPlans; ++i) {
+			if (chosen[i]) continue;
+			int32_t adj = rawScores[i];
+			for (uint8_t prev = 0; prev < ctx->oppPlanCount; ++prev) {
+				const struct PoketopiaAiOppPlanSummary* pp = &ctx->oppPlans[prev];
+				/* Check lead overlap & overall roster overlap. */
+				uint8_t leadOverlap = 0;
+				uint8_t totalOverlap = 0;
+				for (uint8_t a = 0; a < allPlans[i].count; ++a) {
+					for (uint8_t b = 0; b < pp->count; ++b) {
+						if (allPlans[i].indices[a] == pp->indices[b]) {
+							totalOverlap++;
+							if (a < leadCount && b < leadCount) leadOverlap++;
+						}
+					}
+				}
+				if (leadOverlap == leadCount) {
+					adj -= ctx->db->weights.oppDiversityPenalty * 2;
+				} else if (leadOverlap > 0) {
+					adj -= ctx->db->weights.oppDiversityPenalty / 2;
+				}
+				if (totalOverlap == allPlans[i].count) {
+					adj -= ctx->db->weights.oppDiversityPenalty;
+				}
+			}
+			if (!found || adj > bestAdj) {
+				bestAdj = adj;
+				bestIdx = i;
+				found = true;
+			}
+		}
+		if (!found) break;
+		chosen[bestIdx] = true;
+
+		struct PoketopiaAiOppPlanSummary* dst = &ctx->oppPlans[ctx->oppPlanCount++];
+		memset(dst, 0, sizeof(*dst));
+		dst->count = allPlans[bestIdx].count;
+		memcpy(dst->indices, allPlans[bestIdx].indices, dst->count);
+		dst->planScore = rawScores[bestIdx];
+		dst->comboMask = comboMasks[bestIdx];
+	}
+
+	/* Convert Top-K plan scores into normalized probability weights (sum = 1000). */
+	int32_t maxScore = ctx->oppPlans[0].planScore;
+	for (uint8_t k = 1; k < ctx->oppPlanCount; ++k) {
+		if (ctx->oppPlans[k].planScore > maxScore) maxScore = ctx->oppPlans[k].planScore;
+	}
+	int32_t rawW[POKE_AI_MAX_OPP_TOP_K];
+	int32_t sumW = 0;
+	for (uint8_t k = 0; k < ctx->oppPlanCount; ++k) {
+		int32_t diff = maxScore - ctx->oppPlans[k].planScore;
+		/* Smooth integer decay: every 40 score points halves relative weight (floor 60). */
+		int32_t w = 1000 - (diff * 6);
+		if (w < 60) w = 60;
+		rawW[k] = w;
+		sumW += w;
+	}
+	int32_t assigned = 0;
+	for (uint8_t k = 0; k < ctx->oppPlanCount; ++k) {
+		int32_t wp = (sumW > 0) ? ((rawW[k] * 1000) / sumW) : (1000 / ctx->oppPlanCount);
+		ctx->oppPlans[k].weightPermille = wp;
+		assigned += wp;
+	}
+	if (ctx->oppPlanCount > 0) {
+		ctx->oppPlans[0].weightPermille += (1000 - assigned);
+	}
+}
+
+/* -------------------------------------------------------------------------
+ * Stage 4: Evaluate AI Plan A_i vs Opponent Projected Plan P_k
+ * ------------------------------------------------------------------------- */
+
+struct MatchupBreakdown {
+	int32_t total;
+	int32_t leadScore;
+	int32_t defenseScore;
+	int32_t offenseScore;
+	int32_t comboScore;
+	uint32_t activeComboMask;
+};
+
+static struct MatchupBreakdown EvaluateMatchup(
+	const struct RosterContext* ctx,
+	const struct SelectionPlan* selfPlan,
+	const struct PoketopiaAiOppPlanSummary* oppPlan) {
+	const struct PoketopiaAiWeights* w = &ctx->db->weights;
+	struct MatchupBreakdown out;
+	memset(&out, 0, sizeof(out));
+
+	uint8_t selfLeadN = ctx->isDoubles ? (selfPlan->count >= 2u ? 2u : selfPlan->count) : 1u;
+	uint8_t oppLeadN = ctx->isDoubles ? (oppPlan->count >= 2u ? 2u : oppPlan->count) : 1u;
+
+	/* --- A. Lead Pressure (Turn 1-2 damage race + speed edge + lead disruption) --- */
+	int32_t leadDmgAccum = 0;
+	int32_t leadSpeedAccum = 0;
+	int32_t leadDisruptAccum = 0;
+	uint32_t leadPairs = 0;
+
+	bool selfLeadAntiFlinch = false;
+	bool selfLeadAntiTaunt = false;
+	bool selfLeadPrioBlock = false;
+	bool selfLeadRedirect = false;
+	bool selfLeadFakeOut = false;
+	bool selfLeadTR = false;
+	bool selfLeadTW = false;
+	bool selfLeadWideGuard = false;
+	bool selfLeadIntimidate = false;
+
+	for (uint8_t a = 0; a < selfLeadN; ++a) {
+		const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+		if ((sm->abilityFlags & POKE_AI_AFLAG_ANTI_FLINCH) || (sm->itemFlags & POKE_AI_IFLAG_COVERT_CLOAK)
+			|| sm->type1 == T_GHOST || sm->type2 == T_GHOST) {
+			selfLeadAntiFlinch = true;
+		}
+		if ((sm->abilityFlags & POKE_AI_AFLAG_ANTI_TAUNT) || (sm->itemFlags & POKE_AI_IFLAG_MENTAL_HERB)) {
+			selfLeadAntiTaunt = true;
+		}
+		if (sm->abilityFlags & (POKE_AI_AFLAG_PRIORITY_BLOCK | POKE_AI_AFLAG_PTERR_SETTER)) {
+			selfLeadPrioBlock = true;
+		}
+		if (sm->moveFlags & POKE_AI_MFLAG_QUICK_GUARD) selfLeadPrioBlock = true;
+		if (sm->moveFlags & POKE_AI_MFLAG_REDIRECT) selfLeadRedirect = true;
+		if (sm->moveFlags & POKE_AI_MFLAG_FAKE_OUT) selfLeadFakeOut = true;
+		if (sm->moveFlags & POKE_AI_MFLAG_TRICK_ROOM) selfLeadTR = true;
+		if (sm->moveFlags & POKE_AI_MFLAG_TAILWIND) selfLeadTW = true;
+		if (sm->moveFlags & POKE_AI_MFLAG_WIDE_GUARD) selfLeadWideGuard = true;
+		if (sm->abilityFlags & POKE_AI_AFLAG_INTIMIDATE) selfLeadIntimidate = true;
+	}
+
+	bool oppLeadFakeOut = false;
+	bool oppLeadRedirect = false;
+	bool oppLeadTaunt = false;
+	bool oppLeadPrioBlock = false;
+	bool oppLeadSpread = false;
+	bool oppLeadIntimidate = false;
+	bool oppLeadDefiant = false;
+	bool oppLeadPhysHeavy = false;
+	bool oppLeadTR = false;
+
+	for (uint8_t b = 0; b < oppLeadN; ++b) {
+		const struct OppMonProfile* om = &ctx->opp[oppPlan->indices[b]];
+		if (om->roleFlags & POKE_AI_RFLAG_FAKE_OUT_USER) oppLeadFakeOut = true;
+		if (om->roleFlags & POKE_AI_RFLAG_REDIRECTOR) oppLeadRedirect = true;
+		if (om->roleFlags & POKE_AI_RFLAG_TAUNT_USER) oppLeadTaunt = true;
+		if (om->roleFlags & POKE_AI_RFLAG_PRIORITY_BLOCKER) oppLeadPrioBlock = true;
+		if (om->roleFlags & POKE_AI_RFLAG_SPREAD_SWEEPER) oppLeadSpread = true;
+		if (om->roleFlags & POKE_AI_RFLAG_INTIMIDATE) oppLeadIntimidate = true;
+		if (om->roleFlags & POKE_AI_RFLAG_DEFIANT_COMPETITIVE) oppLeadDefiant = true;
+		if (om->roleFlags & POKE_AI_RFLAG_TR_SETTER) oppLeadTR = true;
+		if (om->estAtk >= om->estSpA + 15u) oppLeadPhysHeavy = true;
+	}
+
+	for (uint8_t a = 0; a < selfLeadN; ++a) {
+		uint8_t si = selfPlan->indices[a];
+		const struct SelfMonProfile* sm = &ctx->self[si];
+		uint16_t effSelfSpe = (sm->itemFlags & POKE_AI_IFLAG_CHOICE_SCARF)
+			? (uint16_t) ((sm->stats[5] * 3u) / 2u)
+			: sm->stats[5];
+		for (uint8_t b = 0; b < oppLeadN; ++b) {
+			uint8_t oi = oppPlan->indices[b];
+			const struct OppMonProfile* om = &ctx->opp[oi];
+			int32_t dealt = BestSelfAttackPct(ctx, si, oi);
+			int32_t taken = BestOppPublicAttackPct(ctx, oi, si);
+			leadDmgAccum += (dealt - taken);
+			if (dealt >= 95 && effSelfSpe > om->estSpeMid) {
+				leadDmgAccum += 25; /* Fast OHKO pressure */
+			}
+			if (taken >= 100 && !(sm->itemFlags & POKE_AI_IFLAG_FOCUS_SASH) && !(sm->abilityFlags & POKE_AI_AFLAG_SURVIVE_OHKO)) {
+				leadDmgAccum -= 22;
+			}
+			if (effSelfSpe > om->estSpeFast) {
+				leadSpeedAccum += 18;
+			} else if (effSelfSpe > om->estSpeMid) {
+				leadSpeedAccum += 8;
+			} else if (sm->moveFlags & POKE_AI_MFLAG_PRIORITY_ATK) {
+				leadSpeedAccum += 6;
+			} else if (selfLeadTR && sm->stats[5] < om->estSpeSlow) {
+				leadSpeedAccum += 12;
+			} else {
+				leadSpeedAccum -= 10;
+			}
+			leadPairs++;
+		}
+	}
+
+	if (leadPairs > 0) {
+		int32_t dmgW = ctx->isDoubles ? w->leadDamageWeight : w->singlesLeadMatchupWeight;
+		out.leadScore += ((leadDmgAccum / (int32_t) leadPairs) * dmgW) / 100;
+		out.leadScore += ((leadSpeedAccum / (int32_t) leadPairs) * w->leadSpeedWeight) / 40;
+	}
+
+	if (ctx->isDoubles) {
+		if (selfLeadFakeOut && !oppLeadPrioBlock) leadDisruptAccum += 22;
+		if (selfLeadIntimidate && oppLeadPhysHeavy && !oppLeadDefiant) leadDisruptAccum += 26;
+		if (selfLeadIntimidate && oppLeadDefiant) leadDisruptAccum -= 35;
+		if (selfLeadWideGuard && oppLeadSpread) leadDisruptAccum += 24;
+		if (selfLeadTW && !oppLeadTR) leadDisruptAccum += 15;
+		if (oppLeadTR && (selfLeadTR || (selfPlan->count > 0 && (ctx->self[selfPlan->indices[0]].moveFlags & POKE_AI_MFLAG_TAUNT_DISRUPT)))) {
+			leadDisruptAccum += 22; /* Trick Room counterplay on lead */
+		}
+		if (oppLeadIntimidate) {
+			/* Reward Clear Amulet / Clear Body / Defiant / Special leads against Intimidate. */
+			for (uint8_t a = 0; a < selfLeadN; ++a) {
+				const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+				if (sm->abilityFlags & POKE_AI_AFLAG_DEFIANT_COMPETITIVE) leadDisruptAccum += 26;
+				else if ((sm->abilityFlags & POKE_AI_AFLAG_CLEAR_BODY_LIKE) || (sm->itemFlags & POKE_AI_IFLAG_CLEAR_AMULET)) leadDisruptAccum += 12;
+				else if (sm->physMoveCount > sm->specMoveCount) leadDisruptAccum -= 10;
+			}
+		}
+		out.leadScore += (leadDisruptAccum * w->leadDisruptWeight) / 30;
+	}
+
+	/* --- B. Team-Level Type Complement (Defensive Coverage across the chosen set) --- */
+	uint8_t oppAttackTypeSeen[POKE_AI_NUM_TYPES];
+	memset(oppAttackTypeSeen, 0, sizeof(oppAttackTypeSeen));
+	for (uint8_t b = 0; b < oppPlan->count; ++b) {
+		const struct OppMonProfile* om = &ctx->opp[oppPlan->indices[b]];
+		if (!om->typeHidden) {
+			if (om->type1 < POKE_AI_NUM_TYPES) oppAttackTypeSeen[om->type1] = 1u;
+			if (om->type2 < POKE_AI_NUM_TYPES) oppAttackTypeSeen[om->type2] = 1u;
+		}
+		for (uint8_t m = 0; m < om->projMoveCount; ++m) {
+			const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(ctx->db, om->projMoves[m]);
+			if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS && mm->type < POKE_AI_NUM_TYPES) {
+				oppAttackTypeSeen[mm->type] = 1u;
+			}
+		}
+	}
+
+	for (uint8_t atkT = 1u; atkT < POKE_AI_NUM_TYPES; ++atkT) {
+		if (!oppAttackTypeSeen[atkT] || atkT == T_MYSTERY || atkT == T_STELLAR) {
+			continue;
+		}
+		uint8_t weakCount = 0;
+		uint8_t resistCount = 0;
+		for (uint8_t a = 0; a < selfPlan->count; ++a) {
+			const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+			if (sm->immuneType == atkT) {
+				resistCount++;
+				continue;
+			}
+			uint8_t eff = PoketopiaAiTypeEffX4(atkT, sm->type1, sm->type2);
+			if (eff >= 8u) weakCount++;
+			else if (eff <= 2u) resistCount++;
+		}
+		if (weakCount == selfPlan->count && selfPlan->count >= 2u) {
+			out.defenseScore -= w->sharedWeaknessAllPenalty;
+		} else if (resistCount == 0u && weakCount * 2u >= selfPlan->count) {
+			out.defenseScore -= w->sharedWeaknessMostPenalty;
+		}
+		if (resistCount >= 1u) {
+			out.defenseScore += w->defensiveResistBonus;
+		}
+	}
+
+	/* Per-member survival check across the whole selected set (including bench slots):
+	 * discourages dragging 4x-weak / one-shot liabilities into threatening opponent cores. */
+	for (uint8_t a = 0; a < selfPlan->count; ++a) {
+		uint8_t si = selfPlan->indices[a];
+		const struct SelfMonProfile* sm = &ctx->self[si];
+		int32_t badMatchups = 0;
+		for (uint8_t b = 0; b < oppPlan->count; ++b) {
+			uint8_t oi = oppPlan->indices[b];
+			const struct OppMonProfile* om = &ctx->opp[oi];
+			int32_t taken = BestOppPublicAttackPct(ctx, oi, si);
+			bool quadWeak = false;
+			if (!om->typeHidden) {
+				if ((om->type1 != T_NONE && sm->immuneType != om->type1
+						&& PoketopiaAiTypeEffX4(om->type1, sm->type1, sm->type2) >= 16u)
+					|| (om->type2 != T_NONE && om->type2 != om->type1 && sm->immuneType != om->type2
+						&& PoketopiaAiTypeEffX4(om->type2, sm->type1, sm->type2) >= 16u)) {
+					quadWeak = true;
+				}
+			}
+			if (quadWeak) {
+				badMatchups += 22;
+			} else if (taken >= 105 && !(sm->itemFlags & POKE_AI_IFLAG_FOCUS_SASH)) {
+				badMatchups += 12;
+			} else if (taken <= 40) {
+				badMatchups -= 5;
+			}
+		}
+		out.defenseScore -= badMatchups;
+	}
+
+	/* --- C. Offensive Coverage, Wall-Stuck Avoidance & Physical/Special Balance --- */
+	uint8_t physOnlyCount = 0;
+	uint8_t specOnlyCount = 0;
+	for (uint8_t a = 0; a < selfPlan->count; ++a) {
+		const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+		if (sm->physMoveCount > 0 && sm->specMoveCount == 0) physOnlyCount++;
+		else if (sm->specMoveCount > 0 && sm->physMoveCount == 0) specOnlyCount++;
+	}
+
+	bool oppHasPhysWallOrIntim = false;
+	bool oppHasSpecWall = false;
+	uint16_t oppMaxSpeed = 0;
+
+	for (uint8_t b = 0; b < oppPlan->count; ++b) {
+		uint8_t oi = oppPlan->indices[b];
+		const struct OppMonProfile* om = &ctx->opp[oi];
+		if ((om->roleFlags & POKE_AI_RFLAG_INTIMIDATE) || om->roleScores[POKE_AI_RS_PHYS_BULK] >= 75u) {
+			oppHasPhysWallOrIntim = true;
+		}
+		if (om->roleScores[POKE_AI_RS_SPEC_BULK] >= 75u) {
+			oppHasSpecWall = true;
+		}
+		if (om->estSpeFast > oppMaxSpeed) {
+			oppMaxSpeed = om->estSpeFast;
+		}
+
+		int32_t bestVsOpp = 0;
+		uint8_t strongAnswers = 0;
+		for (uint8_t a = 0; a < selfPlan->count; ++a) {
+			int32_t pct = BestSelfAttackPct(ctx, selfPlan->indices[a], oi);
+			if (pct > bestVsOpp) bestVsOpp = pct;
+			if (pct >= 65) strongAnswers++;
+		}
+		/* Weight coverage against high-context-threat opponent cores even more strongly. */
+		int32_t threatScale = (om->contextThreat >= 75) ? 130 : 100;
+		if (bestVsOpp < 35) {
+			out.offenseScore -= (w->offenseWallStuckPenalty * threatScale) / 100;
+		} else if (strongAnswers >= 1u) {
+			out.offenseScore += (w->offenseCoverageBonus * threatScale) / 100;
+			if (strongAnswers >= 2u) {
+				out.offenseScore += (w->offenseCoverageBonus / 2);
+			}
+		}
+	}
+
+	if (selfPlan->count >= 3u) {
+		if (physOnlyCount == selfPlan->count && oppHasPhysWallOrIntim) {
+			out.offenseScore -= w->physSpecSkewPenalty;
+		} else if (specOnlyCount == selfPlan->count && oppHasSpecWall) {
+			out.offenseScore -= w->physSpecSkewPenalty;
+		}
+	}
+
+	/* --- D. Combo Viability, Disruption Counterplay & Orphan Prevention --- */
+	uint32_t memberComboMask[POKE_AI_MAX_PARTY];
+	memset(memberComboMask, 0, sizeof(memberComboMask));
+
+	/* Count how heavily opponent's lead disrupts fragile 2-mon active combos. */
+	int32_t disruptPressure = 0;
+	if (oppLeadFakeOut) disruptPressure += 35;
+	if (oppLeadRedirect) disruptPressure += 35;
+	if (oppLeadTaunt) disruptPressure += 30;
+	if (oppLeadPrioBlock) disruptPressure += 20;
+
+	int32_t antiDisruptRelief = 0;
+	if (selfLeadPrioBlock) antiDisruptRelief += 40;
+	if (selfLeadAntiFlinch) antiDisruptRelief += 25;
+	if (selfLeadAntiTaunt) antiDisruptRelief += 25;
+	if (selfLeadRedirect) antiDisruptRelief += 20;
+
+	for (uint8_t a = 0; a < selfPlan->count; ++a) {
+		for (uint8_t b = 0; b < selfPlan->count; ++b) {
+			if (a == b) continue;
+			uint8_t sa = selfPlan->indices[a];
+			uint8_t sb = selfPlan->indices[b];
+			const struct PairEdge* e = &ctx->selfEdge[sa][sb];
+			if (e->score <= 0) continue;
+
+			memberComboMask[a] |= e->comboMask;
+			memberComboMask[b] |= e->comboMask;
+			out.activeComboMask |= e->comboMask;
+
+			int32_t pts = (e->score * w->selfComboFullWeight) / 100;
+			bool bothLead = (a < selfLeadN && b < selfLeadN);
+			bool immediateDuo = (e->comboMask & (
+				POKE_AI_COMBO_BEAT_UP | POKE_AI_COMBO_CRIT_ANGER | POKE_AI_COMBO_SELF_WP
+				| POKE_AI_COMBO_SIMPLE_BEAM | POKE_AI_COMBO_ABILITY_SWAP)) != 0u;
+
+			if (bothLead && e->leadPreferred) {
+				int32_t leadBoost = immediateDuo ? (w->selfComboLeadBonusPct + 25) : w->selfComboLeadBonusPct;
+				pts = (pts * (100 + leadBoost)) / 100;
+			} else if (ctx->isDoubles && immediateDuo && !bothLead) {
+				/* Immediate 2-mon turn-1 combos lose tempo when split between lead and bench. */
+				pts = (pts * 55) / 100;
+			}
+
+			/* Dampen fragile active combos when opponent's projected lead strongly disrupts them. */
+			bool fragileCombo = (e->comboMask & (
+				POKE_AI_COMBO_BEAT_UP | POKE_AI_COMBO_CRIT_ANGER | POKE_AI_COMBO_SELF_WP
+				| POKE_AI_COMBO_SIMPLE_BEAM | POKE_AI_COMBO_TRICK_ROOM | POKE_AI_COMBO_PERISH_TRAP)) != 0u;
+			if (ctx->isDoubles && fragileCombo && disruptPressure > 0) {
+				int32_t effDisrupt = disruptPressure;
+				/* Beat Up / WP specifically suffer heavily from Follow Me + Fake Out + Psychic Terrain blocking Prankster/prio. */
+				if (e->comboMask & (POKE_AI_COMBO_BEAT_UP | POKE_AI_COMBO_SELF_WP)) {
+					if (oppLeadRedirect) effDisrupt += 25;
+					if (oppLeadFakeOut && !selfLeadAntiFlinch && !selfLeadPrioBlock) effDisrupt += 20;
+					if (oppLeadPrioBlock && (ctx->self[sa].abilityFlags & POKE_AI_AFLAG_PRANKSTER)) effDisrupt += 20;
+				}
+				int32_t relief = (antiDisruptRelief * w->comboAntiDisruptRestorePct) / 100;
+				int32_t netDisrupt = ClampI32(effDisrupt - relief, 0, 100);
+				int32_t dampenPct = (netDisrupt * w->comboDisruptDampenPct) / 100;
+				pts = (pts * (100 - dampenPct)) / 100;
+			}
+
+			out.comboScore += pts;
+		}
+	}
+
+	/* Penalize orphaned combo pieces using their SPECIFIC required combo mask (not any unrelated edge). */
+	for (uint8_t a = 0; a < selfPlan->count; ++a) {
+		const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+		bool isOrphan = false;
+		if (sm->abilityFlags & POKE_AI_AFLAG_COMMANDER) {
+			isOrphan = (memberComboMask[a] & POKE_AI_COMBO_COMMANDER) == 0u;
+		} else if (sm->abilityFlags & POKE_AI_AFLAG_NEGATIVE_ABILITY) {
+			isOrphan = (memberComboMask[a] & POKE_AI_COMBO_ABILITY_SWAP) == 0u;
+		} else if (sm->orphanPenalty == 35) {
+			isOrphan = (memberComboMask[a] & POKE_AI_COMBO_TRICK_ROOM) == 0u;
+		} else if (sm->orphanPenalty > 0) {
+			isOrphan = (memberComboMask[a] == 0u);
+		}
+		if (isOrphan) {
+			out.comboScore -= (sm->orphanPenalty * w->selfComboOrphanPenalty) / 100;
+		}
+		/* Intrinsic unit quality + soft Colosseum roster hint. */
+		out.comboScore += sm->baseQuality / 2;
+		if (ctx->req->hintCoreMask & (1u << selfPlan->indices[a])) {
+			out.comboScore += w->rosterHintBonus;
+		}
+		if (!ctx->isDoubles) {
+			out.comboScore -= (int32_t) sm->deadDoublesMoveCount * w->singlesDeadDoublesMovePenalty;
+			if (sm->abilityFlags & POKE_AI_AFLAG_COMMANDER) {
+				out.comboScore -= 140;
+			}
+		}
+	}
+
+	/* --- E. Speed Control & Anti-Sweep Safety --- */
+	bool hasSpeedAnswer = false;
+	bool hasSpeedControl = false;
+	for (uint8_t a = 0; a < selfPlan->count; ++a) {
+		const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+		uint16_t effSpe = (sm->itemFlags & POKE_AI_IFLAG_CHOICE_SCARF)
+			? (uint16_t) ((sm->stats[5] * 3u) / 2u)
+			: sm->stats[5];
+		if (effSpe >= oppMaxSpeed) hasSpeedAnswer = true;
+		if (sm->moveFlags & (POKE_AI_MFLAG_PRIORITY_ATK | POKE_AI_MFLAG_TAILWIND | POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_SPEED_DROP)) {
+			hasSpeedAnswer = true;
+		}
+		if (sm->moveFlags & (POKE_AI_MFLAG_TAILWIND | POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_SPEED_DROP)) {
+			hasSpeedControl = true;
+		}
+	}
+	if (!hasSpeedAnswer && oppMaxSpeed >= 130u) {
+		out.leadScore -= w->noSpeedAnswerPenalty;
+	}
+	if (ctx->isDoubles && hasSpeedControl) {
+		out.leadScore += w->speedControlMatchBonus;
+	}
+
+	/* Weather counterplay bonus when opponent projects a weather combo. */
+	if (oppPlan->comboMask & POKE_AI_COMBO_WEATHER) {
+		for (uint8_t a = 0; a < selfPlan->count; ++a) {
+			const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+			if (sm->abilityFlags & (POKE_AI_AFLAG_SUN_SETTER | POKE_AI_AFLAG_RAIN_SETTER | POKE_AI_AFLAG_SAND_SETTER | POKE_AI_AFLAG_SNOW_SETTER)) {
+				out.defenseScore += 28;
+				break;
+			}
+		}
+	}
+
+	out.total = out.leadScore + out.defenseScore + out.offenseScore + out.comboScore;
+	return out;
+}
+
+static int ComparePlanSummaryDesc(const void* lhs, const void* rhs) {
+	const struct PoketopiaAiPlanSummary* a = (const struct PoketopiaAiPlanSummary*) lhs;
+	const struct PoketopiaAiPlanSummary* b = (const struct PoketopiaAiPlanSummary*) rhs;
+	if (a->finalScore != b->finalScore) {
+		return (b->finalScore > a->finalScore) ? 1 : -1;
+	}
+	if (a->worstCaseScore != b->worstCaseScore) {
+		return (b->worstCaseScore > a->worstCaseScore) ? 1 : -1;
+	}
+	/* Strict deterministic lexicographic tie-break by selected slot indices. */
+	uint8_t n = (a->count < b->count) ? a->count : b->count;
+	for (uint8_t i = 0; i < n; ++i) {
+		if (a->indices[i] != b->indices[i]) {
+			return (a->indices[i] < b->indices[i]) ? -1 : 1;
+		}
+	}
+	return 0;
+}
+
+bool PoketopiaAiSelectTeam(
+	const struct PoketopiaAiDatabase* db,
+	const struct PoketopiaAiSelectRequest* req,
+	struct PoketopiaAiSelectResult* out) {
+	/* Guard: require valid loaded database, request, and output buffer. */
+	if (!db || !db->loaded || !req || !out) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+	if (req->selfCount == 0 || req->selfCount > POKE_AI_MAX_PARTY
+		|| req->oppCount == 0 || req->oppCount > POKE_AI_MAX_PARTY) {
+		return false;
+	}
+
+	struct RosterContext ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.db = db;
+	ctx.req = req;
+	ctx.isDoubles = (req->format == POKE_AI_FORMAT_DOUBLES);
+
+	uint8_t defaultPick = ctx.isDoubles ? 4u : 3u;
+	ctx.pickCount = (req->pickCount > 0u) ? req->pickCount : defaultPick;
+	if (ctx.pickCount > req->selfCount) {
+		ctx.pickCount = req->selfCount;
+	}
+
+	/* Stage 1 & 2: Full self analysis + strictly public opponent context inference. */
+	AnalyzeSelfParty(&ctx);
+	AnalyzeOpponentParty(&ctx);
+
+	/* Stage 3: Project opponent's Top-K likely team-preview plans. */
+	GenerateOpponentTopPlans(&ctx);
+	if (ctx.oppPlanCount == 0) {
+		return false;
+	}
+
+	/* Stage 4: Exhaustively evaluate all valid AI selection plans against Top-K opponent plans. */
+	struct SelectionPlan selfPlans[POKE_AI_MAX_PLANS];
+	uint16_t nSelfPlans = EnumeratePlans(req->selfCount, ctx.pickCount, ctx.isDoubles, selfPlans, POKE_AI_MAX_PLANS);
+	if (nSelfPlans == 0) {
+		return false;
+	}
+
+	struct PoketopiaAiPlanSummary evaluated[POKE_AI_MAX_PLANS];
+	const int32_t wExp = db->weights.expectedWeightPct;
+	const int32_t wWorst = db->weights.worstCaseWeightPct;
+	const int32_t wSum = (wExp + wWorst > 0) ? (wExp + wWorst) : 100;
+
+	for (uint16_t p = 0; p < nSelfPlans; ++p) {
+		struct PoketopiaAiPlanSummary* sum = &evaluated[p];
+		memset(sum, 0, sizeof(*sum));
+		sum->count = selfPlans[p].count;
+		memcpy(sum->indices, selfPlans[p].indices, sum->count);
+
+		int64_t expAccum = 0;
+		int64_t leadAccum = 0;
+		int64_t defAccum = 0;
+		int64_t offAccum = 0;
+		int64_t comboAccum = 0;
+		int32_t worst = INT32_MAX;
+
+		for (uint8_t k = 0; k < ctx.oppPlanCount; ++k) {
+			struct MatchupBreakdown mb = EvaluateMatchup(&ctx, &selfPlans[p], &ctx.oppPlans[k]);
+			int64_t wk = ctx.oppPlans[k].weightPermille;
+			expAccum += (int64_t) mb.total * wk;
+			leadAccum += (int64_t) mb.leadScore * wk;
+			defAccum += (int64_t) mb.defenseScore * wk;
+			offAccum += (int64_t) mb.offenseScore * wk;
+			comboAccum += (int64_t) mb.comboScore * wk;
+			if (mb.total < worst) worst = mb.total;
+			sum->activeComboMask |= mb.activeComboMask;
+		}
+
+		sum->expectedScore = (int32_t) (expAccum / 1000);
+		sum->worstCaseScore = worst;
+		sum->leadAvg = (int32_t) (leadAccum / 1000);
+		sum->defenseAvg = (int32_t) (defAccum / 1000);
+		sum->offenseAvg = (int32_t) (offAccum / 1000);
+		sum->comboAvg = (int32_t) (comboAccum / 1000);
+		sum->finalScore = (sum->expectedScore * wExp + sum->worstCaseScore * wWorst) / wSum;
+	}
+
+	/* Stage 5: Sort deterministically and return strict rank-1 selection. */
+	qsort(evaluated, nSelfPlans, sizeof(evaluated[0]), ComparePlanSummaryDesc);
+
+	out->ok = true;
+	out->outCount = evaluated[0].count;
+	memcpy(out->outIndices, evaluated[0].indices, out->outCount);
+
+	/* Singles Ace ordering: move strongest backline closer to last slot when requested. */
+	if (!ctx.isDoubles && req->aceReserveLast && out->outCount >= 3u) {
+		uint8_t bestBenchPos = 1u;
+		int32_t bestBenchQ = ctx.self[out->outIndices[1]].baseQuality;
+		for (uint8_t i = 2u; i < out->outCount; ++i) {
+			if (ctx.self[out->outIndices[i]].baseQuality > bestBenchQ) {
+				bestBenchQ = ctx.self[out->outIndices[i]].baseQuality;
+				bestBenchPos = i;
+			}
+		}
+		uint8_t aceSlot = out->outIndices[bestBenchPos];
+		for (uint8_t i = bestBenchPos; i + 1u < out->outCount; ++i) {
+			out->outIndices[i] = out->outIndices[i + 1u];
+		}
+		out->outIndices[out->outCount - 1u] = aceSlot;
+	}
+
+	/* Populate diagnostic report fields. */
+	out->detectedSelfComboMask = ctx.detectedSelfComboMask;
+	out->detectedOppComboMask = ctx.detectedOppComboMask;
+	for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
+		out->oppContextThreat[i] = ctx.opp[i].contextThreat;
+		out->oppComplementScore[i] = ctx.opp[i].complementScore;
+	}
+	out->oppTopPlanCount = ctx.oppPlanCount;
+	memcpy(out->oppTopPlans, ctx.oppPlans, ctx.oppPlanCount * sizeof(ctx.oppPlans[0]));
+	out->rankedSelfPlanCount = (nSelfPlans < 5u) ? (uint8_t) nSelfPlans : 5u;
+	memcpy(out->topSelfPlans, evaluated, out->rankedSelfPlanCount * sizeof(evaluated[0]));
+	out->totalSelfPlansEvaluated = nSelfPlans;
+
+	/* Deterministic rank-1 selection succeeded. */
+	return true;
+}
+
+void PoketopiaAiFormatComboMask(uint32_t comboMask, char* buf, size_t bufSize) {
+	if (!buf || bufSize == 0) {
+		return;
+	}
+	static const struct {
+		uint32_t bit;
+		const char* label;
+	} kNames[] = {
+		{ POKE_AI_COMBO_BEAT_UP, "BeatUp" },
+		{ POKE_AI_COMBO_CRIT_ANGER, "CritAnger" },
+		{ POKE_AI_COMBO_SELF_WP, "SelfWP" },
+		{ POKE_AI_COMBO_SIMPLE_BEAM, "SimpleBeam" },
+		{ POKE_AI_COMBO_ABILITY_SWAP, "AbilitySwap" },
+		{ POKE_AI_COMBO_COMMANDER, "Commander" },
+		{ POKE_AI_COMBO_TRICK_ROOM, "TrickRoom" },
+		{ POKE_AI_COMBO_TAILWIND, "Tailwind" },
+		{ POKE_AI_COMBO_WEATHER, "Weather" },
+		{ POKE_AI_COMBO_TERRAIN, "Terrain" },
+		{ POKE_AI_COMBO_REDIRECT_SETUP, "RedirectSetup" },
+		{ POKE_AI_COMBO_FAKE_OUT_SETUP, "FakeOutSetup" },
+		{ POKE_AI_COMBO_SCREENS_SETUP, "ScreensSetup" },
+		{ POKE_AI_COMBO_PERISH_TRAP, "PerishTrap" },
+		{ POKE_AI_COMBO_SPREAD_IMMUNE, "SpreadImmune" },
+		{ POKE_AI_COMBO_PIVOT_CYCLE, "PivotCycle" },
+		{ POKE_AI_COMBO_ALLY_BOOST, "AllyBoost" },
+		{ POKE_AI_COMBO_PAIR_OVERRIDE, "PairOverride" },
+	};
+	buf[0] = '\0';
+	size_t used = 0;
+	for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); ++i) {
+		if (!(comboMask & kNames[i].bit)) continue;
+		int written = snprintf(buf + used, bufSize - used, "%s%s", used > 0 ? "," : "", kNames[i].label);
+		if (written < 0) break;
+		used += (size_t) written;
+		if (used >= bufSize) {
+			buf[bufSize - 1] = '\0';
+			break;
+		}
+	}
+	if (used == 0) {
+		snprintf(buf, bufSize, "None");
+	}
+}

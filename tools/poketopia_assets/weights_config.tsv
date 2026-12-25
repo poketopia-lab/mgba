@@ -1,0 +1,40 @@
+# Scoring weights for Poketopia host-side AI team selection (poketopia_ai_select.c).
+# Format: <key>\t<integer_value>
+# Percentages use 0..100; score weights use fixed integer scale (100 = 1.0x baseline).
+
+# Minimax vs Expected-Value blend across opponent's Top-K projected plans.
+expected_weight_pct	65
+worst_case_weight_pct	35
+opp_top_k	5
+opp_diversity_penalty	45
+
+# Lead matchup (Turn 1-2 pressure: estimated Lv50 damage + speed edge + lead disruption).
+lead_damage_weight	120
+lead_speed_weight	38
+lead_disrupt_weight	30
+
+# Team-level type coverage & defensive synergy (set evaluation, not individual sum).
+shared_weakness_all_penalty	95
+shared_weakness_most_penalty	35
+defensive_resist_bonus	22
+offense_wall_stuck_penalty	75
+offense_coverage_bonus	20
+phys_spec_skew_penalty	20
+
+# Combo synergy & dependency preservation.
+self_combo_full_weight	115
+self_combo_lead_bonus_pct	45
+self_combo_orphan_penalty	110
+combo_disrupt_dampen_pct	45
+combo_anti_disrupt_restore_pct	65
+
+# Speed control & late-game sweep safety.
+no_speed_answer_penalty	55
+speed_control_match_bonus	28
+
+# Explicit roster hint weight (optional soft hint from Colosseum opponent defs; never hard-locks).
+roster_hint_bonus	18
+
+# Singles-specific adjustments.
+singles_dead_doubles_move_penalty	40
+singles_lead_matchup_weight	130

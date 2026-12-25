@@ -1,0 +1,172 @@
+/* Copyright (c) 2026 Poketopia Lab
+ *
+ * Standalone CLI harness for offline verification & tuning of poketopia_ai_select.c.
+ *
+ * Usage:
+ *   poketopia_select_cli --assets <dir> [--no-overrides] < scenario.txt
+ *
+ * Input format (tab-separated lines):
+ *   FORMAT <0=singles|1=doubles>
+ *   PICK <1..6>
+ *   HINT <hex_mask>
+ *   ACE <0|1>
+ *   SELF <species> <item> <ability> <m1> <m2> <m3> <m4> <tera> <lv> <hp> <atk> <def> <spa> <spd> <spe>
+ *   OPP  <species> <type1> <type2> <policy:0=pub,1=base,2=hidden> <lv>
+ */
+#include <mgba/internal/gba/poketopia_ai_select.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void PrintJsonResult(const struct PoketopiaAiSelectResult* res) {
+	char selfCombo[256];
+	char oppCombo[256];
+	PoketopiaAiFormatComboMask(res->detectedSelfComboMask, selfCombo, sizeof(selfCombo));
+	PoketopiaAiFormatComboMask(res->detectedOppComboMask, oppCombo, sizeof(oppCombo));
+
+	printf("{\n");
+	printf("  \"ok\": %s,\n", res->ok ? "true" : "false");
+	printf("  \"outCount\": %u,\n", res->outCount);
+	printf("  \"outIndices\": [");
+	for (uint8_t i = 0; i < res->outCount; ++i) {
+		printf("%s%u", i > 0 ? ", " : "", res->outIndices[i]);
+	}
+	printf("],\n");
+	printf("  \"totalSelfPlansEvaluated\": %u,\n", res->totalSelfPlansEvaluated);
+	printf("  \"detectedSelfCombo\": \"%s\",\n", selfCombo);
+	printf("  \"detectedOppCombo\": \"%s\",\n", oppCombo);
+
+	printf("  \"oppContextThreat\": [");
+	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
+		printf("%s%d", i > 0 ? ", " : "", res->oppContextThreat[i]);
+	}
+	printf("],\n");
+
+	printf("  \"oppComplementScore\": [");
+	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
+		printf("%s%d", i > 0 ? ", " : "", res->oppComplementScore[i]);
+	}
+	printf("],\n");
+
+	printf("  \"oppTopPlans\": [\n");
+	for (uint8_t k = 0; k < res->oppTopPlanCount; ++k) {
+		const struct PoketopiaAiOppPlanSummary* op = &res->oppTopPlans[k];
+		char cbuf[192];
+		PoketopiaAiFormatComboMask(op->comboMask, cbuf, sizeof(cbuf));
+		printf("    {\"indices\": [");
+		for (uint8_t i = 0; i < op->count; ++i) {
+			printf("%s%u", i > 0 ? ", " : "", op->indices[i]);
+		}
+		printf("], \"score\": %d, \"weightPermille\": %d, \"combo\": \"%s\"}%s\n",
+			op->planScore, op->weightPermille, cbuf,
+			(k + 1u < res->oppTopPlanCount) ? "," : "");
+	}
+	printf("  ],\n");
+
+	printf("  \"topSelfPlans\": [\n");
+	for (uint8_t k = 0; k < res->rankedSelfPlanCount; ++k) {
+		const struct PoketopiaAiPlanSummary* sp = &res->topSelfPlans[k];
+		char cbuf[192];
+		PoketopiaAiFormatComboMask(sp->activeComboMask, cbuf, sizeof(cbuf));
+		printf("    {\"indices\": [");
+		for (uint8_t i = 0; i < sp->count; ++i) {
+			printf("%s%u", i > 0 ? ", " : "", sp->indices[i]);
+		}
+		printf("], \"final\": %d, \"expected\": %d, \"worst\": %d, \"lead\": %d, \"defense\": %d, \"offense\": %d, \"combo\": %d, \"comboTags\": \"%s\"}%s\n",
+			sp->finalScore, sp->expectedScore, sp->worstCaseScore,
+			sp->leadAvg, sp->defenseAvg, sp->offenseAvg, sp->comboAvg, cbuf,
+			(k + 1u < res->rankedSelfPlanCount) ? "," : "");
+	}
+	printf("  ]\n");
+	printf("}\n");
+}
+
+int main(int argc, char** argv) {
+	const char* assetsDir = NULL;
+	bool loadOverrides = true;
+
+	for (int i = 1; i < argc; ++i) {
+		if (strcmp(argv[i], "--assets") == 0 && i + 1 < argc) {
+			assetsDir = argv[++i];
+		} else if (strcmp(argv[i], "--no-overrides") == 0) {
+			loadOverrides = false;
+		}
+	}
+	if (!assetsDir) {
+		fprintf(stderr, "Usage: %s --assets <dir> [--no-overrides]\n", argv[0]);
+		return 2;
+	}
+
+	struct PoketopiaAiDatabase db;
+	if (!PoketopiaAiDbInit(&db, assetsDir, loadOverrides)) {
+		fprintf(stderr, "Failed to load AI metadata from %s\n", assetsDir);
+		return 1;
+	}
+
+	struct PoketopiaAiSelectRequest req;
+	memset(&req, 0, sizeof(req));
+	req.format = POKE_AI_FORMAT_DOUBLES;
+
+	char line[512];
+	while (fgets(line, sizeof(line), stdin)) {
+		if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') {
+			continue;
+		}
+		unsigned u1 = 0, u2 = 0, u3 = 0, u4 = 0, u5 = 0, u6 = 0, u7 = 0, u8 = 0, u9 = 0;
+		unsigned u10 = 0, u11 = 0, u12 = 0, u13 = 0, u14 = 0, u15 = 0;
+		if (sscanf(line, "FORMAT %u", &u1) == 1) {
+			req.format = (uint8_t) u1;
+		} else if (sscanf(line, "PICK %u", &u1) == 1) {
+			req.pickCount = (uint8_t) u1;
+		} else if (sscanf(line, "HINT %x", &u1) == 1) {
+			req.hintCoreMask = (uint8_t) u1;
+		} else if (sscanf(line, "ACE %u", &u1) == 1) {
+			req.aceReserveLast = (uint8_t) u1;
+		} else if (strncmp(line, "SELF ", 5) == 0 && req.selfCount < POKE_AI_MAX_PARTY) {
+			int n = sscanf(line + 5, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
+				&u1, &u2, &u3, &u4, &u5, &u6, &u7, &u8, &u9, &u10, &u11, &u12, &u13, &u14, &u15);
+			if (n >= 7) {
+				struct PoketopiaAiMonFull* m = &req.selfParty[req.selfCount++];
+				m->species = (uint16_t) u1;
+				m->item = (uint16_t) u2;
+				m->ability = (uint16_t) u3;
+				m->moves[0] = (uint16_t) u4;
+				m->moves[1] = (uint16_t) u5;
+				m->moves[2] = (uint16_t) u6;
+				m->moves[3] = (uint16_t) u7;
+				m->teraType = (uint8_t) (n >= 8 ? u8 : 0u);
+				m->level = (uint8_t) (n >= 9 ? u9 : 50u);
+				if (n >= 15) {
+					m->stats[0] = (uint16_t) u10;
+					m->stats[1] = (uint16_t) u11;
+					m->stats[2] = (uint16_t) u12;
+					m->stats[3] = (uint16_t) u13;
+					m->stats[4] = (uint16_t) u14;
+					m->stats[5] = (uint16_t) u15;
+				}
+			}
+		} else if (strncmp(line, "OPP ", 4) == 0 && req.oppCount < POKE_AI_MAX_PARTY) {
+			int n = sscanf(line + 4, "%u %u %u %u %u", &u1, &u2, &u3, &u4, &u5);
+			if (n >= 1) {
+				struct PoketopiaAiMonPublic* o = &req.oppParty[req.oppCount++];
+				o->species = (uint16_t) u1;
+				o->type1 = (uint8_t) (n >= 2 ? u2 : 0u);
+				o->type2 = (uint8_t) (n >= 3 ? u3 : 0u);
+				o->typeDisplayPolicy = (uint8_t) (n >= 4 ? u4 : 0u);
+				o->level = (uint8_t) (n >= 5 ? u5 : 50u);
+			}
+		}
+	}
+
+	struct PoketopiaAiSelectResult res;
+	if (!PoketopiaAiSelectTeam(&db, &req, &res)) {
+		fprintf(stderr, "PoketopiaAiSelectTeam failed\n");
+		PoketopiaAiDbDeinit(&db);
+		return 1;
+	}
+
+	PrintJsonResult(&res);
+	PoketopiaAiDbDeinit(&db);
+	return 0;
+}

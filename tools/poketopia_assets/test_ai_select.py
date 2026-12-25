@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""Comprehensive scenario verification suite for poketopia_ai_select.c.
+
+Compiles poketopia_select_cli with -Wall -Wextra -Werror, resolves real ROM
+SPECIES/ITEM/ABILITY/MOVE IDs from emerald-poketopia, and validates 14 competitive
+team-preview scenarios including minor Pokemon, special gimmicks (Beat Up,
+Weakness Policy, Simple Beam, Ability Swap, Tailwind, Trick Room, Commander,
+Minor Rain), team-level type complement, hidden-type privacy, and size edge cases.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from ai_meta_gen import find_cpp, parse_enum_values, run_cpp
+
+
+def build_cli(mgba_root: Path) -> Path:
+    """Compile standalone poketopia_select_cli binary with strict C11 warnings."""
+    out_bin = mgba_root / "build" / "poketopia_select_cli"
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "cc",
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        f"-I{mgba_root / 'include'}",
+        str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+        str(mgba_root / "tools" / "poketopia_assets" / "poketopia_select_cli.c"),
+        "-o",
+        str(out_bin),
+    ]
+    proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"CLI compile failed:\n{proc.stderr}")
+    return out_bin
+
+
+def load_rom_enums(emerald_root: Path) -> dict[str, int]:
+    """Extract compiled SPECIES/ITEM/ABILITY/MOVE/TYPE enum IDs from emerald-poketopia."""
+    cpp = find_cpp()
+    pp = run_cpp(cpp, emerald_root, """
+    #include "constants/species.h"
+    #include "constants/items.h"
+    #include "constants/abilities.h"
+    #include "constants/moves.h"
+    #include "constants/pokemon.h"
+    """)
+    env: dict[str, int] = {}
+    for pref in ("SPECIES_", "ITEM_", "ABILITY_", "MOVE_", "TYPE_"):
+        env.update(parse_enum_values(pp, pref))
+    return env
+
+
+def run_scenario(
+    cli_bin: Path,
+    assets_dir: Path,
+    env: dict[str, int],
+    *,
+    fmt: str,
+    pick: int,
+    self_mons: list[tuple[str, str, str, list[str], tuple[int, int, int, int, int, int] | None]],
+    opp_mons: list[tuple[str, str, str, int]],
+    no_overrides: bool = False,
+    hint: int = 0,
+    ace: int = 0,
+) -> dict:
+    """Execute one team-preview scenario against poketopia_select_cli and return parsed JSON."""
+    lines = [
+        f"FORMAT {1 if fmt == 'doubles' else 0}",
+        f"PICK {pick}",
+        f"HINT {hint:x}",
+        f"ACE {ace}",
+    ]
+    for sp, item, ab, moves, stats in self_mons:
+        mids = [env[m] for m in moves]
+        while len(mids) < 4:
+            mids.append(0)
+        st = stats if stats is not None else (0, 0, 0, 0, 0, 0)
+        lines.append(
+            f"SELF {env[sp]} {env[item]} {env[ab]} "
+            f"{mids[0]} {mids[1]} {mids[2]} {mids[3]} 0 50 "
+            f"{st[0]} {st[1]} {st[2]} {st[3]} {st[4]} {st[5]}"
+        )
+    for sp, t1, t2, policy in opp_mons:
+        lines.append(f"OPP {env[sp]} {env[t1]} {env[t2]} {policy} 50")
+
+    cmd = [str(cli_bin), "--assets", str(assets_dir)]
+    if no_overrides:
+        cmd.append("--no-overrides")
+    proc = subprocess.run(cmd, input="\n".join(lines) + "\n", text=True, capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"CLI execution failed:\n{proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+def format_names(indices: list[int], mons: list) -> str:
+    return " / ".join(f"[{i}]{mons[i][0].removeprefix('SPECIES_')}" for i in indices)
+
+
+def main() -> int:
+    mgba_root = Path(__file__).resolve().parents[2]
+    emerald_root = mgba_root.parent / "emerald-poketopia"
+    assets_dir = mgba_root / "build" / "poketopia_assets"
+
+    cli_bin = build_cli(mgba_root)
+    env = load_rom_enums(emerald_root)
+
+    passed = 0
+    failed = 0
+
+    def check(name: str, cond: bool, detail: str) -> None:
+        nonlocal passed, failed
+        if cond:
+            passed += 1
+            print(f"[PASS] {name}: {detail}")
+        else:
+            failed += 1
+            print(f"[FAIL] {name}: {detail}")
+
+    # -----------------------------------------------------------------------
+    # 1. El-Terra (Whimsicott + Terrakion) vs balanced team (Doubles 6->4)
+    # -----------------------------------------------------------------------
+    self_elterra = [
+        ("SPECIES_WHIMSICOTT", "ITEM_FOCUS_SASH", "ABILITY_PRANKSTER",
+         ["MOVE_BEAT_UP", "MOVE_TAILWIND", "MOVE_MOONBLAST", "MOVE_PROTECT"], (135, 78, 105, 97, 95, 184)),
+        ("SPECIES_TERRAKION", "ITEM_LIFE_ORB", "ABILITY_JUSTIFIED",
+         ["MOVE_ROCK_SLIDE", "MOVE_CLOSE_COMBAT", "MOVE_SACRED_SWORD", "MOVE_PROTECT"], (167, 181, 110, 82, 110, 176)),
+        ("SPECIES_FLUTTER_MANE", "ITEM_BOOSTER_ENERGY", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_MOONBLAST", "MOVE_SHADOW_BALL", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (131, 67, 75, 187, 155, 205)),
+        ("SPECIES_INCINEROAR", "ITEM_SAFETY_GOGGLES", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_KNOCK_OFF", "MOVE_PARTING_SHOT"], (202, 135, 110, 90, 110, 80)),
+        ("SPECIES_RILLABOOM", "ITEM_ASSAULT_VEST", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_GRASSY_GLIDE", "MOVE_WOOD_HAMMER", "MOVE_U_TURN"], (207, 177, 110, 72, 90, 105)),
+        ("SPECIES_URSHIFU_RAPID_STRIKE", "ITEM_CHOICE_SCARF", "ABILITY_UNSEEN_FIST",
+         ["MOVE_SURGING_STRIKES", "MOVE_CLOSE_COMBAT", "MOVE_AQUA_JET", "MOVE_U_TURN"], (175, 182, 120, 74, 80, 163)),
+    ]
+    opp_standard = [
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GHOLDENGO", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_CHI_YU", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_LANDORUS_THERIAN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RAGING_BOLT", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_KINGAMBIT", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r1 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_elterra, opp_mons=opp_standard)
+    check(
+        "1. El-Terra lead combo vs standard",
+        "BeatUp" in r1["detectedSelfCombo"] and set(r1["outIndices"][:2]) == {0, 1},
+        f"pick={format_names(r1['outIndices'], self_elterra)} combo={r1['topSelfPlans'][0]['comboTags']} score={r1['topSelfPlans'][0]['final']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 2. El-Terra combo score dampened against heavy anti-combo disruption
+    # -----------------------------------------------------------------------
+    opp_heavy_disrupt = [
+        ("SPECIES_INDEEDEE_F", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_AMOONGUSS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLUTTER_MANE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_URSHIFU_RAPID_STRIKE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r2 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_elterra, opp_mons=opp_heavy_disrupt)
+    elterra_combo_std = next((p["combo"] for p in r1["topSelfPlans"] if set(p["indices"][:2]) == {0, 1}), 0)
+    elterra_combo_dis = next((p["combo"] for p in r2["topSelfPlans"] if set(p["indices"][:2]) == {0, 1}), 0)
+    check(
+        "2. Disruption dampens El-Terra lead",
+        (set(r2["outIndices"][:2]) != {0, 1}) or (elterra_combo_dis < elterra_combo_std),
+        f"vs_std_combo={elterra_combo_std} vs_disrupt_combo={elterra_combo_dis} pick={format_names(r2['outIndices'], self_elterra)}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 3. Minor Beat Up (NO OVERRIDES): Weavile + Mudsdale (Stamina)
+    # -----------------------------------------------------------------------
+    self_minor_beatup = [
+        ("SPECIES_WEAVILE", "ITEM_FOCUS_SASH", "ABILITY_PRESSURE",
+         ["MOVE_BEAT_UP", "MOVE_ICICLE_CRASH", "MOVE_FAKE_OUT", "MOVE_PROTECT"], (145, 172, 85, 58, 105, 194)),
+        ("SPECIES_MUDSDALE", "ITEM_ASSAULT_VEST", "ABILITY_STAMINA",
+         ["MOVE_HIGH_HORSEPOWER", "MOVE_BODY_PRESS", "MOVE_HEAVY_SLAM", "MOVE_ROCK_SLIDE"], (207, 177, 120, 67, 105, 55)),
+        ("SPECIES_FLORGES", "ITEM_LEFTOVERS", "ABILITY_FLOWER_VEIL",
+         ["MOVE_MOONBLAST", "MOVE_PROTECT", "MOVE_POLLEN_PUFF", "MOVE_CALM_MIND"], (185, 76, 88, 132, 174, 95)),
+        ("SPECIES_MAGNEZONE", "ITEM_CHOICE_SPECS", "ABILITY_STURDY",
+         ["MOVE_THUNDERBOLT", "MOVE_FLASH_CANNON", "MOVE_VOLT_SWITCH", "MOVE_DISCHARGE"], (145, 81, 135, 182, 110, 80)),
+        ("SPECIES_STARAPTOR", "ITEM_CHOICE_SCARF", "ABILITY_INTIMIDATE",
+         ["MOVE_BRAVE_BIRD", "MOVE_CLOSE_COMBAT", "MOVE_U_TURN", "MOVE_FINAL_GAMBIT"], (160, 172, 90, 63, 80, 152)),
+        ("SPECIES_GASTRODON", "ITEM_SITRUS_BERRY", "ABILITY_STORM_DRAIN",
+         ["MOVE_EARTH_POWER", "MOVE_ICE_BEAM", "MOVE_RECOVER", "MOVE_PROTECT"], (218, 92, 110, 112, 115, 59)),
+    ]
+    r3 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_minor_beatup, opp_mons=opp_standard, no_overrides=True)
+    check(
+        "3. Minor Beat Up (no overrides) Weavile+Mudsdale",
+        "BeatUp" in r3["detectedSelfCombo"] and {0, 1}.issubset(set(r3["outIndices"])),
+        f"pick={format_names(r3['outIndices'], self_minor_beatup)} combo={r3['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 4. Self Weakness Policy + Steam Engine: Dragapult + Coalossal
+    # -----------------------------------------------------------------------
+    self_wp_coal = [
+        ("SPECIES_DRAGAPULT", "ITEM_LIFE_ORB", "ABILITY_CLEAR_BODY",
+         ["MOVE_SURF", "MOVE_DRAGON_DARTS", "MOVE_PHANTOM_FORCE", "MOVE_PROTECT"], (163, 172, 95, 120, 95, 213)),
+        ("SPECIES_COALOSSAL", "ITEM_WEAKNESS_POLICY", "ABILITY_STEAM_ENGINE",
+         ["MOVE_HEAT_WAVE", "MOVE_METEOR_BEAM", "MOVE_EARTH_POWER", "MOVE_PROTECT"], (217, 90, 140, 132, 110, 50)),
+        ("SPECIES_VENUSAUR", "ITEM_FOCUS_SASH", "ABILITY_CHLOROPHYLL",
+         ["MOVE_SLUDGE_BOMB", "MOVE_LEAF_STORM", "MOVE_EARTH_POWER", "MOVE_PROTECT"], (155, 92, 103, 152, 120, 132)),
+        ("SPECIES_GASTRODON", "ITEM_SITRUS_BERRY", "ABILITY_STORM_DRAIN",
+         ["MOVE_EARTH_POWER", "MOVE_ICE_BEAM", "MOVE_YAWN", "MOVE_PROTECT"], (218, 92, 110, 112, 115, 59)),
+        ("SPECIES_GRIMMSNARL", "ITEM_LIGHT_CLAY", "ABILITY_PRANKSTER",
+         ["MOVE_REFLECT", "MOVE_LIGHT_SCREEN", "MOVE_SPIRIT_BREAK", "MOVE_FAKE_OUT"], (202, 140, 95, 103, 115, 80)),
+        ("SPECIES_SCIZOR", "ITEM_CHOICE_BAND", "ABILITY_TECHNICIAN",
+         ["MOVE_BULLET_PUNCH", "MOVE_U_TURN", "MOVE_CLOSE_COMBAT", "MOVE_KNOCK_OFF"], (177, 182, 120, 67, 100, 85)),
+    ]
+    r4 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_wp_coal, opp_mons=opp_standard)
+    check(
+        "4. Self WP + Steam Engine Dragapult+Coalossal",
+        "SelfWP" in r4["detectedSelfCombo"] and set(r4["outIndices"][:2]) == {0, 1},
+        f"pick={format_names(r4['outIndices'], self_wp_coal)} combo={r4['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 5. Pure Minor Self Weakness Policy (NO OVERRIDES): Sneasel Ice Shard -> WP Flygon/Rhyperior
+    # -----------------------------------------------------------------------
+    self_minor_wp = [
+        ("SPECIES_SNEASEL", "ITEM_FOCUS_SASH", "ABILITY_INNER_FOCUS",
+         ["MOVE_ICE_SHARD", "MOVE_FAKE_OUT", "MOVE_KNOCK_OFF", "MOVE_PROTECT"], (130, 115, 75, 50, 95, 183)),
+        ("SPECIES_RHYPERIOR", "ITEM_WEAKNESS_POLICY", "ABILITY_SOLID_ROCK",
+         ["MOVE_ROCK_SLIDE", "MOVE_HIGH_HORSEPOWER", "MOVE_ICE_PUNCH", "MOVE_PROTECT"], (222, 192, 150, 67, 107, 60)),
+        ("SPECIES_DUSCLOPS", "ITEM_EVIOLITE", "ABILITY_FRISK",
+         ["MOVE_TRICK_ROOM", "MOVE_NIGHT_SHADE", "MOVE_WILL_O_WISP", "MOVE_HELPING_HAND"], (147, 81, 180, 72, 180, 45)),
+        ("SPECIES_ROTOM_WASH", "ITEM_SITRUS_BERRY", "ABILITY_LEVITATE",
+         ["MOVE_HYDRO_PUMP", "MOVE_THUNDERBOLT", "MOVE_WILL_O_WISP", "MOVE_PROTECT"], (157, 76, 127, 125, 127, 106)),
+        ("SPECIES_TOGEKISS", "ITEM_SAFETY_GOGGLES", "ABILITY_SERENE_GRACE",
+         ["MOVE_FOLLOW_ME", "MOVE_AIR_SLASH", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (192, 63, 115, 140, 135, 100)),
+        ("SPECIES_ARCANINE", "ITEM_ASSAULT_VEST", "ABILITY_INTIMIDATE",
+         ["MOVE_FLARE_BLITZ", "MOVE_EXTREME_SPEED", "MOVE_SNARL", "MOVE_CLOSE_COMBAT"], (197, 162, 100, 108, 100, 115)),
+    ]
+    r5 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_minor_wp, opp_mons=opp_standard, no_overrides=True)
+    check(
+        "5. Minor Self WP (no overrides) Sneasel+Rhyperior",
+        "SelfWP" in r5["detectedSelfCombo"] and {0, 1}.issubset(set(r5["outIndices"])),
+        f"pick={format_names(r5['outIndices'], self_minor_wp)} combo={r5['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 6. Simple Beam + Stored Power Setup (NO OVERRIDES): Audino + Latias/Espeon
+    # -----------------------------------------------------------------------
+    self_simple = [
+        ("SPECIES_AUDINO", "ITEM_MENTAL_HERB", "ABILITY_REGENERATOR",
+         ["MOVE_SIMPLE_BEAM", "MOVE_HEAL_PULSE", "MOVE_HELPING_HAND", "MOVE_PROTECT"], (210, 72, 138, 72, 138, 70)),
+        ("SPECIES_ESPEON", "ITEM_SITRUS_BERRY", "ABILITY_MAGIC_BOUNCE",
+         ["MOVE_CALM_MIND", "MOVE_STORED_POWER", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (172, 76, 95, 165, 115, 178)),
+        ("SPECIES_CONKELDURR", "ITEM_FLAME_ORB", "ABILITY_GUTS",
+         ["MOVE_DRAIN_PUNCH", "MOVE_MACH_PUNCH", "MOVE_KNOCK_OFF", "MOVE_PROTECT"], (212, 192, 115, 67, 85, 65)),
+        ("SPECIES_ROTOM_HEAT", "ITEM_SITRUS_BERRY", "ABILITY_LEVITATE",
+         ["MOVE_OVERHEAT", "MOVE_THUNDERBOLT", "MOVE_WILL_O_WISP", "MOVE_PROTECT"], (157, 76, 127, 125, 127, 106)),
+        ("SPECIES_MILOTIC", "ITEM_LEFTOVERS", "ABILITY_COMPETITIVE",
+         ["MOVE_SCALD", "MOVE_ICE_BEAM", "MOVE_RECOVER", "MOVE_PROTECT"], (202, 72, 110, 120, 145, 101)),
+        ("SPECIES_KROOKODILE", "ITEM_CHOICE_SCARF", "ABILITY_INTIMIDATE",
+         ["MOVE_EARTHQUAKE", "MOVE_KNOCK_OFF", "MOVE_ROCK_SLIDE", "MOVE_CLOSE_COMBAT"], (170, 169, 100, 76, 90, 158)),
+    ]
+    r6 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_simple, opp_mons=opp_standard, no_overrides=True)
+    check(
+        "6. Simple Beam + Stored Power (no overrides) Audino+Espeon",
+        "SimpleBeam" in r6["detectedSelfCombo"] and {0, 1}.issubset(set(r6["outIndices"])),
+        f"pick={format_names(r6['outIndices'], self_simple)} combo={r6['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 7. Neutralizing Gas + Slaking (Negative ability unlock)
+    # -----------------------------------------------------------------------
+    self_gas = [
+        ("SPECIES_WEEZING_GALAR", "ITEM_SITRUS_BERRY", "ABILITY_NEUTRALIZING_GAS",
+         ["MOVE_DAZZLING_GLEAM", "MOVE_SLUDGE_BOMB", "MOVE_WILL_O_WISP", "MOVE_PROTECT"], (172, 99, 172, 105, 90, 80)),
+        ("SPECIES_SLAKING", "ITEM_CHOICE_BAND", "ABILITY_TRUANT",
+         ["MOVE_DOUBLE_EDGE", "MOVE_EARTHQUAKE", "MOVE_KNOCK_OFF", "MOVE_ROCK_SLIDE"], (225, 212, 120, 103, 85, 167)),
+        ("SPECIES_ROTOM_WASH", "ITEM_LEFTOVERS", "ABILITY_LEVITATE",
+         ["MOVE_HYDRO_PUMP", "MOVE_THUNDERBOLT", "MOVE_WILL_O_WISP", "MOVE_PROTECT"], (157, 76, 127, 125, 127, 106)),
+        ("SPECIES_CORVIKNIGHT", "ITEM_ROCKY_HELMET", "ABILITY_MIRROR_ARMOR",
+         ["MOVE_BRAVE_BIRD", "MOVE_BODY_PRESS", "MOVE_TAILWIND", "MOVE_ROOST"], (205, 107, 157, 65, 105, 87)),
+        ("SPECIES_HYDREIGON", "ITEM_LIFE_ORB", "ABILITY_LEVITATE",
+         ["MOVE_DRACO_METEOR", "MOVE_DARK_PULSE", "MOVE_HEAT_WAVE", "MOVE_PROTECT"], (167, 112, 110, 177, 110, 165)),
+        ("SPECIES_TYRANITAR", "ITEM_ASSAULT_VEST", "ABILITY_SAND_STREAM",
+         ["MOVE_ROCK_SLIDE", "MOVE_CRUNCH", "MOVE_LOW_KICK", "MOVE_HEAVY_SLAM"], (207, 186, 130, 103, 120, 81)),
+    ]
+    r7 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_gas, opp_mons=opp_standard, no_overrides=True)
+    check(
+        "7. Neutralizing Gas + Slaking pair (no overrides)",
+        "AbilitySwap" in r7["detectedSelfCombo"] and set(r7["outIndices"][:2]) == {0, 1},
+        f"pick={format_names(r7['outIndices'], self_gas)} combo={r7['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 8. Tailwind core (Tornadus + fast/mid sweepers)
+    # -----------------------------------------------------------------------
+    self_tw = [
+        ("SPECIES_TORNADUS", "ITEM_COVERT_CLOAK", "ABILITY_PRANKSTER",
+         ["MOVE_TAILWIND", "MOVE_BLEAKWIND_STORM", "MOVE_TAUNT", "MOVE_PROTECT"], (186, 121, 90, 145, 100, 179)),
+        ("SPECIES_CHI_YU", "ITEM_CHOICE_SPECS", "ABILITY_BEADS_OF_RUIN",
+         ["MOVE_HEAT_WAVE", "MOVE_DARK_PULSE", "MOVE_OVERHEAT", "MOVE_SNARL"], (131, 90, 100, 187, 140, 167)),
+        ("SPECIES_FLUTTER_MANE", "ITEM_FOCUS_SASH", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_MOONBLAST", "MOVE_SHADOW_BALL", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (131, 67, 75, 187, 155, 205)),
+        ("SPECIES_URSHIFU_RAPID_STRIKE", "ITEM_MYSTIC_WATER", "ABILITY_UNSEEN_FIST",
+         ["MOVE_SURGING_STRIKES", "MOVE_CLOSE_COMBAT", "MOVE_AQUA_JET", "MOVE_DETECT"], (175, 182, 120, 74, 80, 149)),
+        ("SPECIES_RILLABOOM", "ITEM_ASSAULT_VEST", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_GRASSY_GLIDE", "MOVE_WOOD_HAMMER", "MOVE_U_TURN"], (207, 177, 110, 72, 90, 105)),
+        ("SPECIES_AMOONGUSS", "ITEM_ROCKY_HELMET", "ABILITY_REGENERATOR",
+         ["MOVE_SPORE", "MOVE_RAGE_POWDER", "MOVE_POLLEN_PUFF", "MOVE_PROTECT"], (221, 94, 134, 105, 100, 50)),
+    ]
+    r8 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_tw, opp_mons=opp_standard)
+    check(
+        "8. Tailwind setter leads with sweeper",
+        "Tailwind" in r8["detectedSelfCombo"] and (0 in r8["outIndices"][:2]),
+        f"pick={format_names(r8['outIndices'], self_tw)} combo={r8['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 9. Minor Trick Room (NO OVERRIDES): Beheeyem + Escavalier/Torkoal
+    # -----------------------------------------------------------------------
+    self_tr = [
+        ("SPECIES_BEHEEYEM", "ITEM_MENTAL_HERB", "ABILITY_TELEPATHY",
+         ["MOVE_TRICK_ROOM", "MOVE_PSYCHIC", "MOVE_ALLY_SWITCH", "MOVE_PROTECT"], (182, 85, 120, 160, 115, 40)),
+        ("SPECIES_ESCAVALIER", "ITEM_LIFE_ORB", "ABILITY_OVERCOAT",
+         ["MOVE_IRON_HEAD", "MOVE_MEGAHORN", "MOVE_CLOSE_COMBAT", "MOVE_PROTECT"], (177, 205, 125, 72, 125, 22)),
+        ("SPECIES_TORKOAL", "ITEM_CHARCOAL", "ABILITY_DROUGHT",
+         ["MOVE_ERUPTION", "MOVE_HEAT_WAVE", "MOVE_EARTH_POWER", "MOVE_PROTECT"], (177, 94, 160, 150, 90, 22)),
+        ("SPECIES_INDEEDEE_F", "ITEM_SAFETY_GOGGLES", "ABILITY_PSYCHIC_SURGE",
+         ["MOVE_FOLLOW_ME", "MOVE_TRICK_ROOM", "MOVE_HELPING_HAND", "MOVE_PSYCHIC"], (177, 67, 117, 115, 125, 85)),
+        ("SPECIES_JOLTEON", "ITEM_CHOICE_SPECS", "ABILITY_VOLT_ABSORB",
+         ["MOVE_THUNDERBOLT", "MOVE_SHADOW_BALL", "MOVE_VOLT_SWITCH", "MOVE_PROTECT"], (140, 76, 80, 162, 115, 200)),
+        ("SPECIES_CROBAT", "ITEM_FOCUS_SASH", "ABILITY_INNER_FOCUS",
+         ["MOVE_BRAVE_BIRD", "MOVE_TAUNT", "MOVE_TAILWIND", "MOVE_SUPER_FANG"], (160, 110, 100, 81, 100, 200)),
+    ]
+    r9 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_tr, opp_mons=opp_standard, no_overrides=True)
+    has_tr_setter = (0 in r9["outIndices"]) or (3 in r9["outIndices"])
+    has_tr_sweeper = (1 in r9["outIndices"]) or (2 in r9["outIndices"])
+    check(
+        "9. Minor Trick Room (no overrides) setter+sweeper co-selected",
+        "TrickRoom" in r9["detectedSelfCombo"] and has_tr_setter and has_tr_sweeper,
+        f"pick={format_names(r9['outIndices'], self_tr)} combo={r9['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 10. Commander (Dondozo + Tatsugiri): paired in Doubles, Tatsugiri banned in Singles
+    # -----------------------------------------------------------------------
+    self_sushi = [
+        ("SPECIES_DONDOZO", "ITEM_LEFTOVERS", "ABILITY_UNAWARE",
+         ["MOVE_WAVE_CRASH", "MOVE_ORDER_UP", "MOVE_EARTHQUAKE", "MOVE_PROTECT"], (257, 152, 135, 76, 95, 55)),
+        ("SPECIES_TATSUGIRI", "ITEM_CHOICE_SCARF", "ABILITY_COMMANDER",
+         ["MOVE_MUDDY_WATER", "MOVE_DRACO_METEOR", "MOVE_ICY_WIND", "MOVE_PROTECT"], (143, 63, 80, 172, 115, 147)),
+        ("SPECIES_FLUTTER_MANE", "ITEM_FOCUS_SASH", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_MOONBLAST", "MOVE_SHADOW_BALL", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (131, 67, 75, 187, 155, 205)),
+        ("SPECIES_CHI_YU", "ITEM_LIFE_ORB", "ABILITY_BEADS_OF_RUIN",
+         ["MOVE_HEAT_WAVE", "MOVE_DARK_PULSE", "MOVE_OVERHEAT", "MOVE_PROTECT"], (131, 90, 100, 187, 140, 167)),
+        ("SPECIES_DRAGONITE", "ITEM_CHOICE_BAND", "ABILITY_INNER_FOCUS",
+         ["MOVE_EXTREME_SPEED", "MOVE_OUTRAGE", "MOVE_EARTHQUAKE", "MOVE_FIRE_PUNCH"], (167, 204, 115, 108, 120, 132)),
+        ("SPECIES_GLIMMORA", "ITEM_FOCUS_SASH", "ABILITY_TOXIC_DEBRIS",
+         ["MOVE_MORTAL_SPIN", "MOVE_POWER_GEM", "MOVE_EARTH_POWER", "MOVE_SPIKY_SHIELD"], (158, 67, 110, 182, 101, 151)),
+    ]
+    r10d = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_sushi, opp_mons=opp_standard)
+    r10s = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=3, self_mons=self_sushi, opp_mons=opp_standard)
+    check(
+        "10a. Commander paired in Doubles",
+        "Commander" in r10d["detectedSelfCombo"] and {0, 1}.issubset(set(r10d["outIndices"])),
+        f"pick={format_names(r10d['outIndices'], self_sushi)}",
+    )
+    check(
+        "10b. Tatsugiri avoided in Singles",
+        1 not in r10s["outIndices"],
+        f"pick={format_names(r10s['outIndices'], self_sushi)}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 11. Opponent Minor Rain (NO OVERRIDES): Pelipper + Floatzel + Kabutops
+    #     Verify Floatzel's context threat jumps when paired with Pelipper vs alone,
+    #     and AI brings weather denial / grass-electric answers.
+    # -----------------------------------------------------------------------
+    opp_minor_rain = [
+        ("SPECIES_PELIPPER", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLOATZEL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_KABUTOPS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FERROTHORN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_ZAPDOS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SCIZOR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    opp_no_rain = [
+        ("SPECIES_STARAPTOR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLOATZEL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RAMPARDOS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FERROTHORN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_ZAPDOS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SCIZOR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    self_vs_rain = [
+        ("SPECIES_TYRANITAR", "ITEM_ASSAULT_VEST", "ABILITY_SAND_STREAM",
+         ["MOVE_ROCK_SLIDE", "MOVE_CRUNCH", "MOVE_LOW_KICK", "MOVE_THUNDER_PUNCH"], (207, 186, 130, 103, 120, 81)),
+        ("SPECIES_RILLABOOM", "ITEM_MIRACLE_SEED", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_GRASSY_GLIDE", "MOVE_WOOD_HAMMER", "MOVE_HIGH_HORSEPOWER"], (207, 194, 110, 72, 90, 105)),
+        ("SPECIES_RAGING_BOLT", "ITEM_LEFT_OVERS" if "ITEM_LEFT_OVERS" in env else "ITEM_LEFTOVERS", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_THUNDERCLAP", "MOVE_THUNDERBOLT", "MOVE_DRACO_METEOR", "MOVE_PROTECT"], (232, 84, 111, 189, 109, 95)),
+        ("SPECIES_ARCANINE", "ITEM_SITRUS_BERRY", "ABILITY_INTIMIDATE",
+         ["MOVE_FLARE_BLITZ", "MOVE_EXTREME_SPEED", "MOVE_WILL_O_WISP", "MOVE_PROTECT"], (197, 162, 100, 108, 100, 115)),
+        ("SPECIES_COAL_BAD" if False else "SPECIES_MAGCARGO", "ITEM_SITRUS_BERRY", "ABILITY_FLAME_BODY",
+         ["MOVE_LAVA_PLUME", "MOVE_ANCIENT_POWER", "MOVE_RECOVER", "MOVE_PROTECT"], (167, 63, 140, 110, 100, 50)),
+        ("SPECIES_INCINEROAR", "ITEM_SAFETY_GOGGLES", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_KNOCK_OFF", "MOVE_PARTING_SHOT"], (202, 135, 110, 90, 110, 80)),
+    ]
+    r11_rain = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_vs_rain, opp_mons=opp_minor_rain, no_overrides=True)
+    r11_norain = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_vs_rain, opp_mons=opp_no_rain, no_overrides=True)
+    check(
+        "11a. Minor Floatzel threat rises in Rain context (no overrides)",
+        "Weather" in r11_rain["detectedOppCombo"] and r11_rain["oppContextThreat"][1] > r11_norain["oppContextThreat"][1],
+        f"floatzel_threat_with_pelipper={r11_rain['oppContextThreat'][1]} vs without={r11_norain['oppContextThreat'][1]}",
+    )
+    check(
+        "11b. AI brings grass/electric/weather answers vs Minor Rain & drops 4x-weak Magcargo",
+        4 not in r11_rain["outIndices"] and ({1, 2}.issubset(set(r11_rain["outIndices"]))),
+        f"pick={format_names(r11_rain['outIndices'], self_vs_rain)}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 12. Team-level Type Complement: avoid 4x Ground-weak stack vs Ground team
+    # -----------------------------------------------------------------------
+    self_type_comp = [
+        ("SPECIES_HEATRAN", "ITEM_LEFTOVERS", "ABILITY_FLASH_FIRE",
+         ["MOVE_HEAT_WAVE", "MOVE_FLASH_CANNON", "MOVE_EARTH_POWER", "MOVE_PROTECT"], (198, 99, 126, 182, 126, 97)),
+        ("SPECIES_MAGNEZONE", "ITEM_CHOICE_SPECS", "ABILITY_STURDY",
+         ["MOVE_THUNDERBOLT", "MOVE_FLASH_CANNON", "MOVE_VOLT_SWITCH", "MOVE_DISCHARGE"], (145, 81, 135, 182, 110, 80)),
+        ("SPECIES_TYRANITAR", "ITEM_ASSAULT_VEST", "ABILITY_SAND_STREAM",
+         ["MOVE_ROCK_SLIDE", "MOVE_CRUNCH", "MOVE_LOW_KICK", "MOVE_ICE_PUNCH"], (207, 186, 130, 103, 120, 81)),
+        ("SPECIES_TOXTRICITY", "ITEM_LIFE_ORB", "ABILITY_PUNK_ROCK",
+         ["MOVE_OVERDRIVE", "MOVE_SLUDGE_BOMB", "MOVE_BOOMBURST", "MOVE_PROTECT"], (150, 108, 90, 166, 90, 127)),
+        ("SPECIES_CORVIKNIGHT", "ITEM_ROCKY_HELMET", "ABILITY_MIRROR_ARMOR",
+         ["MOVE_BRAVE_BIRD", "MOVE_BODY_PRESS", "MOVE_TAILWIND", "MOVE_ROOST"], (205, 107, 157, 65, 105, 87)),
+        ("SPECIES_ROTOM_WASH", "ITEM_SITRUS_BERRY", "ABILITY_LEVITATE",
+         ["MOVE_HYDRO_PUMP", "MOVE_THUNDERBOLT", "MOVE_WILL_O_WISP", "MOVE_PROTECT"], (157, 76, 127, 125, 127, 106)),
+    ]
+    opp_ground = [
+        ("SPECIES_LANDORUS_THERIAN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GARCHOMP", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_URSALUNA", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_EXCADRILL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_HIPPOWDON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_TING_LU", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r12 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_type_comp, opp_mons=opp_ground, no_overrides=True)
+    check(
+        "12. Type complement brings Ground-immune pivots vs Ground team",
+        {4, 5}.issubset(set(r12["outIndices"])),
+        f"pick={format_names(r12['outIndices'], self_type_comp)}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 13. Public Information Privacy: Arceus TYPE_DISPLAY_HIDDEN ignores fake passed types
+    # -----------------------------------------------------------------------
+    opp_arceus_a = [
+        ("SPECIES_ARCEUS", "TYPE_FIRE", "TYPE_FIRE", 2),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GHOLDENGO", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLUTTER_MANE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    opp_arceus_b = [
+        ("SPECIES_ARCEUS", "TYPE_WATER", "TYPE_WATER", 2),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GHOLDENGO", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLUTTER_MANE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r13a = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_vs_rain, opp_mons=opp_arceus_a)
+    r13b = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_vs_rain, opp_mons=opp_arceus_b)
+    check(
+        "13. Hidden-type Arceus never leaks type into AI selection",
+        r13a["outIndices"] == r13b["outIndices"] and r13a["topSelfPlans"][0]["final"] == r13b["topSelfPlans"][0]["final"],
+        f"fire_hidden={r13a['outIndices']}/{r13a['topSelfPlans'][0]['final']} vs water_hidden={r13b['outIndices']}/{r13b['topSelfPlans'][0]['final']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 14. Party size edge cases (6->3, 5->3, 4->3, 3->3, 2->2, 1->1) + strict determinism
+    # -----------------------------------------------------------------------
+    edge_ok = True
+    edge_details = []
+    for fmt_name, n_self, p_cnt in [("singles", 6, 3), ("singles", 5, 3), ("singles", 4, 3), ("singles", 3, 3), ("doubles", 2, 2), ("singles", 1, 1)]:
+        r_a = run_scenario(cli_bin, assets_dir, env, fmt=fmt_name, pick=p_cnt, self_mons=self_elterra[:n_self], opp_mons=opp_standard[:n_self])
+        r_b = run_scenario(cli_bin, assets_dir, env, fmt=fmt_name, pick=p_cnt, self_mons=self_elterra[:n_self], opp_mons=opp_standard[:n_self])
+        idx = r_a["outIndices"]
+        valid = (
+            r_a["ok"]
+            and len(idx) == p_cnt
+            and len(set(idx)) == p_cnt
+            and all(0 <= x < n_self for x in idx)
+            and idx == r_b["outIndices"]
+        )
+        if not valid:
+            edge_ok = False
+        edge_details.append(f"{fmt_name[0]}{n_self}->{p_cnt}:{idx}")
+    check("14. Size boundaries & strict determinism", edge_ok, " ".join(edge_details))
+
+    # -----------------------------------------------------------------------
+    # 15. Metadata table integrity check (verifying generated TSVs themselves)
+    # -----------------------------------------------------------------------
+    mv_rows = {}
+    for ln in (assets_dir / "moves_ai_meta.tsv").read_text(encoding="utf-8").splitlines():
+        p = ln.split("\t")
+        if len(p) == 8:
+            mv_rows[int(p[0])] = (int(p[1]), int(p[2]), int(p[3]), int(p[6]), int(p[7], 16))
+    surf_row = mv_rows.get(env["MOVE_SURF"])
+    meta_ok = (
+        len(mv_rows) >= 900
+        and all(r[1] in (0, 1, 2, 3) for r in mv_rows.values())
+        and surf_row is not None
+        and surf_row[1] == 2  # DAMAGE_CATEGORY_SPECIAL
+        and surf_row[3] == 2  # MTARGET_FOES_AND_ALLY
+        and (surf_row[4] & (1 << 40)) != 0  # MFLAG_HITS_ALLY
+    )
+    check(
+        "15. Metadata TSV integrity (categories + ternary target MOVE_SURF)",
+        meta_ok,
+        f"moves={len(mv_rows)} surf={surf_row}",
+    )
+
+    print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

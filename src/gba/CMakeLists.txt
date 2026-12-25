@@ -20,6 +20,7 @@ set(SOURCE_FILES
 	io.c
 	memory.c
 	overrides.c
+	poketopia_ai_select.c
 	poketopia_ext.c
 	renderers/cache-set.c
 	renderers/common.c
