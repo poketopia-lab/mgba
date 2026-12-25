@@ -1351,11 +1351,15 @@ def generate_ai_metadata(emerald_root: Path, out_dir: Path, assets_src_dir: Path
 
     # Step 6: Resolve optional competitive overrides (meta_overrides_src.tsv -> meta_overrides.tsv).
     overrides_count = 0
+    pair_count = 0
     src_ov = assets_src_dir / "meta_overrides_src.tsv"
     dst_ov = out_dir / "meta_overrides.tsv"
     if src_ov.is_file():
         resolved_lines: list[str] = []
-        for raw_line in src_ov.read_text(encoding="utf-8").splitlines():
+        seen_mon_sids: set[int] = set()
+        seen_pairs: set[tuple[int, int]] = set()
+        unresolved_errors: list[str] = []
+        for lineno, raw_line in enumerate(src_ov.read_text(encoding="utf-8").splitlines(), 1):
             line = raw_line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -1365,25 +1369,52 @@ def generate_ai_metadata(emerald_root: Path, out_dir: Path, assets_src_dir: Path
                 sp_sym = parts[1].strip()
                 sid = species_ids.get(sp_sym)
                 if sid is None:
+                    unresolved_errors.append(f"line {lineno}: unknown MON species {sp_sym}")
                     continue
+                if sid in seen_mon_sids:
+                    unresolved_errors.append(f"line {lineno}: duplicate MON species {sp_sym} (id={sid})")
+                    continue
+                seen_mon_sids.add(sid)
                 threat_bonus = int(parts[2])
-                extra_rflags = eval_flag_expr(parts[3], globals(), "RFLAG_")
+                extra_rflags = eval_flag_expr(parts[3], globals(), "RFLAG_", strict=True, err_ctx=f"line {lineno}")
                 extra_moves = []
                 for ms in parts[4].split(","):
                     ms = ms.strip()
-                    if ms and ms in move_ids:
-                        extra_moves.append(str(move_ids[ms]))
+                    if not ms or ms == "-" or ms == "0":
+                        continue
+                    if ms not in move_ids:
+                        unresolved_errors.append(f"line {lineno}: unknown MOVE {ms} on {sp_sym}")
+                        continue
+                    extra_moves.append(str(move_ids[ms]))
                 resolved_lines.append(f"MON\t{sid}\t{threat_bonus}\t{extra_rflags:x}\t{','.join(extra_moves)}")
                 overrides_count += 1
             elif kind == "PAIR" and len(parts) >= 5:
-                s1 = species_ids.get(parts[1].strip())
-                s2 = species_ids.get(parts[2].strip())
-                if s1 is None or s2 is None:
+                s1_sym = parts[1].strip()
+                s2_sym = parts[2].strip()
+                s1 = species_ids.get(s1_sym)
+                s2 = species_ids.get(s2_sym)
+                if s1 is None:
+                    unresolved_errors.append(f"line {lineno}: unknown PAIR speciesA {s1_sym}")
                     continue
+                if s2 is None:
+                    unresolved_errors.append(f"line {lineno}: unknown PAIR speciesB {s2_sym}")
+                    continue
+                pair_key = (min(s1, s2), max(s1, s2))
+                if pair_key in seen_pairs:
+                    unresolved_errors.append(f"line {lineno}: duplicate PAIR ({s1_sym}, {s2_sym})")
+                    continue
+                seen_pairs.add(pair_key)
                 pair_bonus = int(parts[3])
                 tag = parts[4].strip()
                 resolved_lines.append(f"PAIR\t{s1}\t{s2}\t{pair_bonus}\t{tag}")
                 overrides_count += 1
+                pair_count += 1
+            else:
+                unresolved_errors.append(f"line {lineno}: malformed override row: {line}")
+        if pair_count > 128:
+            unresolved_errors.append(f"PAIR override count {pair_count} exceeds POKE_AI_MAX_PAIR_OVERRIDES (128)")
+        if unresolved_errors:
+            raise ValueError("meta_overrides_src.tsv validation failed:\n  " + "\n  ".join(unresolved_errors))
         dst_ov.write_text("\n".join(resolved_lines) + ("\n" if resolved_lines else ""), encoding="utf-8")
 
     # Step 7: Copy weights_config.tsv if present.
@@ -1400,7 +1431,14 @@ def generate_ai_metadata(emerald_root: Path, out_dir: Path, assets_src_dir: Path
     }
 
 
-def eval_flag_expr(expr: str, ns: dict[str, object], prefix: str) -> int:
+def eval_flag_expr(
+    expr: str,
+    ns: dict[str, object],
+    prefix: str,
+    *,
+    strict: bool = False,
+    err_ctx: str = "",
+) -> int:
     """Resolve pipe-separated symbolic flag names (e.g. 'TR_SETTER|REDIRECTOR') into an int mask."""
     expr = expr.strip()
     if not expr or expr == "0" or expr == "-":
@@ -1414,6 +1452,8 @@ def eval_flag_expr(expr: str, ns: dict[str, object], prefix: str) -> int:
         val = ns.get(key)
         if isinstance(val, int):
             mask |= val
+        elif strict:
+            raise ValueError(f"{err_ctx}: unknown flag {tok} (looked up {key})")
     return mask
 
 

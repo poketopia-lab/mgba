@@ -107,20 +107,20 @@ void PoketopiaAiSetDefaultWeights(struct PoketopiaAiWeights* outWeights) {
 	outWeights->oppTopK = 5;
 	outWeights->oppDiversityPenalty = 45;
 
-	outWeights->leadDamageWeight = 120;
-	outWeights->leadSpeedWeight = 38;
-	outWeights->leadDisruptWeight = 30;
+	outWeights->leadDamageWeight = 160;
+	outWeights->leadSpeedWeight = 48;
+	outWeights->leadDisruptWeight = 34;
 
-	outWeights->sharedWeaknessAllPenalty = 95;
-	outWeights->sharedWeaknessMostPenalty = 35;
+	outWeights->sharedWeaknessAllPenalty = 140;
+	outWeights->sharedWeaknessMostPenalty = 42;
 	outWeights->defensiveResistBonus = 22;
-	outWeights->offenseWallStuckPenalty = 75;
-	outWeights->offenseCoverageBonus = 20;
-	outWeights->physSpecSkewPenalty = 20;
+	outWeights->offenseWallStuckPenalty = 85;
+	outWeights->offenseCoverageBonus = 22;
+	outWeights->physSpecSkewPenalty = 22;
 
-	outWeights->selfComboFullWeight = 115;
+	outWeights->selfComboFullWeight = 100;
 	outWeights->selfComboLeadBonusPct = 45;
-	outWeights->selfComboOrphanPenalty = 110;
+	outWeights->selfComboOrphanPenalty = 115;
 	outWeights->comboDisruptDampenPct = 45;
 	outWeights->comboAntiDisruptRestorePct = 65;
 
@@ -130,7 +130,7 @@ void PoketopiaAiSetDefaultWeights(struct PoketopiaAiWeights* outWeights) {
 	outWeights->rosterHintBonus = 18;
 
 	outWeights->singlesDeadDoublesMovePenalty = 40;
-	outWeights->singlesLeadMatchupWeight = 130;
+	outWeights->singlesLeadMatchupWeight = 165;
 }
 
 /* -------------------------------------------------------------------------
@@ -899,7 +899,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				/* 10. Redirection (Follow Me / Rage Powder) + Trick Room or Setup. */
 				if ((a->moveFlags & POKE_AI_MFLAG_REDIRECT)
 					&& (b->moveFlags & (POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA | POKE_AI_MFLAG_SETUP_BULK))) {
-					e->score += 75;
+					e->score += 62;
 					e->comboMask |= POKE_AI_COMBO_REDIRECT_SETUP;
 					e->leadPreferred = true;
 				}
@@ -907,15 +907,18 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				/* 11. Fake Out + Speed Control / Setup. */
 				if ((a->moveFlags & POKE_AI_MFLAG_FAKE_OUT)
 					&& (b->moveFlags & (POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_TAILWIND | POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA))) {
-					e->score += 55;
+					e->score += 36;
 					e->comboMask |= POKE_AI_COMBO_FAKE_OUT_SETUP;
 					e->leadPreferred = true;
 				}
 
-				/* 13. Perish Song + Shadow Tag / Trap. */
+				/* 13. Perish Song + Shadow Tag / Trap (true alternate win condition, works for minors too). */
 				if ((a->moveFlags & POKE_AI_MFLAG_PERISH_SONG)
 					&& ((b->abilityFlags & POKE_AI_AFLAG_SHADOW_TRAP) || (b->moveFlags & POKE_AI_MFLAG_TRAP))) {
-					e->score += 80;
+					int32_t ptPts = (b->abilityFlags & POKE_AI_AFLAG_SHADOW_TRAP) ? 125 : 90;
+					if (a->moveFlags & POKE_AI_MFLAG_PROTECT) ptPts += 15;
+					if (b->moveFlags & POKE_AI_MFLAG_PROTECT) ptPts += 15;
+					e->score += ptPts;
 					e->comboMask |= POKE_AI_COMBO_PERISH_TRAP;
 					e->leadPreferred = true;
 				}
@@ -932,7 +935,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 							|| (b->immuneType != T_NONE && b->immuneType == mm->type)
 							|| eff == 0u;
 						if (immune) {
-							e->score += 42;
+							e->score += 34;
 							e->comboMask |= POKE_AI_COMBO_SPREAD_IMMUNE;
 							break;
 						}
@@ -941,7 +944,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 
 				/* 16. Ally Boost (Coaching / Decorate / Helping Hand / After You) + strong sweeper. */
 				if ((a->moveFlags & POKE_AI_MFLAG_ALLY_BOOST) && b->baseQuality >= 45) {
-					e->score += 42;
+					e->score += 24;
 					e->comboMask |= POKE_AI_COMBO_ALLY_BOOST;
 					e->leadPreferred = true;
 				}
@@ -983,9 +986,11 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					|| (rainPair && (b->abilityFlags & POKE_AI_AFLAG_RAIN_ABUSER))
 					|| (sandPair && (b->abilityFlags & POKE_AI_AFLAG_SAND_ABUSER))
 					|| (snowPair && (b->abilityFlags & POKE_AI_AFLAG_SNOW_ABUSER));
-				e->score += abilityAbuser ? 82 : 22;
+				/* Gen 9 Snow grants +50% Def + 100%-acc Blizzard to Ice allies; Rain boosts Water STAB 1.5x. */
+				int32_t wPts = abilityAbuser ? 82 : ((snowPair || rainPair) ? 38 : 22);
+				e->score += wPts;
 				e->comboMask |= POKE_AI_COMBO_WEATHER;
-				if (ctx->isDoubles && abilityAbuser) e->leadPreferred = true;
+				if (ctx->isDoubles && (abilityAbuser || snowPair)) e->leadPreferred = true;
 			}
 
 			/* 9. Terrain 4x (Electric, Grassy, Psychic, Misty) setter + abuser. */
@@ -1004,11 +1009,17 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				if (ctx->isDoubles && tPts >= 75) e->leadPreferred = true;
 			}
 
-			/* 12. Screens + Setup sweeper. */
-			if ((a->moveFlags & POKE_AI_MFLAG_SCREENS)
-				&& (b->moveFlags & (POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA | POKE_AI_MFLAG_SETUP_BULK))) {
-				e->score += (a->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) ? 62 : 48;
-				e->comboMask |= POKE_AI_COMBO_SCREENS_SETUP;
+			/* 12. Screens (Aurora Veil / Dual Screens) + Setup sweeper or Light Clay high-value carry. */
+			if (a->moveFlags & POKE_AI_MFLAG_SCREENS) {
+				if (b->moveFlags & (POKE_AI_MFLAG_SETUP_ATK | POKE_AI_MFLAG_SETUP_SPA | POKE_AI_MFLAG_SETUP_BULK)) {
+					e->score += (a->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) ? 62 : 48;
+					e->comboMask |= POKE_AI_COMBO_SCREENS_SETUP;
+					if (ctx->isDoubles) e->leadPreferred = true;
+				} else if ((a->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) && b->baseQuality >= 60) {
+					e->score += 28;
+					e->comboMask |= POKE_AI_COMBO_SCREENS_SETUP;
+					if (ctx->isDoubles) e->leadPreferred = true;
+				}
 			}
 
 			/* 15. Pivot + Defensive Switch-in covering pivot's weakness. */
@@ -1022,7 +1033,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					}
 				}
 				if (covered >= 1) {
-					e->score += 24 + covered * 8;
+					e->score += 16 + covered * 5;
 					e->comboMask |= POKE_AI_COMBO_PIVOT_CYCLE;
 				}
 			}
@@ -1845,6 +1856,16 @@ static struct MatchupBreakdown EvaluateMatchup(
 	if (selfLeadAntiTaunt) antiDisruptRelief += 25;
 	if (selfLeadRedirect) antiDisruptRelief += 20;
 
+	/* Collect all active pair edges and apply diminishing returns when the same
+	 * broad utility/support combo repeats across multiple teammates (prevents
+	 * O(12) generic utility stacks from drowning out opponent matchup adaptation). */
+	struct ScoredPlanEdge {
+		int32_t pts;
+		uint32_t comboMask;
+	};
+	struct ScoredPlanEdge scoredEdges[POKE_AI_MAX_PARTY * POKE_AI_MAX_PARTY];
+	uint8_t edgeCount = 0;
+
 	for (uint8_t a = 0; a < selfPlan->count; ++a) {
 		for (uint8_t b = 0; b < selfPlan->count; ++b) {
 			if (a == b) continue;
@@ -1889,8 +1910,58 @@ static struct MatchupBreakdown EvaluateMatchup(
 				pts = (pts * (100 - dampenPct)) / 100;
 			}
 
-			out.comboScore += pts;
+			scoredEdges[edgeCount].pts = pts;
+			scoredEdges[edgeCount].comboMask = e->comboMask;
+			edgeCount++;
 		}
+	}
+
+	/* Sort edges descending so the strongest representative of each combo category
+	 * receives 100%, a second receives 40%, and further repeats receive 15%. */
+	for (uint8_t i = 1; i < edgeCount; ++i) {
+		struct ScoredPlanEdge key = scoredEdges[i];
+		uint8_t j = i;
+		while (j > 0 && scoredEdges[j - 1].pts < key.pts) {
+			scoredEdges[j] = scoredEdges[j - 1];
+			j--;
+		}
+		scoredEdges[j] = key;
+	}
+
+	uint8_t catSeen[18];
+	memset(catSeen, 0, sizeof(catSeen));
+	for (uint8_t i = 0; i < edgeCount; ++i) {
+		uint32_t mask = scoredEdges[i].comboMask;
+		uint8_t maxRepeats = 0;
+		/* Signature 2-mon win-condition combos never get attenuated by generic utility repeats. */
+		bool isSignature = (mask & (
+			POKE_AI_COMBO_BEAT_UP | POKE_AI_COMBO_CRIT_ANGER | POKE_AI_COMBO_SELF_WP
+			| POKE_AI_COMBO_SIMPLE_BEAM | POKE_AI_COMBO_ABILITY_SWAP | POKE_AI_COMBO_COMMANDER
+			| POKE_AI_COMBO_PERISH_TRAP)) != 0u;
+		if (!isSignature) {
+			for (uint8_t bit = 6u; bit < 18u; ++bit) {
+				if (mask & (1u << bit)) {
+					if (catSeen[bit] > maxRepeats) {
+						maxRepeats = catSeen[bit];
+					}
+					catSeen[bit]++;
+				}
+			}
+		}
+		int32_t scalePct = (maxRepeats == 0u) ? 100 : (maxRepeats == 1u ? 40 : 15);
+		out.comboScore += (scoredEdges[i].pts * scalePct) / 100;
+	}
+
+	/* Active Perish Trap + Protect/Fake Out/Pivot stalls out defensive walls without direct damage. */
+	if (ctx->isDoubles && (out.activeComboMask & POKE_AI_COMBO_PERISH_TRAP)) {
+		uint8_t stallSupport = 0;
+		for (uint8_t a = 0; a < selfPlan->count; ++a) {
+			const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+			if (sm->moveFlags & (POKE_AI_MFLAG_FAKE_OUT | POKE_AI_MFLAG_PIVOT | POKE_AI_MFLAG_PROTECT)) {
+				stallSupport++;
+			}
+		}
+		out.comboScore += (int32_t) stallSupport * 14;
 	}
 
 	/* Penalize orphaned combo pieces using their SPECIFIC required combo mask (not any unrelated edge). */

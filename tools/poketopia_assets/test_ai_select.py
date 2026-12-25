@@ -526,6 +526,74 @@ def main() -> int:
         f"moves={len(mv_rows)} surf={surf_row}",
     )
 
+    # -----------------------------------------------------------------------
+    # 16. Perish Trap (Gothitelle + Scream Tail) co-selected in Doubles
+    # -----------------------------------------------------------------------
+    self_perish = [
+        ("SPECIES_GOTHITELLE", "ITEM_SITRUS_BERRY", "ABILITY_SHADOW_TAG",
+         ["MOVE_FAKE_OUT", "MOVE_PSYCHIC", "MOVE_TRICK_ROOM", "MOVE_PROTECT"], (177, 67, 132, 115, 161, 85)),
+        ("SPECIES_SCREAM_TAIL", "ITEM_BOOSTER_ENERGY", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_PERISH_SONG", "MOVE_DISABLE", "MOVE_ENCORE", "MOVE_PROTECT"], (222, 76, 130, 85, 135, 179)),
+        ("SPECIES_INCINEROAR", "ITEM_SAFETY_GOGGLES", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_PARTING_SHOT", "MOVE_PROTECT"], (202, 135, 110, 90, 110, 80)),
+        ("SPECIES_AMOONGUSS", "ITEM_ROCKY_HELMET", "ABILITY_REGENERATOR",
+         ["MOVE_SPORE", "MOVE_RAGE_POWDER", "MOVE_POLLEN_PUFF", "MOVE_PROTECT"], (221, 94, 134, 105, 100, 50)),
+        ("SPECIES_FLUTTER_MANE", "ITEM_FOCUS_SASH", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_MOONBLAST", "MOVE_SHADOW_BALL", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (131, 67, 75, 187, 155, 205)),
+        ("SPECIES_RILLABOOM", "ITEM_ASSAULT_VEST", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_GRASSY_GLIDE", "MOVE_WOOD_HAMMER", "MOVE_U_TURN"], (207, 177, 110, 72, 90, 105)),
+    ]
+    r16 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_perish, opp_mons=opp_standard)
+    check(
+        "16. Perish Trap (Gothitelle+Scream Tail) co-selected in Doubles",
+        "PerishTrap" in r16["detectedSelfCombo"] and {0, 1}.issubset(set(r16["outIndices"])),
+        f"pick={format_names(r16['outIndices'], self_perish)} combo={r16['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 17. PsySpam (Indeedee-F + Iron Crown) + Snow/Aurora Veil (Ninetales-Alola + Baxcalibur)
+    # -----------------------------------------------------------------------
+    self_psyspam = [
+        ("SPECIES_INDEEDEE_F", "ITEM_PSYCHIC_SEED", "ABILITY_PSYCHIC_SURGE",
+         ["MOVE_FOLLOW_ME", "MOVE_HELPING_HAND", "MOVE_TRICK_ROOM", "MOVE_PSYCHIC"], (177, 67, 128, 115, 132, 105)),
+        ("SPECIES_IRON_CROWN", "ITEM_BOOSTER_ENERGY", "ABILITY_QUARK_DRIVE",
+         ["MOVE_TACHYON_CUTTER", "MOVE_EXPANDING_FORCE", "MOVE_FOCUS_BLAST", "MOVE_PROTECT"], (166, 82, 120, 174, 128, 165)),
+        ("SPECIES_NINETALES_ALOLA", "ITEM_LIGHT_CLAY", "ABILITY_SNOW_WARNING",
+         ["MOVE_AURORA_VEIL", "MOVE_BLIZZARD", "MOVE_FREEZE_DRY", "MOVE_PROTECT"], (149, 78, 95, 133, 120, 177)),
+        ("SPECIES_BAXCALIBUR", "ITEM_LOADED_DICE", "ABILITY_THERMAL_EXCHANGE",
+         ["MOVE_ICICLE_SPEAR", "MOVE_SCALE_SHOT", "MOVE_GLAIVE_RUSH", "MOVE_PROTECT"], (191, 197, 112, 85, 106, 152)),
+        ("SPECIES_URSALUNA_BLOODMOON", "ITEM_LIFE_ORB", "ABILITY_MINDS_EYE",
+         ["MOVE_BLOOD_MOON", "MOVE_EARTH_POWER", "MOVE_VACUUM_WAVE", "MOVE_PROTECT"], (220, 81, 140, 205, 86, 72)),
+        ("SPECIES_URSHIFU_SINGLE_STRIKE", "ITEM_FOCUS_SASH", "ABILITY_UNSEEN_FIST",
+         ["MOVE_WICKED_BLOW", "MOVE_CLOSE_COMBAT", "MOVE_SUCKER_PUNCH", "MOVE_PROTECT"], (176, 182, 120, 74, 80, 163)),
+    ]
+    r17 = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_psyspam, opp_mons=opp_standard)
+    check(
+        "17. PsySpam (Indeedee-F+Iron Crown) co-selected in Doubles",
+        "Terrain" in r17["detectedSelfCombo"] and {0, 1}.issubset(set(r17["outIndices"])),
+        f"pick={format_names(r17['outIndices'], self_psyspam)} combo={r17['topSelfPlans'][0]['comboTags']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 18. Meta overrides 100% symbol resolution check (0 dropped rows, PAIR <= 128)
+    # -----------------------------------------------------------------------
+    src_ov_lines = [
+        ln.strip()
+        for ln in (mgba_root / "tools" / "poketopia_assets" / "meta_overrides_src.tsv").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    gen_ov_lines = [
+        ln.strip()
+        for ln in (assets_dir / "meta_overrides.tsv").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    pair_lines = [ln for ln in gen_ov_lines if ln.startswith("PAIR\t")]
+    check(
+        "18. Meta overrides 100% resolved & within PAIR cap (<=128)",
+        len(src_ov_lines) == len(gen_ov_lines) and len(src_ov_lines) >= 150 and len(pair_lines) <= 128,
+        f"src={len(src_ov_lines)} resolved={len(gen_ov_lines)} pairs={len(pair_lines)}/128",
+    )
+
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
     return 0 if failed == 0 else 1
 

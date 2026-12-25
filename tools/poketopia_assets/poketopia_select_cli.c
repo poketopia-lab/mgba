@@ -13,11 +13,41 @@
  *   SELF <species> <item> <ability> <m1> <m2> <m3> <m4> <tera> <lv> <hp> <atk> <def> <spa> <spd> <spe>
  *   OPP  <species> <type1> <type2> <policy:0=pub,1=base,2=hidden> <lv>
  */
+#define _POSIX_C_SOURCE 199309L
+
 #include <mgba/internal/gba/poketopia_ai_select.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+static void PrintCompactBatchJsonLine(const struct PoketopiaAiSelectResult* res, double elapsedUs) {
+	char selfCombo[256];
+	char oppCombo[256];
+	char planCombo[256];
+	PoketopiaAiFormatComboMask(res->detectedSelfComboMask, selfCombo, sizeof(selfCombo));
+	PoketopiaAiFormatComboMask(res->detectedOppComboMask, oppCombo, sizeof(oppCombo));
+	if (res->rankedSelfPlanCount > 0) {
+		PoketopiaAiFormatComboMask(res->topSelfPlans[0].activeComboMask, planCombo, sizeof(planCombo));
+	} else {
+		planCombo[0] = '\0';
+	}
+
+	printf("{\"ok\":%s,\"outCount\":%u,\"outIndices\":[", res->ok ? "true" : "false", res->outCount);
+	for (uint8_t i = 0; i < res->outCount; ++i) {
+		printf("%s%u", i > 0 ? "," : "", res->outIndices[i]);
+	}
+	printf("],\"plans\":%u,\"us\":%.1f,\"selfCombo\":\"%s\",\"oppCombo\":\"%s\",\"planCombo\":\"%s\"",
+		res->totalSelfPlansEvaluated, elapsedUs, selfCombo, oppCombo, planCombo);
+	if (res->rankedSelfPlanCount > 0) {
+		const struct PoketopiaAiPlanSummary* sp = &res->topSelfPlans[0];
+		printf(",\"final\":%d,\"expected\":%d,\"worst\":%d,\"lead\":%d,\"defense\":%d,\"offense\":%d,\"combo\":%d",
+			sp->finalScore, sp->expectedScore, sp->worstCaseScore,
+			sp->leadAvg, sp->defenseAvg, sp->offenseAvg, sp->comboAvg);
+	}
+	printf("}\n");
+}
 
 static void PrintJsonResult(const struct PoketopiaAiSelectResult* res) {
 	char selfCombo[256];
@@ -85,16 +115,19 @@ static void PrintJsonResult(const struct PoketopiaAiSelectResult* res) {
 int main(int argc, char** argv) {
 	const char* assetsDir = NULL;
 	bool loadOverrides = true;
+	bool batchMode = false;
 
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--assets") == 0 && i + 1 < argc) {
 			assetsDir = argv[++i];
 		} else if (strcmp(argv[i], "--no-overrides") == 0) {
 			loadOverrides = false;
+		} else if (strcmp(argv[i], "--batch") == 0) {
+			batchMode = true;
 		}
 	}
 	if (!assetsDir) {
-		fprintf(stderr, "Usage: %s --assets <dir> [--no-overrides]\n", argv[0]);
+		fprintf(stderr, "Usage: %s --assets <dir> [--no-overrides] [--batch]\n", argv[0]);
 		return 2;
 	}
 
@@ -111,6 +144,21 @@ int main(int argc, char** argv) {
 	char line[512];
 	while (fgets(line, sizeof(line), stdin)) {
 		if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') {
+			continue;
+		}
+		if (batchMode && strncmp(line, "RUN", 3) == 0) {
+			struct timespec t0, t1;
+			clock_gettime(CLOCK_MONOTONIC, &t0);
+			struct PoketopiaAiSelectResult res;
+			bool ok = PoketopiaAiSelectTeam(&db, &req, &res);
+			clock_gettime(CLOCK_MONOTONIC, &t1);
+			double us = (double) (t1.tv_sec - t0.tv_sec) * 1e6 + (double) (t1.tv_nsec - t0.tv_nsec) * 1e-3;
+			if (!ok) {
+				memset(&res, 0, sizeof(res));
+			}
+			PrintCompactBatchJsonLine(&res, us);
+			memset(&req, 0, sizeof(req));
+			req.format = POKE_AI_FORMAT_DOUBLES;
 			continue;
 		}
 		unsigned u1 = 0, u2 = 0, u3 = 0, u4 = 0, u5 = 0, u6 = 0, u7 = 0, u8 = 0, u9 = 0;
@@ -159,14 +207,16 @@ int main(int argc, char** argv) {
 		}
 	}
 
-	struct PoketopiaAiSelectResult res;
-	if (!PoketopiaAiSelectTeam(&db, &req, &res)) {
-		fprintf(stderr, "PoketopiaAiSelectTeam failed\n");
-		PoketopiaAiDbDeinit(&db);
-		return 1;
+	if (!batchMode) {
+		struct PoketopiaAiSelectResult res;
+		if (!PoketopiaAiSelectTeam(&db, &req, &res)) {
+			fprintf(stderr, "PoketopiaAiSelectTeam failed\n");
+			PoketopiaAiDbDeinit(&db);
+			return 1;
+		}
+		PrintJsonResult(&res);
 	}
 
-	PrintJsonResult(&res);
 	PoketopiaAiDbDeinit(&db);
 	return 0;
 }
