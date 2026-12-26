@@ -427,9 +427,21 @@ def parse_field_ident(block: str, field: str) -> str | None:
     return m.group(1) if m else None
 
 
-def parse_field_int(block: str, field: str) -> int | None:
-    m = re.search(rf"\.{field}\s*=\s*([0-9]+)", block)
-    return int(m.group(1)) if m else None
+def parse_field_int(block: str, field: str, env: dict[str, int] | None = None) -> int | None:
+    """Extract and evaluate a constant C integer expression (including ternaries) for .field.
+
+    Preconditions:
+      block is a preprocessed C struct initializer body; env maps any known enum identifiers.
+    Returns:
+      Evaluated integer value, or None if .field is absent or non-constant.
+    """
+    m = re.search(rf"\.{field}\s*=\s*([^,\n}}]+)", block)
+    if not m:
+        return None
+    try:
+        return eval_c_expr(m.group(1), env or {})
+    except Exception:
+        return None
 
 
 def parse_field_str(block: str, field: str) -> str:
