@@ -5352,8 +5352,9 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 		snprintf(teamHdr, sizeof(teamHdr), "チーム %u（%u/6体）", (unsigned) activeTeam + 1u, (unsigned) pkt->teamCounts[activeTeam]);
 	}
 	DrawBox(&painter, 12, 47, 288, 20, swapping ? 0xFFD97706u : (inTeam ? 0xFF217A63u : 0xFF2B6F5Cu), 0xFF155343u, 1);
-	DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, teamHdr, 20, 57, mALIGN_LEFT | mALIGN_VCENTER);
-	if (store && store->speciesRankLoaded && teamCostQ > 0u) {
+	// Bound left header to clear totCostHdr (x=196..294) when not swapping.
+	DrawLabelBoldFit(ext, &painter, 8, 6, swapping ? 270 : 168, 0xFFFFFFFFu, teamHdr, 20, 57, mALIGN_LEFT | mALIGN_VCENTER);
+	if (!swapping && store && store->speciesRankLoaded && teamCostQ > 0u) {
 		char costBuf[16], totCostHdr[32];
 		FormatCostQuarter(teamCostQ, costBuf, sizeof(costBuf));
 		snprintf(totCostHdr, sizeof(totCostHdr), "計コスト %s", costBuf);
@@ -15045,11 +15046,19 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 		parts[0] = '\0';
 		if (pkt->filterType != 0) {
 			const char* tLbl = (pkt->filterType < 21u) ? sTypes[pkt->filterType].name : "全タイプ";
-			pos += (size_t) snprintf(parts + pos, sizeof(parts) - pos, "%s", tLbl);
+			int n = snprintf(parts + pos, sizeof(parts) - pos, "%s", tLbl);
+			if (n > 0) {
+				size_t rem = sizeof(parts) - 1u - pos;
+				pos += ((size_t) n < rem) ? (size_t) n : rem;
+			}
 		}
 		if (pkt->filterAttr != POKE_BOX_FILTER_ALL && pos + 1u < sizeof(parts)) {
 			const char* aLbl = (pkt->filterAttr < POKE_BOX_FILTER_ATTR_COUNT) ? sBoxFilterAttrLabels[pkt->filterAttr] : "すべて";
-			pos += (size_t) snprintf(parts + pos, sizeof(parts) - pos, "%s%s", pos > 0u ? "×" : "", aLbl);
+			int n = snprintf(parts + pos, sizeof(parts) - pos, "%s%s", pos > 0u ? "×" : "", aLbl);
+			if (n > 0) {
+				size_t rem = sizeof(parts) - 1u - pos;
+				pos += ((size_t) n < rem) ? (size_t) n : rem;
+			}
 		}
 		if (hasRankFilter && pos + 1u < sizeof(parts)) {
 			snprintf(parts + pos, sizeof(parts) - pos, "%sランク%s", pos > 0u ? "×" : "", sSpeciesTierLabels[pkt->filterRank - 1u]);
@@ -15097,7 +15106,8 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 	DrawBox(&painter, 14, 92, 132, 2, partyFocused ? 0xFF1E9E76u : 0xFF475569u, 0, 0);
 	char pTitle[24];
 	snprintf(pTitle, sizeof(pTitle), "てもち (%u/6)", (unsigned) pkt->partyCount);
-	DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, pTitle, 20, 83, mALIGN_LEFT | mALIGN_VCENTER);
+	// Bound left header to x=20..86 so it never collides with totCostHdr (x=86..142).
+	DrawLabelBoldFit(ext, &painter, 8, 6, 66, 0xFFFFFFFFu, pTitle, 20, 83, mALIGN_LEFT | mALIGN_VCENTER);
 
 	uint32_t partyCostQ = 0;
 	for (unsigned i = 0; i < 6u; ++i) {
