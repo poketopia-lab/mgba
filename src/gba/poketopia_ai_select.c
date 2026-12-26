@@ -3128,6 +3128,9 @@ static struct MatchupBreakdown EvaluateMatchup(
 	}
 
 	bool dualCarryTempo = (ctx->isDoubles && selfLeadN == 2u && oppLeadN >= 1u && !oppLeadTR);
+	bool selfLeadGmaxVeil = (AllowDmax(ctx) && bestDmaxPos != POKE_AI_SLOT_NONE && bestDmaxPos < selfLeadN
+		&& ctx->self[selfPlan->indices[bestDmaxPos]].gmaxEffectClass == POKE_AI_GMAX_AURORA_VEIL);
+	int32_t gmaxVeilMaxTaken = 0;
 
 	for (uint8_t a = 0; a < selfLeadN; ++a) {
 		uint8_t si = selfPlan->indices[a];
@@ -3137,6 +3140,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 		uint16_t effSelfSpe = (sm->itemFlags & POKE_AI_IFLAG_CHOICE_SCARF)
 			? (uint16_t) ((baseSpe * 3u) / 2u)
 			: baseSpe;
+		bool isGmaxVeilLeadMon = (selfLeadGmaxVeil && a == bestDmaxPos);
 		/* Grant dual-carry tempo only when both carries cleanly outspeed even max-Spe opp leads. */
 		if (sm->isPassiveSupport || effSelfSpe <= (uint16_t) (oppLeadMaxSpeFast + 15u)) {
 			dualCarryTempo = false;
@@ -3152,12 +3156,22 @@ static struct MatchupBreakdown EvaluateMatchup(
 			int32_t dealt = selfAtkCache[a][b];
 			int32_t taken = oppAtkCache[b][a];
 			if (dealt > maxDealtLead) maxDealtLead = dealt;
-			leadDmgAccum += (dealt - taken);
+			if (isGmaxVeilLeadMon) {
+				if (taken > gmaxVeilMaxTaken) gmaxVeilMaxTaken = taken;
+				/* Turn-1 Dynamax doubles HP (effective incoming dmg ~0.55x); only ~2x-HP OHKO threatens. */
+				int32_t dmaxTaken = (taken * 55) / 100;
+				leadDmgAccum += (dealt - dmaxTaken);
+				if (taken >= 185 && !(sm->itemFlags & POKE_AI_IFLAG_FOCUS_SASH) && !(sAb & POKE_AI_AFLAG_SURVIVE_OHKO)) {
+					leadDmgAccum -= 22;
+				}
+			} else {
+				leadDmgAccum += (dealt - taken);
+				if (taken >= 100 && !(sm->itemFlags & POKE_AI_IFLAG_FOCUS_SASH) && !(sAb & POKE_AI_AFLAG_SURVIVE_OHKO)) {
+					leadDmgAccum -= 22;
+				}
+			}
 			if (dealt >= 95 && effSelfSpe > om->estSpeMid) {
 				leadDmgAccum += 25; /* Fast OHKO pressure */
-			}
-			if (taken >= 100 && !(sm->itemFlags & POKE_AI_IFLAG_FOCUS_SASH) && !(sAb & POKE_AI_AFLAG_SURVIVE_OHKO)) {
-				leadDmgAccum -= 22;
 			}
 			if (effSelfSpe > om->estSpeFast) {
 				leadSpeedAccum += 18;
@@ -3199,6 +3213,26 @@ static struct MatchupBreakdown EvaluateMatchup(
 	}
 	if (dualCarryTempo) {
 		out.leadScore += 22; /* High-tempo dual-carry lead bonus */
+	}
+	if (selfLeadGmaxVeil && gmaxVeilMaxTaken < 185) {
+		/* Turn-1 G-Max Aurora Veil (e.g. G-Max Resonance) maximizes team-wide damage reduction
+		 * when the G-Max user opens the battle and survives Turn 1 under 2x Dynamax HP. */
+		const struct SelfMonProfile* vsm = &ctx->self[selfPlan->indices[bestDmaxPos]];
+		int32_t veilLeadBonus = 55;
+		if (vsm->itemFlags & POKE_AI_IFLAG_LIGHT_CLAY) {
+			veilLeadBonus += 25;
+		}
+		bool hasCarryTeammate = false;
+		for (uint8_t a = 0; a < selfPlan->count; ++a) {
+			if (a != bestDmaxPos && !ctx->self[selfPlan->indices[a]].isPassiveSupport) {
+				hasCarryTeammate = true;
+				break;
+			}
+		}
+		if (hasCarryTeammate) {
+			veilLeadBonus += 15;
+		}
+		out.leadScore += veilLeadBonus;
 	}
 
 	if (ctx->isDoubles) {
@@ -3554,7 +3588,12 @@ static struct MatchupBreakdown EvaluateMatchup(
 			out.comboScore += (formDelta * powerScalePct) / 100;
 		}
 		if (a == bestDmaxPos) {
-			out.comboScore += sm->deltaDmax;
+			/* G-Max Aurora Veil loses much of its team-wide screen tempo if left in the back. */
+			if (sm->gmaxEffectClass == POKE_AI_GMAX_AURORA_VEIL && a >= selfLeadN) {
+				out.comboScore += (sm->deltaDmax * 55) / 100;
+			} else {
+				out.comboScore += sm->deltaDmax;
+			}
 		}
 		if (ctx->req->hintCoreMask & (1u << selfPlan->indices[a])) {
 			out.comboScore += w->rosterHintBonus;

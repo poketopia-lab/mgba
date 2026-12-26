@@ -1133,6 +1133,50 @@ def main() -> int:
         f"blocked={r28_blocked['gimmickPlan']} mega={r28_mega['gimmickPlan']} z={r28_z['gimmickPlan']}",
     )
 
+    # -----------------------------------------------------------------------
+    # 29. G-Max Aurora Veil (Light Clay) leads Turn 1 when Dynamax allowed,
+    #     and drops out of lead when Dynamax is disallowed by allowedGimmickMask
+    # -----------------------------------------------------------------------
+    self_gmax_veil = [
+        ("SPECIES_LUCARIO", "ITEM_LUCARIONITE", "ABILITY_INNER_FOCUS",
+         ["MOVE_CLOSE_COMBAT", "MOVE_METEOR_MASH", "MOVE_BULLET_PUNCH", "MOVE_PROTECT"], (146, 162, 90, 121, 90, 156)),
+        ("SPECIES_LAPRAS", "ITEM_LIGHT_CLAY", "ABILITY_WATER_ABSORB",
+         ["MOVE_FREEZE_DRY", "MOVE_HYDRO_PUMP", "MOVE_THUNDER", "MOVE_PROTECT"], (237, 94, 100, 150, 115, 80)),
+        ("SPECIES_ZACIAN_CROWNED", "ITEM_RUSTED_SWORD", "ABILITY_INTREPID_SWORD",
+         ["MOVE_BEHEMOTH_BLADE", "MOVE_PLAY_ROUGH", "MOVE_SACRED_SWORD", "MOVE_PROTECT"], (167, 202, 135, 90, 135, 220)),
+        ("SPECIES_MIRAIDON", "ITEM_CHOICE_SPECS", "ABILITY_HADRON_ENGINE",
+         ["MOVE_ELECTRO_DRIFT", "MOVE_DRACO_METEOR", "MOVE_DAZZLING_GLEAM", "MOVE_VOLT_SWITCH"], (175, 94, 120, 187, 135, 205)),
+        ("SPECIES_RILLABOOM", "ITEM_ASSAULT_VEST", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_GRASSY_GLIDE", "MOVE_WOOD_HAMMER", "MOVE_HIGH_HORSEPOWER"], (207, 194, 110, 72, 90, 105)),
+        ("SPECIES_INCINEROAR", "ITEM_SITRUS_BERRY", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_KNOCK_OFF", "MOVE_PARTING_SHOT"], (202, 136, 110, 90, 156, 80)),
+    ]
+    gflags_veil = [0x02, 0x03, 0x02, 0x02, 0x02, 0x02]
+    r29_dbl_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_gmax_veil, opp_mons=opp_standard, gimmicks=0x3F,
+        self_gflags=gflags_veil,
+    )
+    r29_sgl_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=3,
+        self_mons=self_gmax_veil, opp_mons=opp_standard, gimmicks=0x3F,
+        self_gflags=gflags_veil,
+    )
+    r29_dbl_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_gmax_veil, opp_mons=opp_standard, gimmicks=0x23,
+        self_gflags=gflags_veil,
+    )
+    check(
+        "29. G-Max Aurora Veil leads Turn 1 in Doubles & Singles when DMax allowed, not when disallowed",
+        1 in r29_dbl_on["outIndices"][:2]
+        and r29_sgl_on["outIndices"][0] == 1
+        and 1 not in r29_dbl_off["outIndices"][:2],
+        f"dbl_on={format_names(r29_dbl_on['outIndices'], self_gmax_veil)} "
+        f"sgl_on={format_names(r29_sgl_on['outIndices'], self_gmax_veil)} "
+        f"dbl_off={format_names(r29_dbl_off['outIndices'], self_gmax_veil)}",
+    )
+
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
     return 0 if failed == 0 else 1
 
