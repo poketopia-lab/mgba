@@ -20,6 +20,7 @@ Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   names_moves.tsv             <id>\t<utf8 name>
   moves_meta.tsv              <id>\t<type>\t<category>\t<power>  (compiled enum values)
   moves_detail.tsv            <id>\t<target_ja>\t<contact>\t<tags>\t<effect_ja>
+  species_rank.tsv            <species_id>\t<symbol>\t<cost_quarter>\t<tier>\t<flags>
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 from PIL import Image
@@ -775,6 +777,28 @@ def main() -> int:
             [sys.executable, str(quest_gen), "--check", "--out", str(out_dir / "quests_ja.tsv")],
             check=True,
         )
+    species_rank_rows = 0
+    rank_gen = emerald / "tools" / "custom_species_rank" / "gen_species_rank.py"
+    if rank_gen.is_file():
+        rank_tsv = out_dir / "species_rank.tsv"
+        # Redirect --output to a temp path so gen_species_rank.py never writes a ROM header into either repo.
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(rank_gen),
+                    "--repo-root",
+                    str(emerald),
+                    "--output",
+                    str(Path(tmp_dir) / "generated_species_rank.h"),
+                    "--out-tsv",
+                    str(rank_tsv),
+                ],
+                check=True,
+            )
+        if rank_tsv.is_file():
+            with rank_tsv.open("r", encoding="utf-8") as f:
+                species_rank_rows = max(0, sum(1 for line in f if line.strip()) - 1)
     bstr_src = Path(__file__).resolve().parent / "battle_strings_ja.tsv"
     bstr_ver = Path(__file__).resolve().parent / "verify_battle_strings_ja.py"
     if bstr_src.is_file():
@@ -790,6 +814,7 @@ def main() -> int:
         f"  balls:     {balls_ok} sprites (16x16)\n"
         f"  abilities: {len(ability_names_out)} names\n"
         f"  moves:     {len(move_names_out)} names\n"
+        f"  species_rank: {species_rank_rows} rows\n"
         f"  ui_pngs:   {ui_copied} files\n"
         f"  ai_meta:   species={ai_counts['species_ai']} moves={ai_counts['moves_ai']} "
         f"abilities={ai_counts['abilities_ai']} items={ai_counts['items_ai']} overrides={ai_counts['meta_overrides']}",

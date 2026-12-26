@@ -50,6 +50,56 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertIn((246, 246, 41), jolteon_rgb)
         self.assertNotIn((98, 74, 205), jolteon_rgb)
 
+    def test_species_rank_tsv_matches_relative_anchors(self) -> None:
+        """Verify generated species_rank.tsv schema, counts, and curated relative anchors.
+
+        Skips only when build/poketopia_assets has not been built yet so an existing
+        asset output missing species_rank.tsv fails loudly instead of silently passing.
+        """
+        assets_dir = Path(__file__).resolve().parents[2] / "build" / "poketopia_assets"
+        # Skip cleanly before the first asset build, matching the icon palette test.
+        if not assets_dir.is_dir():
+            self.skipTest("build/poketopia_assets not generated yet")
+
+        tsv_path = assets_dir / "species_rank.tsv"
+        # Fail loudly if the asset pack exists without species_rank.tsv.
+        self.assertTrue(tsv_path.is_file(), f"Missing generated species rank table: {tsv_path}")
+
+        lines = tsv_path.read_text(encoding="utf-8").splitlines()
+        self.assertGreaterEqual(len(lines), 1, "species_rank.tsv must contain a header line")
+        self.assertEqual(lines[0], "species_id\tsymbol\tcost_quarter\ttier\tflags")
+
+        # Parse all non-empty data rows by species symbol for exact anchor checks.
+        rows_by_symbol: dict[str, tuple[int, str, int]] = {}
+        scout_eligible = 0
+        for raw_line in lines[1:]:
+            if not raw_line.strip():
+                continue
+            cols = raw_line.split("\t")
+            self.assertEqual(len(cols), 5, f"Expected 5 columns in row: {raw_line!r}")
+            cost_q = int(cols[2])
+            tier = cols[3]
+            flags = int(cols[4])
+            rows_by_symbol[cols[1]] = (cost_q, tier, flags)
+            if flags & 1:
+                scout_eligible += 1
+
+        self.assertEqual(len(rows_by_symbol), 1571)
+        self.assertEqual(scout_eligible, 675)
+
+        expected_anchors = {
+            "SPECIES_ARCEUS_NORMAL": (38, "EX"),
+            "SPECIES_GARCHOMP": (21, "A"),
+            "SPECIES_MANAPHY": (13, "C"),
+            "SPECIES_PHIONE": (6, "E"),
+            "SPECIES_CALYREX": (5, "E"),
+            "SPECIES_COSMOG": (1, "F"),
+        }
+        for symbol, (exp_cost, exp_tier) in expected_anchors.items():
+            self.assertIn(symbol, rows_by_symbol, f"Missing anchor species: {symbol}")
+            actual_cost, actual_tier, _ = rows_by_symbol[symbol]
+            self.assertEqual((actual_cost, actual_tier), (exp_cost, exp_tier), symbol)
+
 
 if __name__ == "__main__":
     unittest.main()

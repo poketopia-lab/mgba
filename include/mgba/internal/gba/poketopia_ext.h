@@ -1130,7 +1130,9 @@ enum PoketopiaScoutDirectSort {
 	POKE_SCOUT_SORT_TYPE = 1,
 	POKE_SCOUT_SORT_PRICE_ASC = 2,
 	POKE_SCOUT_SORT_PRICE_DESC = 3,
-	POKE_SCOUT_SORT_COUNT = 4,
+	POKE_SCOUT_SORT_COST_DESC = 4,
+	POKE_SCOUT_SORT_COST_ASC = 5,
+	POKE_SCOUT_SORT_COUNT = 6,
 };
 
 struct PoketopiaScoutCard {
@@ -1202,7 +1204,8 @@ struct PoketopiaScoutPacket {
 	struct PoketopiaScoutCard candidates[POKE_SCOUT_CANDIDATE_COUNT];
 	struct PoketopiaScoutCatalogRow directRows[POKE_SCOUT_DIRECT_VISIBLE];
 	uint8_t statusUtf8[64];
-	uint8_t reserved[72];
+	uint8_t directRankFilter; /* 0 = ALL, 1..9 = F..EX */
+	uint8_t reserved[71];
 };
 
 static_assert(sizeof(struct PoketopiaScoutCard) == 16, "PoketopiaScoutCard ABI size must be 16 B");
@@ -1426,7 +1429,9 @@ enum PoketopiaBoxSortMode {
 	POKE_BOX_SORT_TYPE       = 2,
 	POKE_BOX_SORT_BST_DESC   = 3,
 	POKE_BOX_SORT_SHINY_TEAM = 4,
-	POKE_BOX_SORT_COUNT      = 5,
+	POKE_BOX_SORT_COST_DESC  = 5,
+	POKE_BOX_SORT_COST_ASC   = 6,
+	POKE_BOX_SORT_COUNT      = 7,
 };
 
 enum PoketopiaBoxStatusCode {
@@ -1506,7 +1511,8 @@ struct PoketopiaBoxUiPacket {
 	uint8_t assistCursor;
 	uint8_t sparringFormat;
 	uint8_t assistFlags;
-	uint8_t reserved[17];
+	uint8_t filterRank; /* 0 = ALL, 1..9 = F..EX */
+	uint8_t reserved[16];
 };
 
 static_assert(sizeof(struct PoketopiaBoxCell) == 8, "PoketopiaBoxCell ABI size must be 8 B");
