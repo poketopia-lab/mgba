@@ -66,8 +66,10 @@ struct PoketopiaAiDatabase;
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
 #define POKE_MOVE_VISIBLE            10u
-#define POKE_COLOSSEUM_CUP_COUNT     5u
-#define POKE_COLOSSEUM_SHOP_COUNT    9u
+#define POKE_COLOSSEUM_CUP_COUNT       5u
+#define POKE_COLOSSEUM_EXTRA_CUP_COUNT 3u
+#define POKE_COLOSSEUM_TOTAL_CUP_COUNT (POKE_COLOSSEUM_CUP_COUNT + POKE_COLOSSEUM_EXTRA_CUP_COUNT)
+#define POKE_COLOSSEUM_SHOP_COUNT      9u
 #define POKE_SCOUT_CANDIDATE_COUNT   9u
 #define POKE_SCOUT_DIRECT_VISIBLE    8u
 
@@ -634,6 +636,28 @@ enum PoketopiaColosseumTab {
 #define POKE_COLOSSEUM_NEW_MASTER   (1u << 0)
 #define POKE_COLOSSEUM_NEW_CASTLE   (1u << 1)
 #define POKE_COLOSSEUM_NEW_STARVIEW (1u << 2)
+#define POKE_COLOSSEUM_NEW_REVERSE  (1u << 3)
+#define POKE_COLOSSEUM_NEW_SURVIVAL (1u << 4)
+#define POKE_COLOSSEUM_NEW_NEON     (1u << 5)
+
+enum PoketopiaColosseumSpecialRule {
+	POKE_COLOSSEUM_RULE_NORMAL     = 0,
+	POKE_COLOSSEUM_RULE_REVERSE    = 1,
+	POKE_COLOSSEUM_RULE_SURVIVAL   = 2,
+	POKE_COLOSSEUM_RULE_NEON_TRADE = 3,
+};
+
+enum PoketopiaColosseumIntermissionSubMode {
+	POKE_COLOSSEUM_SUB_READY           = 0,
+	POKE_COLOSSEUM_SUB_SURVIVAL_SUPPLY = 1,
+	POKE_COLOSSEUM_SUB_NEON_PICK_OPP   = 2,
+	POKE_COLOSSEUM_SUB_NEON_PICK_SELF  = 3,
+};
+
+#define POKE_COLOSSEUM_PFLAG_TRADE_AVAILABLE   (1u << 0)
+#define POKE_COLOSSEUM_PFLAG_TRADE_DONE        (1u << 1)
+#define POKE_COLOSSEUM_PFLAG_INVERSE_ACTIVE    (1u << 2)
+#define POKE_COLOSSEUM_PFLAG_CAULDRON_CLAWBACK (1u << 3)
 
 enum PoketopiaColosseumSpecialKind {
 	POKE_COLOSSEUM_SPECIAL_NONE     = 0,
@@ -720,7 +744,15 @@ struct PoketopiaColosseumPacket {
 	uint8_t resultActionCursor;
 	uint8_t resultActionCount;
 	uint8_t resultFlags;
-	uint8_t reserved[44];
+	struct PoketopiaColosseumCupView extraCups[POKE_COLOSSEUM_EXTRA_CUP_COUNT];
+	uint8_t specialRuleMode;
+	uint8_t cauldronLevel;
+	uint8_t survivalHealsLeft;
+	uint8_t intermissionSubMode;
+	uint8_t intermissionSubCursor;
+	uint8_t tradeOppPickedSlot;
+	uint8_t survivalAliveMask;
+	uint8_t phaseCFlags;
 };
 
 static_assert(sizeof(struct PoketopiaColosseumCupView) == 12, "PoketopiaColosseumCupView ABI size must be 12 B");
@@ -769,6 +801,10 @@ enum PoketopiaPartyBallState {
 
 #define POKE_BATTLE_BANNER_OPENING         (1u << 0)
 #define POKE_BATTLE_BANNER_SPARRING        (1u << 1)
+#define POKE_BATTLE_BANNER_REVERSE         (1u << 2)
+#define POKE_BATTLE_BANNER_SURVIVAL        (1u << 3)
+#define POKE_BATTLE_BANNER_NEON            (1u << 4)
+#define POKE_BATTLE_BANNER_CAULDRON        (1u << 5)
 
 struct PoketopiaBattleUiSlot {
 	uint16_t species;
@@ -873,7 +909,8 @@ struct PoketopiaBattleUiPacket {
 	uint8_t oppBallState[6];
 	uint8_t onboardingTipId;
 	uint8_t battleBannerFlags;
-	uint8_t reserved[134];
+	uint8_t cauldronLevel;
+	uint8_t reserved[133];
 };
 
 static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");

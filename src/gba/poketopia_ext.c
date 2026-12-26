@@ -1887,6 +1887,29 @@ static bool SnapshotColosseumPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	pkt->resultActionCount = raw[0x1A2u];
 	pkt->resultFlags = raw[0x1A3u];
 
+	for (unsigned c = 0; c < POKE_COLOSSEUM_EXTRA_CUP_COUNT; ++c) {
+		const uint8_t* p = raw + 0x1A4u + c * 12u;
+		pkt->extraCups[c].unlocked = p[0];
+		pkt->extraCups[c].masterUnlocked = p[1];
+		pkt->extraCups[c].restrictedPolicy = p[2];
+		pkt->extraCups[c].gimmickMask = p[3];
+		pkt->extraCups[c].rentalOnly = p[4];
+		pkt->extraCups[c].singlesClearRank = p[5];
+		pkt->extraCups[c].doublesClearRank = p[6];
+		pkt->extraCups[c].singlesBestWins = p[7];
+		pkt->extraCups[c].doublesBestWins = p[8];
+		pkt->extraCups[c].bpClearStd = p[9];
+		pkt->extraCups[c].totalClears = ReadLE16(p + 10);
+	}
+	pkt->specialRuleMode = raw[0x1C8u];
+	pkt->cauldronLevel = raw[0x1C9u];
+	pkt->survivalHealsLeft = raw[0x1CAu];
+	pkt->intermissionSubMode = raw[0x1CBu];
+	pkt->intermissionSubCursor = raw[0x1CCu];
+	pkt->tradeOppPickedSlot = raw[0x1CDu];
+	pkt->survivalAliveMask = raw[0x1CEu];
+	pkt->phaseCFlags = raw[0x1CFu];
+
 	if (pkt->screenMode == POKE_COLOSSEUM_MODE_RESULT && pkt->runCleared != 0) {
 		ext->uiPopFrames = 8u;
 	}
@@ -2032,6 +2055,7 @@ static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopia
 	memcpy(pkt->oppBallState, raw + 0x142u, sizeof(pkt->oppBallState));
 	pkt->onboardingTipId = raw[0x148u];
 	pkt->battleBannerFlags = raw[0x149u];
+	pkt->cauldronLevel = raw[0x14Au];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -8444,7 +8468,7 @@ struct ColosseumShopUiMeta {
 	uint16_t costBp;
 };
 
-static const struct ColosseumCupUiMeta sColosseumCupMeta[POKE_COLOSSEUM_CUP_COUNT] = {
+static const struct ColosseumCupUiMeta sColosseumCupMeta[POKE_COLOSSEUM_TOTAL_CUP_COUNT] = {
 	{
 		"ゲートコロシアム", "標準ルール・テラスタル",
 		"Lv50固定 / 禁伝・幻なし", "テラス可", "最初から解放",
@@ -8475,7 +8499,52 @@ static const struct ColosseumCupUiMeta sColosseumCupMeta[POKE_COLOSSEUM_CUP_COUN
 		4, 6, 40, 80,
 		2000, 4000, 15000, 30000,
 	},
+	{
+		"リバースコロシアム", "さかさバトル・タイプ相性反転",
+		"Lv50固定 / 相性完全反転", "テラス可", "いずれか1施設制覇で解放",
+		3, 5, 30, 60,
+		1500, 3000, 8000, 16000,
+	},
+	{
+		"サバイバルコロシアム", "HP/PP引継・補給2回限定",
+		"Lv50固定 / 消耗持ち越し", "テラス可", "いずれか2施設制覇で解放",
+		3, 5, 36, 72,
+		1800, 3600, 12000, 24000,
+	},
+	{
+		"ネオンコロシアム", "ネオントレード・1勝1体交換",
+		"Lv50固定 / 勝利後1体交換", "テラス可", "いずれか1施設制覇で解放",
+		3, 5, 32, 64,
+		1500, 3000, 9000, 18000,
+	},
 };
+
+static const struct PoketopiaColosseumCupView* GetColosseumCupView(
+	const struct PoketopiaColosseumPacket* pkt,
+	unsigned cupIdx) {
+	if (cupIdx < POKE_COLOSSEUM_CUP_COUNT) {
+		return &pkt->cups[cupIdx];
+	}
+	if (cupIdx < POKE_COLOSSEUM_TOTAL_CUP_COUNT) {
+		return &pkt->extraCups[cupIdx - POKE_COLOSSEUM_CUP_COUNT];
+	}
+	return &pkt->cups[0];
+}
+
+static const char* CauldronMultLabel(uint8_t lv) {
+	static const char* const sMults[5] = { "1.0×", "1.25×", "1.5×", "2.0×", "2.5×" };
+	return (lv <= 4u) ? sMults[lv] : "1.0×";
+}
+
+static const char* CauldronTierSummary(uint8_t lv) {
+	switch (lv) {
+	case 1u: return "R4〜GS級へ昇格";
+	case 2u: return "R2〜GS / R5〜無制限";
+	case 3u: return "序盤GS / R3〜無制限 / R6達人";
+	case 4u: return "全戦無制限＋R4〜6達人3連戦";
+	default: return "通常の相手構成";
+	}
+}
 
 static const struct ColosseumShopUiMeta sColosseumShopMeta[POKE_COLOSSEUM_SHOP_COUNT] = {
 	{ "道具", 0xFF2B7A5Fu, "こだわり・火力パック", "ハチマキ / メガネ / スカーフ", "いのちのたま / きあいのタスキ", 15 },
@@ -8606,11 +8675,11 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 	painter.font = ext->font;
 
 	const struct PoketopiaColosseumPacket* pkt = &ext->colosseumPacket;
-	uint8_t cupIdx = (pkt->selectedCup < POKE_COLOSSEUM_CUP_COUNT) ? pkt->selectedCup : 0u;
+	uint8_t cupIdx = (pkt->selectedCup < POKE_COLOSSEUM_TOTAL_CUP_COUNT) ? pkt->selectedCup : 0u;
 	uint8_t activeTab = (pkt->activeTab < POKE_COLOSSEUM_TAB_COUNT) ? pkt->activeTab : 0u;
 	uint8_t shopIdx = (pkt->shopCursor < POKE_COLOSSEUM_SHOP_COUNT) ? pkt->shopCursor : 0u;
 	const struct ColosseumCupUiMeta* cupMeta = &sColosseumCupMeta[cupIdx];
-	const struct PoketopiaColosseumCupView* cupView = &pkt->cups[cupIdx];
+	const struct PoketopiaColosseumCupView* cupView = GetColosseumCupView(pkt, cupIdx);
 
 	/* Scheme C Stadium Backdrop + Obsidian Top Bar + Pokeball Watermark */
 	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
@@ -8677,45 +8746,52 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 	const char* footerText = "";
 
 	if (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY && activeTab == POKE_COLOSSEUM_TAB_CUPS) {
-		/* Left Pane: 5 Theme Colosseum Cards */
+		/* Left Pane: All 8 Theme Colosseum Cards (zero-scroll 40px rows) */
 		DrawBox(&painter, 12, 50, 322, 362, 0xFFF8FAFCu, 0xFF2A3346u, 2);
-		for (unsigned c = 0; c < POKE_COLOSSEUM_CUP_COUNT; ++c) {
-			int ry = 58 + (int) c * 70;
+		for (unsigned c = 0; c < POKE_COLOSSEUM_TOTAL_CUP_COUNT; ++c) {
+			int ry = 56 + (int) c * 44;
 			bool sel = (c == cupIdx);
-			bool open = (pkt->cups[c].unlocked != 0);
+			const struct PoketopiaColosseumCupView* cv = GetColosseumCupView(pkt, c);
+			bool open = (cv->unlocked != 0);
 			uint32_t bg = sel ? 0xFFFFF7EEu : (open ? 0xFFFFFFFFu : 0xFFE6EBF2u);
 			uint32_t border = sel ? 0xFFF06824u : 0xFFCBD5E1u;
+			uint32_t accent = 0xFFE62845u;
+			if (c == 5u) accent = 0xFF7C3AEDu;
+			else if (c == 6u) accent = 0xFFD97706u;
+			else if (c == 7u) accent = 0xFF0891B2u;
 
-			DrawRoundedRectFill(&painter, 20, ry, 306, 64, 4, bg);
-			DrawRoundedRectBorder(&painter, 20, ry, 306, 64, 4, border, sel ? 2 : 1);
+			DrawRoundedRectFill(&painter, 20, ry, 306, 40, 4, bg);
+			DrawRoundedRectBorder(&painter, 20, ry, 306, 40, 4, border, sel ? 2 : 1);
 			if (sel) {
-				DrawBox(&painter, 20, ry + 2, 5, 60, 0xFFE62845u, 0, 0);
+				DrawBox(&painter, 20, ry + 2, 5, 36, accent, 0, 0);
+			} else if (c >= 5u && open) {
+				DrawBox(&painter, 20, ry + 4, 3, 32, accent, 0, 0);
 			}
-			DrawLabelBold(ext, &painter, 10, open ? 0xFF161A22u : 0xFF7B879Cu,
-				sColosseumCupMeta[c].name, 32, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawLabel(&painter, 7, open ? 0xFF475569u : 0xFF8C97ABu,
-				sColosseumCupMeta[c].subtitle, 32, ry + 45, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 9, 7, 208, open ? 0xFF161A22u : 0xFF7B879Cu,
+				sColosseumCupMeta[c].name, 31, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelFit(&painter, 7, 6, 210, open ? 0xFF475569u : 0xFF8C97ABu,
+				sColosseumCupMeta[c].subtitle, 31, ry + 29, mALIGN_LEFT | mALIGN_VCENTER);
 
 			if (!open) {
-				DrawRoundedRectFill(&painter, 258, ry + 8, 60, 20, 4, 0xFFD5DCE6u);
-				DrawRoundedRectBorder(&painter, 258, ry + 8, 60, 20, 4, 0xFF94A3B8u, 1);
-				DrawLabel(&painter, 7, 0xFF526074u, "未解放", 288, ry + 18, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawRoundedRectFill(&painter, 258, ry + 10, 60, 20, 4, 0xFFD5DCE6u);
+				DrawRoundedRectBorder(&painter, 258, ry + 10, 60, 20, 4, 0xFF94A3B8u, 1);
+				DrawLabel(&painter, 7, 0xFF526074u, "未解放", 288, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
 			} else {
-				uint8_t sRank = pkt->cups[c].singlesClearRank;
-				uint8_t dRank = pkt->cups[c].doublesClearRank;
-				DrawRoundedRectFill(&painter, 244, ry + 8, 34, 19, 4,
+				uint8_t sRank = cv->singlesClearRank;
+				uint8_t dRank = cv->doublesClearRank;
+				DrawRoundedRectFill(&painter, 244, ry + 10, 34, 20, 4,
 					sRank >= 2u ? 0xFFF6C038u : (sRank == 1u ? 0xFF1E9E76u : 0xFFE8EEF5u));
-				DrawRoundedRectBorder(&painter, 244, ry + 8, 34, 19, 4,
+				DrawRoundedRectBorder(&painter, 244, ry + 10, 34, 20, 4,
 					sRank >= 2u ? 0xFFC57B00u : (sRank == 1u ? 0xFF147255u : 0xFFCBD5E1u), 1);
 				DrawLabelBold(ext, &painter, 7, sRank >= 2u ? 0xFF161A22u : (sRank == 1u ? 0xFFFFFFFFu : 0xFF64748Bu),
-					sRank >= 2u ? "S★" : (sRank == 1u ? "S済" : "S-"), 261, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+					sRank >= 2u ? "S★" : (sRank == 1u ? "S済" : "S-"), 261, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
 
-				DrawRoundedRectFill(&painter, 282, ry + 8, 34, 19, 4,
+				DrawRoundedRectFill(&painter, 282, ry + 10, 34, 20, 4,
 					dRank >= 2u ? 0xFFF6C038u : (dRank == 1u ? 0xFF1E9E76u : 0xFFE8EEF5u));
-				DrawRoundedRectBorder(&painter, 282, ry + 8, 34, 19, 4,
+				DrawRoundedRectBorder(&painter, 282, ry + 10, 34, 20, 4,
 					dRank >= 2u ? 0xFFC57B00u : (dRank == 1u ? 0xFF147255u : 0xFFCBD5E1u), 1);
 				DrawLabelBold(ext, &painter, 7, dRank >= 2u ? 0xFF161A22u : (dRank == 1u ? 0xFFFFFFFFu : 0xFF64748Bu),
-					dRank >= 2u ? "D★" : (dRank == 1u ? "D済" : "D-"), 299, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+					dRank >= 2u ? "D★" : (dRank == 1u ? "D済" : "D-"), 299, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
 			}
 		}
 
@@ -8833,42 +8909,51 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		footerText = "[L/R]タブ [上下]コロシアム [左右]形式 [A]設定 [START]挑戦 [B]閉じる";
 
 	} else if (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY && activeTab == POKE_COLOSSEUM_TAB_SETUP) {
-		/* Left Pane: 5 Setup Controls */
+		/* Left Pane: 6 Setup Controls (Format, Rank, Source, Index, Fiend's Cauldron, Start CTA) */
 		DrawBox(&painter, 12, 50, 346, 362, 0xFFF8FAFCu, 0xFF2A3346u, 2);
 		DrawBox(&painter, 14, 52, 342, 34, 0xFF161A22u, 0, 0);
 		DrawBox(&painter, 14, 84, 342, 2, 0xFF1E9E76u, 0, 0);
-		DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu, cupMeta->name, 24, 68, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 10, 8, 200, 0xFFFFFFFFu, cupMeta->name, 24, 68, mALIGN_LEFT | mALIGN_VCENTER);
 		DrawLabel(&painter, 8, 0xFFCBD5E1u, "7連戦エントリー設定", 346, 68, mALIGN_RIGHT | mALIGN_VCENTER);
 
 		static const char* const sSourceLabels[3] = { "てもち", "バトルチーム", "レンタル構築" };
 		const char* srcLabel = (pkt->entrySource < 3u) ? sSourceLabels[pkt->entrySource] : "レンタル構築";
 
-		for (unsigned row = 0; row < 5u; ++row) {
-			int ry = 96 + (int) row * 62;
+		for (unsigned row = 0; row < 6u; ++row) {
 			bool sel = (pkt->setupCursor == row);
 
-			if (row == 4u) {
+			if (row == 5u) {
+				int ctaY = 348;
 				bool ok = (pkt->entryValid != 0);
 				uint32_t bg = sel ? (ok ? 0xFFE62845u : 0xFFA65246u) : (ok ? 0xFF1E9E76u : 0xFF94A3B8u);
 				uint32_t bd = sel ? 0xFFF6C038u : 0xFF161A22u;
-				DrawRoundedRectFill(&painter, 22, ry + 4, 326, 48, 6, bg);
-				DrawRoundedRectBorder(&painter, 22, ry + 4, 326, 48, 6, bd, sel ? 2 : 1);
-				DrawLabelBold(ext, &painter, 11, 0xFFFFFFFFu,
-					ok ? "7連戦に挑戦する！" : "エントリー条件を確認してください",
-					185, ry + 28, mALIGN_HCENTER | mALIGN_VCENTER);
+				char ctaBuf[64];
+				if (!ok) {
+					snprintf(ctaBuf, sizeof(ctaBuf), "エントリー条件を確認してください");
+				} else if (pkt->cauldronLevel > 0) {
+					snprintf(ctaBuf, sizeof(ctaBuf), "7連戦に挑戦！（釜Lv.%u / %s）",
+						(unsigned) pkt->cauldronLevel, CauldronMultLabel(pkt->cauldronLevel));
+				} else {
+					snprintf(ctaBuf, sizeof(ctaBuf), "7連戦に挑戦する！");
+				}
+				DrawRoundedRectFill(&painter, 22, ctaY, 326, 54, 6, bg);
+				DrawRoundedRectBorder(&painter, 22, ctaY, 326, 54, 6, bd, sel ? 2 : 1);
+				DrawLabelBoldFit(ext, &painter, 11, 8, 308, 0xFFFFFFFFu, ctaBuf, 185, ctaY + 27, mALIGN_HCENTER | mALIGN_VCENTER);
 				continue;
 			}
 
-			DrawRoundedRectFill(&painter, 22, ry, 326, 54, 4,
-				sel ? 0xFFFFF7EEu : 0xFFFFFFFFu);
-			DrawRoundedRectBorder(&painter, 22, ry, 326, 54, 4,
-				sel ? 0xFFF06824u : 0xFFCBD5E1u, sel ? 2 : 1);
+			int ry = 92 + (int) row * 50;
+			bool cauldronHot = (row == 4u && pkt->cauldronLevel > 0);
+			uint32_t rowBg = sel ? 0xFFFFF7EEu : (cauldronHot ? 0xFFFFF1F2u : 0xFFFFFFFFu);
+			uint32_t rowBd = sel ? 0xFFF06824u : (cauldronHot ? 0xFFE62845u : 0xFFCBD5E1u);
+			DrawRoundedRectFill(&painter, 22, ry, 326, 46, 4, rowBg);
+			DrawRoundedRectBorder(&painter, 22, ry, 326, 46, 4, rowBd, sel ? 2 : 1);
 			if (sel) {
-				DrawBox(&painter, 22, ry + 2, 5, 50, 0xFFF06824u, 0, 0);
+				DrawBox(&painter, 22, ry + 2, 5, 42, cauldronHot ? 0xFFE62845u : 0xFFF06824u, 0, 0);
 			}
 
 			const char* label = "";
-			char valBuf[64] = "";
+			char valBuf[80] = "";
 			if (row == 0u) {
 				label = "対戦形式";
 				snprintf(valBuf, sizeof(valBuf), "< %s >",
@@ -8881,7 +8966,7 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			} else if (row == 2u) {
 				label = "エントリー元";
 				snprintf(valBuf, sizeof(valBuf), cupView->rentalOnly ? "%s (固定)" : "< %s >", srcLabel);
-			} else {
+			} else if (row == 3u) {
 				label = "使用構築";
 				if (pkt->entrySource == 0u) {
 					snprintf(valBuf, sizeof(valBuf), "てもちのポケモン");
@@ -8894,9 +8979,15 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 						(const char*) pkt->teamLabelUtf8,
 						rOpen ? "" : " [未解放]");
 				}
+			} else {
+				label = "悪魔の釜（相手ランクアップ・報酬倍率）";
+				snprintf(valBuf, sizeof(valBuf), "< Lv.%u (%s) %s >",
+					(unsigned) pkt->cauldronLevel,
+					CauldronMultLabel(pkt->cauldronLevel),
+					CauldronTierSummary(pkt->cauldronLevel));
 			}
-			DrawLabel(&painter, 8, 0xFF64748Bu, label, 34, ry + 16, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawLabelBold(ext, &painter, 9, 0xFF161A22u, valBuf, 34, ry + 38, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, cauldronHot ? 0xFFB01C32u : 0xFF64748Bu, label, 34, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 9, 7, 304, cauldronHot ? 0xFF9E162Cu : 0xFF161A22u, valBuf, 34, ry + 32, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
 		/* Right Pane: Live 6-Pokemon Team Preview + Rule Check */
@@ -9013,10 +9104,11 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		footerText = "[L/R]タブ [上下]景品選択 [A]BP交換 [B]一覧へ戻る";
 
 	} else if (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY) {
-		/* Tab 3: Records & 5-Colosseum Clear Matrix */
+		/* Tab 3: Records & 8-Colosseum Clear Matrix */
 		unsigned clearedCups = 0;
-		for (unsigned c = 0; c < POKE_COLOSSEUM_CUP_COUNT; ++c) {
-			if (pkt->cups[c].singlesClearRank > 0 || pkt->cups[c].doublesClearRank > 0) {
+		for (unsigned c = 0; c < POKE_COLOSSEUM_TOTAL_CUP_COUNT; ++c) {
+			const struct PoketopiaColosseumCupView* cv = GetColosseumCupView(pkt, c);
+			if (cv->singlesClearRank > 0 || cv->doublesClearRank > 0) {
 				clearedCups++;
 			}
 		}
@@ -9028,7 +9120,7 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		snprintf(kpiVals[0], sizeof(kpiVals[0]), "%u勝 %u敗 (%u%%)", (unsigned) pkt->totalWins, (unsigned) pkt->totalLosses, winRate);
 		snprintf(kpiVals[1], sizeof(kpiVals[1]), "%u 連勝", (unsigned) pkt->currentStreak);
 		snprintf(kpiVals[2], sizeof(kpiVals[2]), "%u / 累計%u", (unsigned) pkt->battlePoints, (unsigned) pkt->lifetimeBp);
-		snprintf(kpiVals[3], sizeof(kpiVals[3]), "%u / %u 制覇", clearedCups, (unsigned) POKE_COLOSSEUM_CUP_COUNT);
+		snprintf(kpiVals[3], sizeof(kpiVals[3]), "%u / %u 制覇", clearedCups, (unsigned) POKE_COLOSSEUM_TOTAL_CUP_COUNT);
 		static const char* const kpiTitles[4] = { "通算戦績", "現在の連勝", "所持 / 累計BP", "制覇コロシアム" };
 		static const uint32_t kpiTrim[4] = { 0xFF1E9E76u, 0xFFE62845u, 0xFFF6C038u, 0xFF3B82F6u };
 
@@ -9040,46 +9132,46 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabelBold(ext, &painter, 9, 0xFF161A22u, kpiVals[k], kx + 84, 96, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 
-		/* 5-Colosseum Clear Matrix Table */
+		/* 8-Colosseum Clear Matrix Table (zero-scroll 29px rows) */
 		DrawBox(&painter, 12, 124, 696, 288, 0xFFF8FAFCu, 0xFF2A3346u, 2);
-		DrawBox(&painter, 14, 126, 692, 28, 0xFF161A22u, 0, 0);
-		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "コロシアム", 26, 140, mALIGN_LEFT | mALIGN_VCENTER);
-		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "シングル (6→3)", 280, 140, mALIGN_HCENTER | mALIGN_VCENTER);
-		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "ダブル (6→4)", 430, 140, mALIGN_HCENTER | mALIGN_VCENTER);
-		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "最高連勝", 560, 140, mALIGN_HCENTER | mALIGN_VCENTER);
-		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "制覇数", 654, 140, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawBox(&painter, 14, 126, 692, 24, 0xFF161A22u, 0, 0);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "コロシアム", 26, 138, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "シングル (6→3)", 280, 138, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "ダブル (6→4)", 430, 138, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "最高連勝", 560, 138, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "制覇数", 654, 138, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		for (unsigned c = 0; c < POKE_COLOSSEUM_CUP_COUNT; ++c) {
-			int ry = 160 + (int) c * 49;
+		for (unsigned c = 0; c < POKE_COLOSSEUM_TOTAL_CUP_COUNT; ++c) {
+			int ry = 154 + (int) c * 32;
 			bool sel = (c == cupIdx);
-			const struct PoketopiaColosseumCupView* cv = &pkt->cups[c];
-			DrawRoundedRectFill(&painter, 20, ry, 680, 43, 4,
+			const struct PoketopiaColosseumCupView* cv = GetColosseumCupView(pkt, c);
+			DrawRoundedRectFill(&painter, 20, ry, 680, 29, 4,
 				sel ? 0xFFFFF7EEu : 0xFFFFFFFFu);
-			DrawRoundedRectBorder(&painter, 20, ry, 680, 43, 4,
+			DrawRoundedRectBorder(&painter, 20, ry, 680, 29, 4,
 				sel ? 0xFFF06824u : 0xFFCBD5E1u, sel ? 2 : 1);
 
-			DrawLabelBold(ext, &painter, 9, cv->unlocked ? 0xFF161A22u : 0xFF7B879Cu,
-				sColosseumCupMeta[c].name, 30, ry + 21, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 7, 185, cv->unlocked ? 0xFF161A22u : 0xFF7B879Cu,
+				sColosseumCupMeta[c].name, 30, ry + 14, mALIGN_LEFT | mALIGN_VCENTER);
 
-			DrawRoundedRectFill(&painter, 224, ry + 10, 112, 23, 4,
+			DrawRoundedRectFill(&painter, 224, ry + 4, 112, 21, 4,
 				cv->singlesClearRank >= 2u ? 0xFFF6C038u : (cv->singlesClearRank == 1u ? 0xFF1E9E76u : 0xFFE8EEF5u));
-			DrawRoundedRectBorder(&painter, 224, ry + 10, 112, 23, 4, 0xFFCBD5E1u, 1);
-			DrawLabelBold(ext, &painter, 8,
+			DrawRoundedRectBorder(&painter, 224, ry + 4, 112, 21, 4, 0xFFCBD5E1u, 1);
+			DrawLabelBold(ext, &painter, 7,
 				cv->singlesClearRank >= 2u ? 0xFF161A22u : (cv->singlesClearRank == 1u ? 0xFFFFFFFFu : 0xFF64748Bu),
-				ColosseumClearRankLabel(cv->singlesClearRank), 280, ry + 21, mALIGN_HCENTER | mALIGN_VCENTER);
+				ColosseumClearRankLabel(cv->singlesClearRank), 280, ry + 14, mALIGN_HCENTER | mALIGN_VCENTER);
 
-			DrawRoundedRectFill(&painter, 374, ry + 10, 112, 23, 4,
+			DrawRoundedRectFill(&painter, 374, ry + 4, 112, 21, 4,
 				cv->doublesClearRank >= 2u ? 0xFFF6C038u : (cv->doublesClearRank == 1u ? 0xFF1E9E76u : 0xFFE8EEF5u));
-			DrawRoundedRectBorder(&painter, 374, ry + 10, 112, 23, 4, 0xFFCBD5E1u, 1);
-			DrawLabelBold(ext, &painter, 8,
+			DrawRoundedRectBorder(&painter, 374, ry + 4, 112, 21, 4, 0xFFCBD5E1u, 1);
+			DrawLabelBold(ext, &painter, 7,
 				cv->doublesClearRank >= 2u ? 0xFF161A22u : (cv->doublesClearRank == 1u ? 0xFFFFFFFFu : 0xFF64748Bu),
-				ColosseumClearRankLabel(cv->doublesClearRank), 430, ry + 21, mALIGN_HCENTER | mALIGN_VCENTER);
+				ColosseumClearRankLabel(cv->doublesClearRank), 430, ry + 14, mALIGN_HCENTER | mALIGN_VCENTER);
 
 			char bestBuf[32], clrBuf[24];
 			snprintf(bestBuf, sizeof(bestBuf), "S:%u / D:%u", (unsigned) cv->singlesBestWins, (unsigned) cv->doublesBestWins);
 			snprintf(clrBuf, sizeof(clrBuf), "%u 回", (unsigned) cv->totalClears);
-			DrawLabel(&painter, 8, 0xFF334155u, bestBuf, 560, ry + 21, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawLabelBold(ext, &painter, 8, 0xFF165B45u, clrBuf, 654, ry + 21, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabel(&painter, 8, 0xFF334155u, bestBuf, 560, ry + 14, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBold(ext, &painter, 8, 0xFF165B45u, clrBuf, 654, ry + 14, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 		footerText = "[L/R]タブ [上下]強調切替 [B]一覧へ戻る";
 
@@ -9140,8 +9232,43 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				runYen);
 		}
 		DrawLabelBoldFit(ext, &painter, 8, 6, 320, 0xFFA7F3D0u, runInfo, 24, 161, mALIGN_LEFT | mALIGN_VCENTER);
+
+		/* Phase C Header Pills inside Player Card (Cauldron Lv / Survival Supplies / Neon Trade) */
+		if (!isOpening && pkt->cauldronLevel > 0) {
+			char cPill[32];
+			snprintf(cPill, sizeof(cPill), "釜Lv.%u %s", (unsigned) pkt->cauldronLevel, CauldronMultLabel(pkt->cauldronLevel));
+			DrawRoundedRectFill(&painter, 260, 130, 84, 20, 4, 0xFFE62845u);
+			DrawRoundedRectBorder(&painter, 260, 130, 84, 20, 4, 0xFFF6C038u, 1);
+			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, cPill, 302, 140, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else if (!isOpening && pkt->specialRuleMode == POKE_COLOSSEUM_RULE_SURVIVAL) {
+			char sPill[32];
+			snprintf(sPill, sizeof(sPill), "補給 残%u/2", (unsigned) pkt->survivalHealsLeft);
+			DrawRoundedRectFill(&painter, 260, 130, 84, 20, 4, pkt->survivalHealsLeft > 0 ? 0xFFD97706u : 0xFF475569u);
+			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, sPill, 302, 140, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else if (!isOpening && pkt->specialRuleMode == POKE_COLOSSEUM_RULE_NEON_TRADE) {
+			bool canT = (pkt->phaseCFlags & POKE_COLOSSEUM_PFLAG_TRADE_AVAILABLE) != 0;
+			bool doneT = (pkt->phaseCFlags & POKE_COLOSSEUM_PFLAG_TRADE_DONE) != 0;
+			DrawRoundedRectFill(&painter, 252, 130, 92, 20, 4, canT ? 0xFF0891B2u : 0xFF475569u);
+			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, canT ? "[Y]トレード可" : (doneT ? "交換済み" : "1勝で交換可"), 298, 140, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
 		DrawColosseumMiniMonGrid(ext, &painter, pkt->previewTeam, pkt->previewCount,
 			22, 182, 156, 68, 8, 8, true);
+
+		/* Survival fainted overlays on dimmed player slots */
+		if (!isOpening && pkt->specialRuleMode == POKE_COLOSSEUM_RULE_SURVIVAL) {
+			for (unsigned m = 0; m < pkt->previewCount && m < 6u; ++m) {
+				if ((pkt->survivalAliveMask & (1u << m)) == 0) {
+					int col = (int) (m % 2u);
+					int row = (int) (m / 2u);
+					int cx = 22 + col * 164;
+					int cy = 182 + row * 76;
+					DrawRoundedRectFill(&painter, cx, cy, 156, 68, 4, 0xAA161A22u);
+					DrawRoundedRectFill(&painter, cx + 98, cy + 6, 52, 18, 3, 0xFFE62845u);
+					DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, "ひんし", cx + 124, cy + 15, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
+			}
+		}
 
 		/* Right Card: Upcoming Opponent Roster (Crimson / Gold Leader trim) */
 		bool isLeader = (!isOpening && (pkt->opponentIsLeader != 0 || pkt->battleIndex >= 6u));
@@ -9156,12 +9283,109 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		DrawColosseumMiniMonGrid(ext, &painter, pkt->oppPreview, pkt->oppPreviewCount,
 			378, 182, 156, 68, 8, 8, false);
 
-		if (isOpening) {
+		/* Phase C Sub-mode Modals (Survival Supply / Neon 2-step Trade) */
+		if (!isOpening && pkt->intermissionSubMode == POKE_COLOSSEUM_SUB_SURVIVAL_SUPPLY) {
+			DrawBox(&painter, 130, 128, 460, 250, 0xFF161A22u, 0xFFF6C038u, 2);
+			DrawBox(&painter, 132, 130, 456, 36, 0xFF232B3Au, 0, 0);
+			char supHdr[64];
+			snprintf(supHdr, sizeof(supHdr), "サバイバル補給メニュー（残り %u / 2 回）", (unsigned) pkt->survivalHealsLeft);
+			DrawLabelBold(ext, &painter, 10, 0xFFFFE57Au, supHdr, 360, 148, mALIGN_HCENTER | mALIGN_VCENTER);
+			static const char* const sSupTitles[3] = {
+				"全体 HP +50% 回復（生存メンバー全員）",
+				"PP・状態異常 全回復（全メンバー）",
+				"ひんし 1 体を HP 50% で蘇生"
+			};
+			static const char* const sSupSubs[3] = {
+				"生存中メンバーの現在HPに最大HPの50%を加算",
+				"全技のPPを上限へ戻し、状態異常も解除",
+				"最初にひんしになっているメンバーを復活"
+			};
+			for (unsigned s = 0; s < 3u; ++s) {
+				int sy = 178 + (int) s * 62;
+				bool sel = (pkt->intermissionSubCursor == s);
+				DrawRoundedRectFill(&painter, 148, sy, 424, 54, 5, sel ? 0xFFFFF7EEu : 0xFF232B3Au);
+				DrawRoundedRectBorder(&painter, 148, sy, 424, 54, 5, sel ? 0xFFF6C038u : 0xFF475569u, sel ? 2 : 1);
+				DrawLabelBold(ext, &painter, 9, sel ? 0xFF161A22u : 0xFFFFFFFFu, sSupTitles[s], 164, sy + 18, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabel(&painter, 7, sel ? 0xFF475569u : 0xFFCBD5E1u, sSupSubs[s], 164, sy + 38, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+			footerText = "[▲/▼]補給項目を選択  [A]実行  [B/Y]閉じる";
+		} else if (!isOpening
+			&& (pkt->intermissionSubMode == POKE_COLOSSEUM_SUB_NEON_PICK_OPP
+			 || pkt->intermissionSubMode == POKE_COLOSSEUM_SUB_NEON_PICK_SELF)) {
+			bool pickingOpp = (pkt->intermissionSubMode == POKE_COLOSSEUM_SUB_NEON_PICK_OPP);
+			const struct PoketopiaAssetStore* store = ext->assets;
+			const struct PoketopiaNameTable* spTable = store ? &store->speciesNames : NULL;
+
+			DrawBox(&painter, 42, 114, 636, 294, 0xFF161A22u, 0xFF38BDF8u, 2);
+			DrawBox(&painter, 44, 116, 632, 34, 0xFF0F2A3Au, 0, 0);
+			DrawLabelBold(ext, &painter, 10, 0xFF7DD3FCu,
+				pickingOpp ? "ネオントレード Step 1/2：倒した相手から欲しい1体を選択"
+				           : "ネオントレード Step 2/2：入れ替える自分の枠を選択",
+				360, 133, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			/* Top Strip: Defeated Opponent 6 Mons */
+			DrawLabelBold(ext, &painter, 8, 0xFFFDE68Au, "倒した相手の6体（獲得候補）", 60, 164, mALIGN_LEFT | mALIGN_VCENTER);
+			for (unsigned m = 0; m < 6u; ++m) {
+				int mx = 58 + (int) m * 102;
+				int my = 178;
+				bool cur = pickingOpp && (pkt->intermissionSubCursor == m);
+				bool picked = (!pickingOpp && pkt->tradeOppPickedSlot == m);
+				DrawRoundedRectFill(&painter, mx, my, 94, 86, 5,
+					cur ? 0xFFFFF7EEu : (picked ? 0xFF14532Du : 0xFF232B3Au));
+				DrawRoundedRectBorder(&painter, mx, my, 94, 86, 5,
+					(cur || picked) ? 0xFFF6C038u : 0xFF475569u, (cur || picked) ? 2 : 1);
+				if (m < pkt->oppPreviewCount && pkt->oppPreview[m].species != 0) {
+					struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, pkt->oppPreview[m].species);
+					if (icon) {
+						mImageComposite(ext->canvas, icon, mx + (94 - (int) icon->width) / 2, my + 8);
+					}
+					char spBuf[32];
+					const char* nm = LookupName(spTable, sSpeciesNamesFallback,
+						sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+						pkt->oppPreview[m].species, spBuf, sizeof(spBuf), "MON");
+					DrawLabelBoldFit(ext, &painter, 7, 6, 86, cur ? 0xFF161A22u : 0xFFFFFFFFu, nm, mx + 47, my + 56, mALIGN_HCENTER | mALIGN_VCENTER);
+					if (picked) {
+						DrawLabelBold(ext, &painter, 7, 0xFF86EFACu, "選択中", mx + 47, my + 74, mALIGN_HCENTER | mALIGN_VCENTER);
+					}
+				}
+			}
+
+			/* Bottom Strip: Player Roster 6 Mons */
+			DrawLabelBold(ext, &painter, 8, 0xFFA7F3D0u, "自分の挑戦チーム（入れ替え枠）", 60, 286, mALIGN_LEFT | mALIGN_VCENTER);
+			for (unsigned m = 0; m < 6u; ++m) {
+				int mx = 58 + (int) m * 102;
+				int my = 300;
+				bool cur = (!pickingOpp && pkt->intermissionSubCursor == m);
+				DrawRoundedRectFill(&painter, mx, my, 94, 86, 5, cur ? 0xFFFFF7EEu : 0xFF232B3Au);
+				DrawRoundedRectBorder(&painter, mx, my, 94, 86, 5, cur ? 0xFF38BDF8u : 0xFF475569u, cur ? 2 : 1);
+				if (m < pkt->previewCount && pkt->previewTeam[m].species != 0) {
+					struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, pkt->previewTeam[m].species);
+					if (icon) {
+						mImageComposite(ext->canvas, icon, mx + (94 - (int) icon->width) / 2, my + 8);
+					}
+					char spBuf[32];
+					const char* nm = LookupName(spTable, sSpeciesNamesFallback,
+						sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+						pkt->previewTeam[m].species, spBuf, sizeof(spBuf), "MON");
+					DrawLabelBoldFit(ext, &painter, 7, 6, 86, cur ? 0xFF161A22u : 0xFFFFFFFFu, nm, mx + 47, my + 56, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
+			}
+			footerText = pickingOpp
+				? "[◀/▶]相手ポケモン選択  [A]決定  [B/Y]キャンセル"
+				: "[◀/▶]自分の入替枠選択  [A]トレード実行  [B]相手を選び直す";
+		} else if (isOpening) {
 			footerText = "[A]初戦へすぐ出発！  [START/X/B]スキップしてホームへ";
+		} else if (pkt->retireConfirm) {
+			footerText = pkt->cauldronLevel > 0
+				? "[B]撤退確定（釜倍率込み保持）  [A/START]戻る"
+				: "[B]リタイア確定  [A/START]取り消して戻る";
+		} else if (pkt->specialRuleMode == POKE_COLOSSEUM_RULE_SURVIVAL && pkt->survivalHealsLeft > 0) {
+			footerText = "[A/START]選出へ進む  [Y]サバイバル補給  [B]途中撤退";
+		} else if (pkt->specialRuleMode == POKE_COLOSSEUM_RULE_NEON_TRADE
+			&& (pkt->phaseCFlags & POKE_COLOSSEUM_PFLAG_TRADE_AVAILABLE) != 0) {
+			footerText = "[A/START]選出へ進む  [Y]ネオントレード  [B]途中撤退";
 		} else {
-			footerText = pkt->retireConfirm
-				? "[B]リタイア確定  [A/START]取り消して戻る"
-				: "[A/START]選出画面へ進む  [B]挑戦をリタイア";
+			footerText = "[A/START]選出画面へ進む  [B]挑戦をリタイア";
 		}
 
 	} else {
@@ -9181,10 +9405,12 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		if (isOpening) {
 			snprintf(subLine, sizeof(subLine), "ゲートコロシアム  （開幕エキシビション 3v3 シングル）");
 		} else {
-			snprintf(subLine, sizeof(subLine), "%s  （%s / %s）",
+			snprintf(subLine, sizeof(subLine), "%s  （%s / %s%s%s）",
 				cupMeta->name,
 				pkt->selectedFormat ? "ダブル 6→4" : "シングル 6→3",
-				pkt->selectedRank ? "マスター" : "スタンダード");
+				pkt->selectedRank ? "マスター" : "スタンダード",
+				pkt->cauldronLevel > 0 ? " / 釜" : "",
+				pkt->cauldronLevel > 0 ? CauldronMultLabel(pkt->cauldronLevel) : "");
 		}
 		DrawLabel(&painter, 8, cleared ? 0xFF422800u : 0xFFCBD5E1u, subLine, 360, 100, mALIGN_HCENTER | mALIGN_VCENTER);
 
@@ -9264,25 +9490,25 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			}
 			footerText = "[◀/▶]リトライ選択  [A]即実行  [B]ロビーへ戻る";
 		} else {
-			/* Newly Unlocked Milestone Banners */
+			/* Newly Unlocked Milestone Banners (up to 6 bits across 2 compact rows if needed) */
 			if (pkt->newlyUnlockedMask != 0) {
-				int ux = 72;
-				if (pkt->newlyUnlockedMask & POKE_COLOSSEUM_NEW_MASTER) {
-					DrawRoundedRectFill(&painter, ux, 208, 184, 30, 4, 0xFFF6C038u);
-					DrawRoundedRectBorder(&painter, ux, 208, 184, 30, 4, 0xFFC57B00u, 1);
-					DrawLabelBold(ext, &painter, 8, 0xFF161A22u, "★ マスターランク解放！", ux + 92, 223, mALIGN_HCENTER | mALIGN_VCENTER);
-					ux += 196;
-				}
-				if (pkt->newlyUnlockedMask & POKE_COLOSSEUM_NEW_CASTLE) {
-					DrawRoundedRectFill(&painter, ux, 208, 184, 30, 4, 0xFFF6C038u);
-					DrawRoundedRectBorder(&painter, ux, 208, 184, 30, 4, 0xFFC57B00u, 1);
-					DrawLabelBold(ext, &painter, 8, 0xFF161A22u, "★ キャッスル解放！", ux + 92, 223, mALIGN_HCENTER | mALIGN_VCENTER);
-					ux += 196;
-				}
-				if (pkt->newlyUnlockedMask & POKE_COLOSSEUM_NEW_STARVIEW) {
-					DrawRoundedRectFill(&painter, ux, 208, 184, 30, 4, 0xFFF6C038u);
-					DrawRoundedRectBorder(&painter, ux, 208, 184, 30, 4, 0xFFC57B00u, 1);
-					DrawLabelBold(ext, &painter, 8, 0xFF161A22u, "★ スタービュー解放！", ux + 92, 223, mALIGN_HCENTER | mALIGN_VCENTER);
+				static const struct { uint8_t bit; const char* text; } sUnlockBadges[6] = {
+					{ POKE_COLOSSEUM_NEW_MASTER,   "★ マスターランク解放！" },
+					{ POKE_COLOSSEUM_NEW_CASTLE,   "★ キャッスル解放！" },
+					{ POKE_COLOSSEUM_NEW_STARVIEW, "★ スタービュー解放！" },
+					{ POKE_COLOSSEUM_NEW_REVERSE,  "★ リバース解放！" },
+					{ POKE_COLOSSEUM_NEW_SURVIVAL, "★ サバイバル解放！" },
+					{ POKE_COLOSSEUM_NEW_NEON,     "★ ネオン解放！" },
+				};
+				unsigned shown = 0;
+				for (unsigned u = 0; u < 6u && shown < 4u; ++u) {
+					if ((pkt->newlyUnlockedMask & sUnlockBadges[u].bit) != 0) {
+						int ux = 72 + (int) shown * 146;
+						DrawRoundedRectFill(&painter, ux, 208, 138, 30, 4, 0xFFF6C038u);
+						DrawRoundedRectBorder(&painter, ux, 208, 138, 30, 4, 0xFFC57B00u, 1);
+						DrawLabelBoldFit(ext, &painter, 8, 6, 130, 0xFF161A22u, sUnlockBadges[u].text, ux + 69, 223, mALIGN_HCENTER | mALIGN_VCENTER);
+						shown++;
+					}
 				}
 			}
 			footerText = isOpening ? "[A/B/START]ポケトピア・ホームへ進む" : "[A/B/START]コロシアムロビーへ戻る";
@@ -10812,6 +11038,41 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			DrawRoundedRectFill(&painter, 14, 314, 692, 20, 4, tipBg);
 			DrawRoundedRectBorder(&painter, 14, 314, 692, 20, 4, tipBd, 1);
 			DrawLabelBoldFit(ext, &painter, 8, 6, 672, tipFg, tipMsg, 360, 324, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+	} else if ((pkt->battleBannerFlags & (POKE_BATTLE_BANNER_REVERSE | POKE_BATTLE_BANNER_SURVIVAL | POKE_BATTLE_BANNER_NEON | POKE_BATTLE_BANNER_CAULDRON)) != 0) {
+		/* Phase C 1-Line Special Rule & Fiend's Cauldron Battle Banner (y=314..334, clears HP bars) */
+		char phaseCBuf[128] = "";
+		uint32_t tipBg = 0xE60F172Au;
+		uint32_t tipBd = 0xFF38BDF8u;
+		uint32_t tipFg = 0xFFFFFFFFu;
+		const char* rulePart = NULL;
+
+		if (pkt->battleBannerFlags & POKE_BATTLE_BANNER_REVERSE) {
+			rulePart = "【さかさバトル】タイプ相性反転中（無効・半減→2× / 弱点→1/2×）";
+			tipBd = 0xFFA78BFAu;
+		} else if (pkt->battleBannerFlags & POKE_BATTLE_BANNER_SURVIVAL) {
+			rulePart = "【サバイバル連戦】HP・PP・状態異常は次戦へ引き継ぎ";
+			tipBd = 0xFFF59E0Bu;
+		} else if (pkt->battleBannerFlags & POKE_BATTLE_BANNER_NEON) {
+			rulePart = "【ネオンコロシアム】勝利後に相手の1体とトレード可能";
+			tipBd = 0xFF22D3EEu;
+		}
+		if (pkt->battleBannerFlags & POKE_BATTLE_BANNER_CAULDRON) {
+			if (rulePart) {
+				snprintf(phaseCBuf, sizeof(phaseCBuf), "%s ｜ 悪魔の釜 Lv.%u (%s)",
+					rulePart, (unsigned) pkt->cauldronLevel, CauldronMultLabel(pkt->cauldronLevel));
+			} else {
+				snprintf(phaseCBuf, sizeof(phaseCBuf), "【悪魔の釜 Lv.%u (%s)】相手ランクアップ中！ 途中撤退なら倍率込み保持",
+					(unsigned) pkt->cauldronLevel, CauldronMultLabel(pkt->cauldronLevel));
+				tipBd = 0xFFE62845u;
+			}
+		} else if (rulePart) {
+			snprintf(phaseCBuf, sizeof(phaseCBuf), "%s", rulePart);
+		}
+		if (phaseCBuf[0] != '\0') {
+			DrawRoundedRectFill(&painter, 14, 314, 692, 20, 4, tipBg);
+			DrawRoundedRectBorder(&painter, 14, 314, 692, 20, 4, tipBd, 1);
+			DrawLabelBoldFit(ext, &painter, 8, 6, 672, tipFg, phaseCBuf, 360, 324, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 	}
 
@@ -13035,9 +13296,9 @@ static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
  * HPTC v1 720x480 HD Poketopia Home Hub Dashboard Renderer
  * ========================================================================= */
 
-static unsigned CountMaskBits5(uint8_t mask) {
+static unsigned CountMaskBits8(uint8_t mask) {
 	unsigned n = 0;
-	for (unsigned i = 0; i < 5u; ++i) {
+	for (unsigned i = 0; i < 8u; ++i) {
 		if (mask & (1u << i)) {
 			n++;
 		}
@@ -13195,7 +13456,7 @@ static void RenderHomeOverlay(struct GBAPoketopiaExt* ext) {
 	 * so primary CTA stands #1 in luminance hierarchy even in pure grayscale.
 	 * ===================================================================== */
 	bool heroSel = (cursor == POKE_HOME_ITEM_COLOSSEUM);
-	unsigned unlockedCups = CountMaskBits5(pkt->cupsUnlockedMask);
+	unsigned unlockedCups = CountMaskBits8(pkt->cupsUnlockedMask);
 	uint16_t unlockedMask = (pkt->unlockedItemsMask != 0)
 		? pkt->unlockedItemsMask
 		: (uint16_t) ((1u << POKE_HOME_ITEM_COUNT) - 1u);
@@ -13220,25 +13481,25 @@ static void RenderHomeOverlay(struct GBAPoketopiaExt* ext) {
 	DrawRoundedRectBorder(&painter, 294, 56, 66, 22, 4, 0xFF0F172Au, 1);
 	DrawLabelBold(ext, &painter, 7, 0xFF0F172Au, heroSel ? "▶ 7連戦" : "7連戦", 327, 67, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	/* 5-Cup Progress Badges + Win/Clear Summary */
-	static const char* const sCupTags[5] = { "G", "S", "F", "C", "★" };
-	for (unsigned c = 0; c < 5u; ++c) {
-		int bx = 22 + (int) c * 32;
+	/* 8-Cup Progress Badges + Win/Clear Summary */
+	static const char* const sCupTags[8] = { "G", "S", "F", "C", "★", "R", "V", "N" };
+	for (unsigned c = 0; c < 8u; ++c) {
+		int bx = 20 + (int) c * 22;
 		bool master = (pkt->cupsClearedMasterMask & (1u << c)) != 0;
 		bool std = (pkt->cupsClearedStdMask & (1u << c)) != 0;
 		bool open = (pkt->cupsUnlockedMask & (1u << c)) != 0;
 		uint32_t bg = master ? 0xFFF6C038u : (std ? 0xFF0C4A6Eu : (open ? 0xFF334155u : 0xFFCBD5E1u));
 		uint32_t bd = master ? 0xFF7A4400u : (std ? 0xFF38BDF8u : (open ? 0xFF0F172Au : 0xFF94A3B8u));
 		uint32_t fg = master ? 0xFF161A22u : (open ? 0xFFFFFFFFu : 0xFF64748Bu);
-		DrawRoundedRectFill(&painter, bx, 90, 26, 24, 4, bg);
-		DrawRoundedRectBorder(&painter, bx, 90, 26, 24, 4, bd, 1);
-		DrawLabelBold(ext, &painter, 8, fg, sCupTags[c], bx + 13, 102, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawRoundedRectFill(&painter, bx, 91, 20, 22, 4, bg);
+		DrawRoundedRectBorder(&painter, bx, 91, 20, 22, 4, bd, 1);
+		DrawLabelBold(ext, &painter, 7, fg, sCupTags[c], bx + 10, 102, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
 	char colStat[64];
-	snprintf(colStat, sizeof(colStat), "解放 %u/5  %u勝 / %u連勝",
+	snprintf(colStat, sizeof(colStat), "解放 %u/8  %u勝/%u連勝",
 		unlockedCups, (unsigned) pkt->totalWins, (unsigned) pkt->currentStreak);
-	DrawLabelBoldFit(ext, &painter, 8, 6, 174, 0xFF0F172Au, colStat, 360, 102, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFF0F172Au, colStat, 360, 102, mALIGN_RIGHT | mALIGN_VCENTER);
 
 	/* Phase B.5 Clear-Getter 6-Goal Strip (C17) */
 	unsigned goalsDone = 0;
@@ -13481,7 +13742,7 @@ static void RenderHomeOverlay(struct GBAPoketopiaExt* ext) {
 	 * Context Hint / Toast Strip (y = 416..448)
 	 * ===================================================================== */
 	static const char* const sItemHints[POKE_HOME_ITEM_COUNT] = {
-		"5つのコロシアムで7連戦に挑み、BPと賞金を稼いで上位カップやスカウトを解放します",
+		"8つのコロシアムで7連戦に挑み、BPと賞金を稼いで上位カップやスカウトを解放します",
 		"賞金を使って9候補ガチャや指名カタログからLv50の即戦力ポケモンを仲間にします",
 		"BPで能力ポイント・性格・特性・テラスタイプ・全世代技を自由に仕上げます",
 		"PCボックスのポケモンから最大6組のバトルチームと持ち物上書きを登録します",
