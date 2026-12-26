@@ -2371,6 +2371,7 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 	/* Default failure status before executing host engine. */
 	raw[0x012u] = POKE_AI_SELECT_STATUS_ERR_INVALID;
 	raw[0x013u] = 0u;
+	raw[0x02Eu] = 0u;
 
 	struct PoketopiaAiDatabase* db = EnsureAiSelectDb(ext);
 	if (!db || !db->loaded) {
@@ -2387,6 +2388,7 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 	req.pickCount = raw[0x00Fu];
 	req.hintCoreMask = raw[0x010u];
 	req.aceReserveLast = raw[0x011u];
+	req.allowedGimmickMask = raw[0x01Au];
 
 	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
 		const uint8_t* sb = raw + 0x030u + (size_t) i * 32u;
@@ -2404,6 +2406,7 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 		for (int st = 0; st < 6; ++st) {
 			sm->stats[st] = ReadLE16(sb + 0x12u + (size_t) st * 2u);
 		}
+		sm->gimmickFlags = sb[0x1Eu];
 
 		const uint8_t* ob = raw + 0x0F0u + (size_t) i * 8u;
 		struct PoketopiaAiMonPublic* om = &req.oppParty[i];
@@ -2431,6 +2434,15 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 	WriteLE32(raw + 0x024u, (uint32_t) res.topSelfPlans[0].finalScore);
 	WriteLE32(raw + 0x028u, (uint32_t) res.topSelfPlans[0].worstCaseScore);
 	WriteLE16(raw + 0x02Cu, res.totalSelfPlansEvaluated);
+	raw[0x02Eu] = POKE_EXT_AI_EXT_FLAG_GIMMICK_PLAN;
+	raw[0x120u] = res.gimmickPlan.recMegaSlot;
+	raw[0x121u] = res.gimmickPlan.recDmaxSlot;
+	raw[0x122u] = res.gimmickPlan.recTeraSlot;
+	raw[0x123u] = res.gimmickPlan.recZSlot;
+	raw[0x124u] = res.gimmickPlan.recTeraIntent;
+	raw[0x125u] = res.gimmickPlan.oppPrimaryMegaIdx;
+	raw[0x126u] = res.gimmickPlan.oppPrimaryDmaxIdx;
+	raw[0x127u] = res.gimmickPlan.oppPrimaryTeraIdx;
 
 	ext->validPacketsReceived++;
 	return true;

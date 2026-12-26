@@ -8,6 +8,7 @@
 
 #include <mgba-util/common.h>
 #include <mgba-util/image.h>
+#include <mgba/internal/gba/poketopia_ai_select.h>
 
 CXX_GUARD_START
 
@@ -56,6 +57,7 @@ struct PoketopiaAiDatabase;
 #define POKE_AI_SELECT_STATUS_OK          1u
 #define POKE_AI_SELECT_STATUS_ERR_INVALID 2u
 #define POKE_AI_SELECT_STATUS_ERR_NO_DB   3u
+#define POKE_EXT_AI_EXT_FLAG_GIMMICK_PLAN (1u << 0)
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
@@ -1144,7 +1146,8 @@ struct PoketopiaAiSelectSelfMon {
 	uint8_t type1;
 	uint8_t type2;
 	uint16_t stats[6];
-	uint8_t pad[2];
+	uint8_t gimmickFlags;
+	uint8_t pad;
 };
 
 struct PoketopiaAiSelectOppMon {
@@ -1157,10 +1160,11 @@ struct PoketopiaAiSelectOppMon {
 };
 
 /*
- * 464-byte HPTB v1 synchronous host RPC packet for AI Team Selection.
+ * 464-byte HPTB v1.1 synchronous host RPC packet for AI Team Selection.
  * Mirrors emerald-poketopia include/custom/mgba_ext.h byte-for-byte.
- * Host reads inputs and writes outStatus..outPlansEvaluated back into EWRAM
- * without modifying overlay visibility or activeScreen.
+ * Host reads inputs and writes outStatus..outPlansEvaluated and
+ * outExtFlags/outGimmickPlan back into EWRAM without modifying overlay
+ * visibility or activeScreen.
  */
 struct PoketopiaAiSelectPacket {
 	uint32_t magic;
@@ -1177,19 +1181,23 @@ struct PoketopiaAiSelectPacket {
 	uint8_t outStatus;
 	uint8_t outCount;
 	uint8_t outIndices[6];
-	uint8_t reserved0[2];
+	uint8_t allowedGimmickMask;
+	uint8_t reserved0;
 	uint32_t outDetectedSelfCombo;
 	uint32_t outDetectedOppCombo;
 	int32_t outBestScore;
 	int32_t outWorstScore;
 	uint16_t outPlansEvaluated;
-	uint8_t reserved1[2];
+	uint8_t outExtFlags;
+	uint8_t reserved1;
 
 	struct PoketopiaAiSelectSelfMon selfParty[6];
 	struct PoketopiaAiSelectOppMon oppParty[6];
-	uint8_t reservedTail[176];
+	struct PoketopiaAiGimmickPlan outGimmickPlan;
+	uint8_t reservedTail[168];
 };
 
+static_assert(sizeof(struct PoketopiaAiGimmickPlan) == 8, "PoketopiaAiGimmickPlan ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaAiSelectSelfMon) == 32, "PoketopiaAiSelectSelfMon ABI size must be 32 B");
 static_assert(sizeof(struct PoketopiaAiSelectOppMon) == 8, "PoketopiaAiSelectOppMon ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaAiSelectPacket) == 464, "PoketopiaAiSelectPacket ABI size must be 464 B");

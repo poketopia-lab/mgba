@@ -9,8 +9,9 @@
  *   FORMAT <0=singles|1=doubles>
  *   PICK <1..6>
  *   HINT <hex_mask>
+ *   GIMMICKS <hex_mask>
  *   ACE <0|1>
- *   SELF <species> <item> <ability> <m1> <m2> <m3> <m4> <tera> <lv> <hp> <atk> <def> <spa> <spd> <spe>
+ *   SELF <species> <item> <ability> <m1> <m2> <m3> <m4> <tera> <lv> <hp> <atk> <def> <spa> <spd> <spe> [gimmick_flags_hex]
  *   OPP  <species> <type1> <type2> <policy:0=pub,1=base,2=hidden> <lv>
  */
 #define _POSIX_C_SOURCE 199309L
@@ -46,6 +47,11 @@ static void PrintCompactBatchJsonLine(const struct PoketopiaAiSelectResult* res,
 			sp->finalScore, sp->expectedScore, sp->worstCaseScore,
 			sp->leadAvg, sp->defenseAvg, sp->offenseAvg, sp->comboAvg);
 	}
+	printf(",\"gimmickPlan\":[%u,%u,%u,%u]",
+		res->gimmickPlan.recMegaSlot,
+		res->gimmickPlan.recDmaxSlot,
+		res->gimmickPlan.recTeraSlot,
+		res->gimmickPlan.recZSlot);
 	printf("}\n");
 }
 
@@ -66,6 +72,15 @@ static void PrintJsonResult(const struct PoketopiaAiSelectResult* res) {
 	printf("  \"totalSelfPlansEvaluated\": %u,\n", res->totalSelfPlansEvaluated);
 	printf("  \"detectedSelfCombo\": \"%s\",\n", selfCombo);
 	printf("  \"detectedOppCombo\": \"%s\",\n", oppCombo);
+	printf("  \"gimmickPlan\": {\"recMegaSlot\": %u, \"recDmaxSlot\": %u, \"recTeraSlot\": %u, \"recZSlot\": %u, \"recTeraIntent\": %u, \"oppPrimaryMegaIdx\": %u, \"oppPrimaryDmaxIdx\": %u, \"oppPrimaryTeraIdx\": %u},\n",
+		res->gimmickPlan.recMegaSlot,
+		res->gimmickPlan.recDmaxSlot,
+		res->gimmickPlan.recTeraSlot,
+		res->gimmickPlan.recZSlot,
+		res->gimmickPlan.recTeraIntent,
+		res->gimmickPlan.oppPrimaryMegaIdx,
+		res->gimmickPlan.oppPrimaryDmaxIdx,
+		res->gimmickPlan.oppPrimaryTeraIdx);
 
 	printf("  \"oppContextThreat\": [");
 	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
@@ -162,18 +177,20 @@ int main(int argc, char** argv) {
 			continue;
 		}
 		unsigned u1 = 0, u2 = 0, u3 = 0, u4 = 0, u5 = 0, u6 = 0, u7 = 0, u8 = 0, u9 = 0;
-		unsigned u10 = 0, u11 = 0, u12 = 0, u13 = 0, u14 = 0, u15 = 0;
+		unsigned u10 = 0, u11 = 0, u12 = 0, u13 = 0, u14 = 0, u15 = 0, u16_flags = 0;
 		if (sscanf(line, "FORMAT %u", &u1) == 1) {
 			req.format = (uint8_t) u1;
 		} else if (sscanf(line, "PICK %u", &u1) == 1) {
 			req.pickCount = (uint8_t) u1;
 		} else if (sscanf(line, "HINT %x", &u1) == 1) {
 			req.hintCoreMask = (uint8_t) u1;
+		} else if (sscanf(line, "GIMMICKS %x", &u1) == 1) {
+			req.allowedGimmickMask = (uint8_t) u1;
 		} else if (sscanf(line, "ACE %u", &u1) == 1) {
 			req.aceReserveLast = (uint8_t) u1;
 		} else if (strncmp(line, "SELF ", 5) == 0 && req.selfCount < POKE_AI_MAX_PARTY) {
-			int n = sscanf(line + 5, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
-				&u1, &u2, &u3, &u4, &u5, &u6, &u7, &u8, &u9, &u10, &u11, &u12, &u13, &u14, &u15);
+			int n = sscanf(line + 5, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %x",
+				&u1, &u2, &u3, &u4, &u5, &u6, &u7, &u8, &u9, &u10, &u11, &u12, &u13, &u14, &u15, &u16_flags);
 			if (n >= 7) {
 				struct PoketopiaAiMonFull* m = &req.selfParty[req.selfCount++];
 				m->species = (uint16_t) u1;
@@ -193,6 +210,7 @@ int main(int argc, char** argv) {
 					m->stats[4] = (uint16_t) u14;
 					m->stats[5] = (uint16_t) u15;
 				}
+				m->gimmickFlags = (uint8_t) (n >= 16 ? u16_flags : 0u);
 			}
 		} else if (strncmp(line, "OPP ", 4) == 0 && req.oppCount < POKE_AI_MAX_PARTY) {
 			int n = sscanf(line + 4, "%u %u %u %u %u", &u1, &u2, &u3, &u4, &u5);

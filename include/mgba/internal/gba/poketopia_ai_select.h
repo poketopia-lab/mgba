@@ -359,6 +359,34 @@ struct PoketopiaAiDatabase {
 	struct PoketopiaAiWeights weights;
 };
 
+#define POKE_AI_GIMMICK_MASK_EXPLICIT  (1u << 0)
+#define POKE_AI_GIMMICK_MEGA           (1u << 1)
+#define POKE_AI_GIMMICK_ULTRA_BURST    (1u << 2)
+#define POKE_AI_GIMMICK_Z_MOVE         (1u << 3)
+#define POKE_AI_GIMMICK_DYNAMAX        (1u << 4)
+#define POKE_AI_GIMMICK_TERA           (1u << 5)
+#define POKE_AI_GIMMICK_ALL            0x3Eu
+
+#define POKE_AI_SELF_GFLAG_GIGANTAMAX  (1u << 0)
+#define POKE_AI_SELF_GFLAG_CAN_DYNAMAX (1u << 1)
+#define POKE_AI_SLOT_NONE              0xFFu
+
+#define POKE_AI_TERA_INTENT_AUTO       0u
+#define POKE_AI_TERA_INTENT_DEFENSIVE  1u
+#define POKE_AI_TERA_INTENT_OFFENSIVE  2u
+#define POKE_AI_TERA_INTENT_STATUS     3u
+
+struct PoketopiaAiGimmickPlan {
+	uint8_t recMegaSlot;       /* 0..outCount-1 in selected party, or 0xFF */
+	uint8_t recDmaxSlot;       /* 0..outCount-1 in selected party, or 0xFF */
+	uint8_t recTeraSlot;       /* 0..outCount-1 in selected party, or 0xFF */
+	uint8_t recZSlot;          /* 0..outCount-1 in selected party, or 0xFF */
+	uint8_t recTeraIntent;     /* POKE_AI_TERA_INTENT_* */
+	uint8_t oppPrimaryMegaIdx; /* 0..5 in oppParty, or 0xFF */
+	uint8_t oppPrimaryDmaxIdx; /* 0..5 in oppParty, or 0xFF */
+	uint8_t oppPrimaryTeraIdx; /* 0..5 in oppParty, or 0xFF */
+};
+
 /*
  * AI's own roster member (full runtime truth known to the AI trainer).
  */
@@ -372,6 +400,7 @@ struct PoketopiaAiMonFull {
 	uint8_t type1;       /* Optional override; 0 falls back to species_battle_meta */
 	uint8_t type2;       /* Optional override; 0 falls back to species_battle_meta */
 	uint16_t stats[6];   /* HP, Atk, Def, SpA, SpD, Spe; 0 falls back to Lv50 standard */
+	uint8_t gimmickFlags;/* POKE_AI_SELF_GFLAG_* */
 };
 
 /*
@@ -393,6 +422,7 @@ struct PoketopiaAiSelectRequest {
 	uint8_t pickCount;        /* Desired picks (e.g. 3 for Singles, 4 for Doubles, clamped to selfCount) */
 	uint8_t hintCoreMask;     /* Optional soft hint bitmask for fixed Colosseum cores; 0 if none */
 	uint8_t aceReserveLast;   /* Non-zero in Singles to place highest-value closer in final slot when appropriate */
+	uint8_t allowedGimmickMask; /* POKE_AI_GIMMICK_* bitmask (0 = legacy ROM) */
 	struct PoketopiaAiMonFull selfParty[POKE_AI_MAX_PARTY];
 	struct PoketopiaAiMonPublic oppParty[POKE_AI_MAX_PARTY];
 };
@@ -422,6 +452,7 @@ struct PoketopiaAiSelectResult {
 	bool ok;
 	uint8_t outCount;
 	uint8_t outIndices[POKE_AI_MAX_PARTY];
+	struct PoketopiaAiGimmickPlan gimmickPlan;
 
 	/* Diagnostic details for CLI inspection and offline tuning. */
 	uint32_t detectedSelfComboMask;

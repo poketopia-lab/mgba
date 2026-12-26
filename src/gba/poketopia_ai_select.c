@@ -2204,6 +2204,15 @@ bool PoketopiaAiSelectTeam(
 		return false;
 	}
 	memset(out, 0, sizeof(*out));
+	/* Default gimmickPlan slots to POKE_AI_SLOT_NONE (0xFF) so unchosen gimmicks are unambiguous. */
+	out->gimmickPlan.recMegaSlot = POKE_AI_SLOT_NONE;
+	out->gimmickPlan.recDmaxSlot = POKE_AI_SLOT_NONE;
+	out->gimmickPlan.recTeraSlot = POKE_AI_SLOT_NONE;
+	out->gimmickPlan.recZSlot = POKE_AI_SLOT_NONE;
+	out->gimmickPlan.recTeraIntent = POKE_AI_TERA_INTENT_AUTO;
+	out->gimmickPlan.oppPrimaryMegaIdx = POKE_AI_SLOT_NONE;
+	out->gimmickPlan.oppPrimaryDmaxIdx = POKE_AI_SLOT_NONE;
+	out->gimmickPlan.oppPrimaryTeraIdx = POKE_AI_SLOT_NONE;
 	if (req->selfCount == 0 || req->selfCount > POKE_AI_MAX_PARTY
 		|| req->oppCount == 0 || req->oppCount > POKE_AI_MAX_PARTY) {
 		return false;
