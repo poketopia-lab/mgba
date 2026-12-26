@@ -204,6 +204,19 @@ struct PoketopiaMoveDetailTable {
 	size_t capacity;
 };
 
+/* Quest Japanese catalog loaded from quests_ja.tsv (single source of truth). */
+#define POKE_QUEST_META_CAPACITY 128u
+struct PoketopiaQuestMeta {
+	uint8_t valid;
+	uint8_t category;
+	uint8_t prereq;
+	uint16_t bp;
+	uint32_t money;
+	char* name;
+	char* condition;
+	char* rewardNote;
+};
+
 struct PoketopiaSpriteCacheEntry {
 	enum PoketopiaSpriteKind kind;
 	uint16_t id;
@@ -222,6 +235,7 @@ struct PoketopiaAssetStore {
 	struct PoketopiaNameTable moveNames;
 	struct PoketopiaMoveMeta moveMeta[POKE_MOVE_META_CAPACITY];
 	struct PoketopiaMoveDetailTable moveDetails;
+	struct PoketopiaQuestMeta questMeta[POKE_QUEST_META_CAPACITY];
 	struct PoketopiaSpriteCacheEntry cache[POKE_SPRITE_CACHE_SIZE];
 	struct PoketopiaUiSpriteSlot uiSprites[POKE_UI_ASSET_COUNT];
 	uint64_t cacheTick;
@@ -710,6 +724,83 @@ static void LoadMoveDetailTsv(struct PoketopiaAssetStore* store) {
 	fclose(f);
 }
 
+static void FreeQuestMetaTable(struct PoketopiaAssetStore* store) {
+	if (!store) {
+		return;
+	}
+	for (size_t i = 0; i < POKE_QUEST_META_CAPACITY; ++i) {
+		free(store->questMeta[i].name);
+		free(store->questMeta[i].condition);
+		free(store->questMeta[i].rewardNote);
+		memset(&store->questMeta[i], 0, sizeof(store->questMeta[i]));
+	}
+}
+
+/*
+ * Loads quests_ja.tsv ("id\tcategory\tprereq\tbp\tmoney\tname\tcondition\treward_note")
+ * generated from emerald-poketopia/src/custom_quest.c into store->questMeta[].
+ */
+static void LoadQuestMetaTsv(struct PoketopiaAssetStore* store) {
+	if (!store || !store->assetsDir[0]) {
+		return;
+	}
+	char path[600];
+	snprintf(path, sizeof(path), "%s/quests_ja.tsv", store->assetsDir);
+	FILE* f = fopen(path, "r");
+	if (!f) {
+		return;
+	}
+
+	char line[1024];
+	while (fgets(line, sizeof(line), f)) {
+		size_t len = strlen(line);
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+			line[--len] = '\0';
+		}
+		if (len == 0 || line[0] < '0' || line[0] > '9') {
+			continue;
+		}
+		char* cols[8] = {0};
+		unsigned colIdx = 0;
+		char* p = line;
+		cols[colIdx++] = p;
+		while (*p && colIdx < 8u) {
+			if (*p == '\t') {
+				*p = '\0';
+				cols[colIdx++] = p + 1;
+			}
+			p++;
+		}
+		if (colIdx < 8u) {
+			continue;
+		}
+		unsigned long id = strtoul(cols[0], NULL, 10);
+		if (id >= POKE_QUEST_META_CAPACITY) {
+			continue;
+		}
+		struct PoketopiaQuestMeta* ent = &store->questMeta[id];
+		free(ent->name);
+		free(ent->condition);
+		free(ent->rewardNote);
+		ent->category = (uint8_t) strtoul(cols[1], NULL, 10);
+		ent->prereq = (uint8_t) strtoul(cols[2], NULL, 10);
+		ent->bp = (uint16_t) strtoul(cols[3], NULL, 10);
+		ent->money = (uint32_t) strtoul(cols[4], NULL, 10);
+		ent->name = DupStringLen(cols[5], strlen(cols[5]));
+		ent->condition = DupStringLen(cols[6], strlen(cols[6]));
+		ent->rewardNote = DupStringLen(cols[7], strlen(cols[7]));
+		ent->valid = 1u;
+	}
+	fclose(f);
+}
+
+static const struct PoketopiaQuestMeta* LookupQuestMeta(const struct PoketopiaAssetStore* store, uint8_t questId) {
+	if (!store || questId >= POKE_QUEST_META_CAPACITY || !store->questMeta[questId].valid) {
+		return NULL;
+	}
+	return &store->questMeta[questId];
+}
+
 static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 	if (!ext->assets) {
 		ext->assets = calloc(1, sizeof(*ext->assets));
@@ -730,6 +821,7 @@ static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 		LoadNameTableTsv(&store->moveNames, store->assetsDir, "names_moves.tsv");
 		LoadMoveMetaTsv(store);
 		LoadMoveDetailTsv(store);
+		LoadQuestMetaTsv(store);
 	}
 }
 
@@ -743,6 +835,7 @@ static void DestroyAssets(struct GBAPoketopiaExt* ext) {
 	FreeNameTable(&store->abilityNames);
 	FreeNameTable(&store->moveNames);
 	FreeMoveDetailTable(&store->moveDetails);
+	FreeQuestMetaTable(store);
 	for (size_t i = 0; i < POKE_SPRITE_CACHE_SIZE; ++i) {
 		if (store->cache[i].image) {
 			mImageDestroy(store->cache[i].image);
@@ -2240,9 +2333,183 @@ static bool SnapshotHomePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	pkt->nextGoalId = raw[0x0CAu];
 	pkt->poketopiaRankTier = raw[0x0CBu];
 	pkt->animHintFlags = raw[0x0CCu];
+	pkt->questCompletedCount = raw[0x0CDu];
+	pkt->questActiveTotal = raw[0x0CEu];
+	pkt->questClaimableCount = raw[0x0CFu];
+	pkt->questCompletionPercent = raw[0x0D0u];
+	pkt->questFeaturedId = raw[0x0D1u];
+	pkt->questFeaturedState = raw[0x0D2u];
 
 	if (pkt->animHintFlags != 0) {
 		ext->uiPopFrames = 8u;
+	}
+
+	ext->validPacketsReceived++;
+	return true;
+}
+
+/*
+ * Snapshots and validates a 464-byte HPTE v1 Quest Board packet from GBA EWRAM.
+ */
+static bool SnapshotQuestUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	uint32_t ptr = ext->packetPtr;
+	if (ptr < GBA_BASE_EWRAM) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+	uint32_t offset = ptr - GBA_BASE_EWRAM;
+	if (offset > GBA_SIZE_EWRAM - sizeof(struct PoketopiaQuestUiPacket)) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	const uint8_t* raw = (const uint8_t*) gba->memory.wram + offset;
+	uint32_t magic = ReadLE32(raw + 0x000u);
+	uint16_t version = ReadLE16(raw + 0x004u);
+	uint16_t screenId = ReadLE16(raw + 0x006u);
+	if (magic != POKE_EXT_QUEST_UI_MAGIC || version != POKE_EXT_ABI_VERSION || screenId != POKE_EXT_CMD_QUEST_UI_V1) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	struct PoketopiaQuestUiPacket* pkt = &ext->questUiPacket;
+	memset(pkt, 0, sizeof(*pkt));
+	pkt->magic = magic;
+	pkt->version = version;
+	pkt->screenId = screenId;
+	pkt->sequence = ReadLE32(raw + 0x008u);
+
+	pkt->playerMoney = ReadLE32(raw + 0x00Cu);
+	pkt->lifetimeQuestBp = ReadLE32(raw + 0x010u);
+	pkt->lifetimeQuestMoney = ReadLE32(raw + 0x014u);
+	pkt->playerBp = ReadLE16(raw + 0x018u);
+	pkt->lastClaimedBp = ReadLE16(raw + 0x01Au);
+	pkt->lastClaimedMoney = ReadLE32(raw + 0x01Cu);
+
+	pkt->tab = raw[0x020u];
+	pkt->cursor = raw[0x021u];
+	pkt->scrollOffset = raw[0x022u];
+	pkt->visibleCount = raw[0x023u];
+	if (pkt->visibleCount > POKE_QUEST_UI_VISIBLE_ROWS) {
+		pkt->visibleCount = POKE_QUEST_UI_VISIBLE_ROWS;
+	}
+	pkt->filteredTotal = raw[0x024u];
+	pkt->totalActiveQuests = raw[0x025u];
+	pkt->totalCompleted = raw[0x026u];
+	pkt->totalClaimable = raw[0x027u];
+	pkt->completionPercent = raw[0x028u];
+	pkt->pinnedQuestId = raw[0x029u];
+	pkt->statusCode = raw[0x02Au];
+	pkt->lastClaimedCount = raw[0x02Bu];
+	for (unsigned i = 0; i < POKE_QUEST_UI_TAB_COUNT; ++i) {
+		pkt->tabCounts[i] = raw[0x02Cu + i];
+	}
+
+	const uint8_t* fd = raw + 0x034u;
+	pkt->focused.questId = fd[0x00u];
+	pkt->focused.category = fd[0x01u];
+	pkt->focused.state = fd[0x02u];
+	pkt->focused.percent = fd[0x03u];
+	pkt->focused.prereqQuestId = fd[0x04u];
+	pkt->focused.prereqCompleted = fd[0x05u];
+	pkt->focused.isPinned = fd[0x06u];
+	pkt->focused.hasUnlockReward = fd[0x07u];
+	pkt->focused.currentValue = ReadLE16(fd + 0x08u);
+	pkt->focused.targetValue = ReadLE16(fd + 0x0Au);
+	pkt->focused.rewardBp = ReadLE16(fd + 0x0Cu);
+	pkt->focused.rewardMoneyHundred = ReadLE16(fd + 0x0Eu);
+	pkt->focused.rewardUnlockBit = ReadLE32(fd + 0x10u);
+
+	for (unsigned i = 0; i < POKE_QUEST_UI_VISIBLE_ROWS; ++i) {
+		const uint8_t* rp = raw + 0x048u + i * 12u;
+		pkt->rows[i].questId = rp[0x00u];
+		pkt->rows[i].category = rp[0x01u];
+		pkt->rows[i].state = rp[0x02u];
+		pkt->rows[i].percent = rp[0x03u];
+		pkt->rows[i].currentValue = ReadLE16(rp + 0x04u);
+		pkt->rows[i].targetValue = ReadLE16(rp + 0x06u);
+		pkt->rows[i].rewardBp = ReadLE16(rp + 0x08u);
+		pkt->rows[i].isPinned = rp[0x0Au];
+		pkt->rows[i].hasUnlock = rp[0x0Bu];
+	}
+
+	memcpy(pkt->statusUtf8, raw + 0x09Cu, sizeof(pkt->statusUtf8));
+	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
+
+	if (pkt->statusCode == POKE_QUEST_UI_STATUS_CLAIM) {
+		ext->uiPopFrames = 8u;
+	}
+
+	ext->validPacketsReceived++;
+	return true;
+}
+
+/*
+ * Snapshots a 64-byte HPTF v1 non-blocking quest completion toast batch and
+ * appends each newly completed quest to the 16-entry host cascade queue
+ * without altering active modal overlay visibility or screenId.
+ */
+static bool SnapshotQuestToastPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	uint32_t ptr = ext->packetPtr;
+	if (ptr < GBA_BASE_EWRAM) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+	uint32_t offset = ptr - GBA_BASE_EWRAM;
+	if (offset > GBA_SIZE_EWRAM - sizeof(struct PoketopiaQuestToastPacket)) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	const uint8_t* raw = (const uint8_t*) gba->memory.wram + offset;
+	uint32_t magic = ReadLE32(raw + 0x00u);
+	uint16_t version = ReadLE16(raw + 0x04u);
+	uint16_t screenId = ReadLE16(raw + 0x06u);
+	uint8_t count = raw[0x0Au];
+	if (magic != POKE_EXT_QUEST_TOAST_MAGIC || version != POKE_EXT_ABI_VERSION
+	 || screenId != POKE_EXT_CMD_QUEST_TOAST_V1 || count == 0u || count > POKE_QUEST_TOAST_MAX) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	struct PoketopiaQuestToastPacket* pkt = &ext->questToastPacket;
+	memset(pkt, 0, sizeof(*pkt));
+	pkt->magic = magic;
+	pkt->version = version;
+	pkt->screenId = screenId;
+	pkt->batchSeq = ReadLE16(raw + 0x08u);
+	pkt->count = count;
+	pkt->totalClaimable = raw[0x0Bu];
+	pkt->completedCount = ReadLE16(raw + 0x0Cu);
+	pkt->totalActiveQuests = ReadLE16(raw + 0x0Eu);
+	for (unsigned i = 0; i < count; ++i) {
+		pkt->questIds[i] = raw[0x10u + i];
+		pkt->categories[i] = raw[0x18u + i];
+		pkt->rewardBp[i] = ReadLE16(raw + 0x20u + i * 2u);
+		pkt->rewardMoneyHundred[i] = ReadLE16(raw + 0x30u + i * 2u);
+	}
+
+	if (pkt->batchSeq == 0u || pkt->batchSeq != ext->questToastLastBatchSeq) {
+		ext->questToastLastBatchSeq = pkt->batchSeq;
+		for (unsigned i = 0; i < count; ++i) {
+			if (ext->questToastCount >= POKE_QUEST_TOAST_QUEUE_CAP) {
+				ext->questToastHead = (uint8_t) ((ext->questToastHead + 1u) % POKE_QUEST_TOAST_QUEUE_CAP);
+				ext->questToastCount--;
+				ext->questToastTimer = 0;
+			}
+			struct PoketopiaQuestToastItem* dst = &ext->questToastQueue[ext->questToastTail];
+			dst->questId = pkt->questIds[i];
+			dst->category = pkt->categories[i];
+			dst->rewardBp = pkt->rewardBp[i];
+			dst->rewardMoneyHundred = pkt->rewardMoneyHundred[i];
+			dst->chainIndex = (uint8_t) (i + 1u);
+			dst->chainTotal = count;
+			dst->totalClaimable = pkt->totalClaimable;
+			dst->completedCount = pkt->completedCount;
+			dst->totalActiveQuests = pkt->totalActiveQuests;
+			ext->questToastTail = (uint8_t) ((ext->questToastTail + 1u) % POKE_QUEST_TOAST_QUEUE_CAP);
+			ext->questToastCount++;
+		}
 	}
 
 	ext->validPacketsReceived++;
@@ -2395,6 +2662,14 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	memset(&ext->scoutPacket, 0, sizeof(ext->scoutPacket));
 	memset(&ext->homePacket, 0, sizeof(ext->homePacket));
 	memset(&ext->boxUiPacket, 0, sizeof(ext->boxUiPacket));
+	memset(&ext->questUiPacket, 0, sizeof(ext->questUiPacket));
+	memset(&ext->questToastPacket, 0, sizeof(ext->questToastPacket));
+	memset(ext->questToastQueue, 0, sizeof(ext->questToastQueue));
+	ext->questToastHead = 0;
+	ext->questToastTail = 0;
+	ext->questToastCount = 0;
+	ext->questToastTimer = 0;
+	ext->questToastLastBatchSeq = 0;
 	memset(ext->hudDispHp, 0, sizeof(ext->hudDispHp));
 	memset(ext->hudTrailHp, 0, sizeof(ext->hudTrailHp));
 	memset(ext->hudTrailHold, 0, sizeof(ext->hudTrailHold));
@@ -2789,6 +3064,16 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 				ext->overlayActive = true;
 				ext->dirty = true;
 			}
+		} else if (value == POKE_EXT_CMD_QUEST_UI_V1) {
+			ext->lastCmd = value;
+			if (SnapshotQuestUiPacketFromEwram(gba, ext)) {
+				ext->activeScreen = POKE_EXT_CMD_QUEST_UI_V1;
+				ext->overlayActive = true;
+				ext->dirty = true;
+			}
+		} else if (value == POKE_EXT_CMD_QUEST_TOAST_V1) {
+			/* Non-blocking top-right notification queue: never alters overlayActive/activeScreen. */
+			SnapshotQuestToastPacketFromEwram(gba, ext);
 		} else {
 			ext->lastCmd = value;
 		}
@@ -13501,33 +13786,70 @@ static void RenderHomeOverlay(struct GBAPoketopiaExt* ext) {
 		unlockedCups, (unsigned) pkt->totalWins, (unsigned) pkt->currentStreak);
 	DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFF0F172Au, colStat, 360, 102, mALIGN_RIGHT | mALIGN_VCENTER);
 
-	/* Phase B.5 Clear-Getter 6-Goal Strip (C17) */
-	unsigned goalsDone = 0;
-	for (unsigned g = 0; g < POKE_HOME_GOAL_COUNT; ++g) {
-		if ((pkt->goalCompletedMask & (1u << g)) != 0) {
-			goalsDone++;
+	/* Phase D Integrated Quest Goal Strip (falls back to Phase B.5 6-goal strip if inactive) */
+	if (pkt->questActiveTotal > 0) {
+		bool hasClaimable = (pkt->questClaimableCount > 0);
+		DrawRoundedRectFill(&painter, 20, 122, 342, 30, 4, hasClaimable ? 0xFF1F1606u : 0xFF0F172Au);
+		DrawRoundedRectBorder(&painter, 20, 122, 342, 30, 4,
+			hasClaimable ? 0xFFF6C038u : 0xFF38BDF8u, hasClaimable ? 2 : 1);
+
+		char qPill[24];
+		if (hasClaimable) {
+			snprintf(qPill, sizeof(qPill), "未受取 %u件", (unsigned) pkt->questClaimableCount);
+		} else {
+			snprintf(qPill, sizeof(qPill), "達成 %u%%", (unsigned) pkt->questCompletionPercent);
 		}
+		DrawRoundedRectFill(&painter, 25, 127, 64, 20, 3, hasClaimable ? 0xFFF6C038u : 0xFF0C4A6Eu);
+		DrawRoundedRectBorder(&painter, 25, 127, 64, 20, 3, hasClaimable ? 0xFFFFFFFFu : 0xFF38BDF8u, 1);
+		DrawLabelBoldFit(ext, &painter, 7, 6, 58, hasClaimable ? 0xFF0F172Au : 0xFFFFFFFFu,
+			qPill, 57, 137, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		char qText[96];
+		const struct PoketopiaQuestMeta* featMeta = LookupQuestMeta(store, pkt->questFeaturedId);
+		if (hasClaimable) {
+			snprintf(qText, sizeof(qText), "クエスト報酬あり！ 達成 %u/%u",
+				(unsigned) pkt->questCompletedCount, (unsigned) pkt->questActiveTotal);
+		} else if (featMeta && featMeta->name) {
+			snprintf(qText, sizeof(qText), "次: %s", featMeta->name);
+		} else if (pkt->questFeaturedId != 0xFFu) {
+			snprintf(qText, sizeof(qText), "次のクエスト Q%02u", (unsigned) pkt->questFeaturedId + 1u);
+		} else {
+			snprintf(qText, sizeof(qText), "★ 全%uクエスト完全達成！ ★", (unsigned) pkt->questActiveTotal);
+		}
+		DrawLabelBoldFit(ext, &painter, 8, 6, 200, hasClaimable ? 0xFFFFE57Au : 0xFFFFFFFFu,
+			qText, 95, 137, mALIGN_LEFT | mALIGN_VCENTER);
+
+		DrawRoundedRectFill(&painter, 300, 127, 57, 20, 3, 0xFF1E293Bu);
+		DrawRoundedRectBorder(&painter, 300, 127, 57, 20, 3, 0xFFF6C038u, 1);
+		DrawLabelBold(ext, &painter, 7, 0xFFFFE57Au, "[ZL]一覧", 328, 137, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		unsigned goalsDone = 0;
+		for (unsigned g = 0; g < POKE_HOME_GOAL_COUNT; ++g) {
+			if ((pkt->goalCompletedMask & (1u << g)) != 0) {
+				goalsDone++;
+			}
+		}
+		static const char* const sClearGetterGoals[POKE_HOME_GOAL_COUNT] = {
+			"開幕エキシビションを体験しよう",
+			"コロシアムで初勝利（スカウト・育成解放）",
+			"ゲートコロシアムを制覇しよう",
+			"スカウトで新しい仲間を迎えよう",
+			"BP交換で道具パックを1つ解放しよう",
+			"マスターランクを初制覇しよう",
+		};
+		const char* nextGoal = "★ 全6目標コンプリート達成！ ★";
+		if (pkt->nextGoalId < POKE_HOME_GOAL_COUNT) {
+			nextGoal = sClearGetterGoals[pkt->nextGoalId];
+		}
+		DrawRoundedRectFill(&painter, 20, 122, 342, 30, 4, 0xFF0F172Au);
+		DrawRoundedRectBorder(&painter, 20, 122, 342, 30, 4,
+			(pkt->animHintFlags & POKE_HOME_ANIM_OPENING_REWARD) ? 0xFFF6C038u : 0xFF38BDF8u, 1);
+		char gPill[16];
+		snprintf(gPill, sizeof(gPill), "目標 %u/6", goalsDone);
+		DrawRoundedRectFill(&painter, 25, 127, 54, 20, 3, 0xFFF6C038u);
+		DrawLabelBold(ext, &painter, 7, 0xFF0F172Au, gPill, 52, 137, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 268, 0xFFFFFFFFu, nextGoal, 85, 137, mALIGN_LEFT | mALIGN_VCENTER);
 	}
-	static const char* const sClearGetterGoals[POKE_HOME_GOAL_COUNT] = {
-		"開幕エキシビションを体験しよう",
-		"コロシアムで初勝利（スカウト・育成解放）",
-		"ゲートコロシアムを制覇しよう",
-		"スカウトで新しい仲間を迎えよう",
-		"BP交換で道具パックを1つ解放しよう",
-		"マスターランクを初制覇しよう",
-	};
-	const char* nextGoal = "★ 全6目標コンプリート達成！ ★";
-	if (pkt->nextGoalId < POKE_HOME_GOAL_COUNT) {
-		nextGoal = sClearGetterGoals[pkt->nextGoalId];
-	}
-	DrawRoundedRectFill(&painter, 20, 122, 342, 30, 4, 0xFF0F172Au);
-	DrawRoundedRectBorder(&painter, 20, 122, 342, 30, 4,
-		(pkt->animHintFlags & POKE_HOME_ANIM_OPENING_REWARD) ? 0xFFF6C038u : 0xFF38BDF8u, 1);
-	char gPill[16];
-	snprintf(gPill, sizeof(gPill), "目標 %u/6", goalsDone);
-	DrawRoundedRectFill(&painter, 25, 127, 54, 20, 3, 0xFFF6C038u);
-	DrawLabelBold(ext, &painter, 7, 0xFF0F172Au, gPill, 52, 137, mALIGN_HCENTER | mALIGN_VCENTER);
-	DrawLabelBoldFit(ext, &painter, 8, 6, 268, 0xFFFFFFFFu, nextGoal, 85, 137, mALIGN_LEFT | mALIGN_VCENTER);
 
 	/* 6-Mon Preview Deck (y = 168..364) */
 	DrawBox(&painter, 12, 168, 358, 196, 0xFFF8FAFCu, 0xFF2A3346u, 2);
@@ -13769,7 +14091,7 @@ static void RenderHomeOverlay(struct GBAPoketopiaExt* ext) {
 
 	/* Bottom Stadium Footer Guide Bar */
 	DrawStadiumFooterGuide(&painter,
-		"[十字]移動 [A]決定 [L/R]表示切替 [X]セーブ [Y]全回復 [START]設定");
+		"[十字]移動 [A]決定 [ZL]クエスト [L/R]表示切替 [X]セーブ [Y]全回復 [START]設定");
 
 	/* =====================================================================
 	 * Centered Confirmation / Picker Modals
@@ -14517,7 +14839,583 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 	}
 }
 
-void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColor* out720x480, size_t outStride) {
+/* =========================================================================
+ * HPTE v1 (0x000E) 720x480 HD Poketopia Quest Board Renderer (Phase D)
+ * ========================================================================= */
+
+static const char* const sQuestCatNames[5] = {
+	"メイン", "施設別", "育成・編成", "チャレンジ", "達成度"
+};
+
+static const uint32_t sQuestCatAccents[5] = {
+	0xFF2563EBu, /* Main: cobalt blue */
+	0xFFD97706u, /* Facility: amber gold */
+	0xFF0D9488u, /* Training: emerald teal */
+	0xFFDC2626u, /* Challenge: crimson */
+	0xFF7C3AEDu, /* Milestone: royal violet */
+};
+
+static const char* const sQuestTabLabels[POKE_QUEST_UI_TAB_COUNT] = {
+	"未受取", "すべて", "メイン", "施設別", "育成", "挑戦", "達成度"
+};
+
+static const char* FormatQuestUnlockLabel(uint32_t unlockBit) {
+	switch (unlockBit) {
+	case (1u << 0): return "称号「五施設制覇者」";
+	case (1u << 1): return "称号「無補給生還者」";
+	case (1u << 2): return "特別枠「全8施設制覇」";
+	case (1u << 3): return "称号「全8施設マスター」";
+	case (1u << 4): return "称号「カントーの絆」";
+	case (1u << 5): return "特別枠「悪魔の釜Lv.4」";
+	case (1u << 6): return "特別レンタル構築解放";
+	case (1u << 7): return "特別スカウト枠解放";
+	case (1u << 8): return "最終称号「グランドコンプリート」";
+	default:        return NULL;
+	}
+}
+
+static void RenderQuestUiOverlay(struct GBAPoketopiaExt* ext) {
+	if (!ext->canvas) {
+		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
+		if (!ext->canvas) {
+			return;
+		}
+	}
+#ifdef USE_FREETYPE
+	EnsureFontLoaded(ext);
+#endif
+	EnsureAssetsLoaded(ext);
+
+	struct mPainter painter;
+	mPainterInit(&painter, ext->canvas);
+	painter.blend = true;
+	painter.font = ext->font;
+
+	const struct PoketopiaQuestUiPacket* pkt = &ext->questUiPacket;
+	const struct PoketopiaAssetStore* store = ext->assets;
+	uint8_t activeTab = (pkt->tab < POKE_QUEST_UI_TAB_COUNT) ? pkt->tab : (uint8_t) POKE_QUEST_TAB_ALL;
+
+	/* Scheme C Stadium Backdrop + Obsidian Top Header */
+	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
+	DrawLabelBoldFit(ext, &painter, 10, 8, 176, 0xFFFFFFFFu, "QUEST クエスト", 14, 21, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Overall Completion Rate Gauge Pill (x = 198..372) */
+	DrawRoundedRectFill(&painter, 198, 7, 174, 28, 4, 0xFF0F172Au);
+	DrawRoundedRectBorder(&painter, 198, 7, 174, 28, 4, 0xFF38BDF8u, 1);
+	char compHdr[36];
+	snprintf(compHdr, sizeof(compHdr), "達成 %u/%u (%u%%)",
+		(unsigned) pkt->totalCompleted, (unsigned) pkt->totalActiveQuests, (unsigned) pkt->completionPercent);
+	DrawLabelBoldFit(ext, &painter, 7, 6, 162, 0xFFFFFFFFu, compHdr, 285, 15, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(&painter, 206, 24, 158, 6, 2, 0xFF1E293Bu);
+	uint8_t pctClamp = (pkt->completionPercent > 100u) ? 100u : pkt->completionPercent;
+	if (pctClamp > 0) {
+		int barW = (158 * (int) pctClamp) / 100;
+		if (barW < 4) {
+			barW = 4;
+		}
+		DrawRoundedRectFill(&painter, 206, 24, barW, 6, 2, (pctClamp == 100u) ? 0xFFF6C038u : 0xFF1E9E76u);
+	}
+
+	/* Claim-All CTA Badge or Money/BP Balance Pills */
+	if (pkt->totalClaimable > 0) {
+		char claimHdr[36];
+		snprintf(claimHdr, sizeof(claimHdr), "[X] 一括受取 (%u件)", (unsigned) pkt->totalClaimable);
+		DrawRoundedRectFill(&painter, 378, 7, 126, 28, 4, 0xFFF6C038u);
+		DrawRoundedRectBorder(&painter, 378, 7, 126, 28, 4, 0xFFFFFFFFu, 2);
+		DrawLabelBoldFit(ext, &painter, 7, 6, 116, 0xFF0F172Au, claimHdr, 441, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		DrawRoundedRectFill(&painter, 378, 7, 126, 28, 4, 0xFF232B3Au);
+		DrawRoundedRectBorder(&painter, 378, 7, 126, 28, 4, 0xFF475569u, 1);
+		DrawLabelBold(ext, &painter, 7, 0xFF94A3B8u, "未受取 0件", 441, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	char moneyHdr[32];
+	FormatScoutYen(pkt->playerMoney, moneyHdr, sizeof(moneyHdr), false);
+	DrawRoundedRectFill(&painter, 510, 7, 102, 28, 4, 0xFF232B3Au);
+	DrawRoundedRectBorder(&painter, 510, 7, 102, 28, 4, 0xFF62B48Bu, 1);
+	DrawLabelBoldFit(ext, &painter, 8, 6, 92, 0xFFA7F3D0u, moneyHdr, 561, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	char bpHdr[24];
+	snprintf(bpHdr, sizeof(bpHdr), "BP: %u", (unsigned) pkt->playerBp);
+	DrawRoundedRectFill(&painter, 618, 7, 90, 28, 4, 0xFF232B3Au);
+	DrawRoundedRectBorder(&painter, 618, 7, 90, 28, 4, 0xFFF6C038u, 1);
+	DrawLabelBoldFit(ext, &painter, 8, 6, 80, 0xFFFFE57Au, bpHdr, 663, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* =====================================================================
+	 * Category Tab Strip (y = 44..72, 7 equal-spaced tabs)
+	 * ===================================================================== */
+	int tabW = 96;
+	for (unsigned t = 0; t < POKE_QUEST_UI_TAB_COUNT; ++t) {
+		int tx = 12 + (int) t * 100;
+		bool sel = (t == activeTab);
+		bool isClaimHighlight = (t == POKE_QUEST_TAB_CLAIMABLE && pkt->tabCounts[0] > 0);
+		uint32_t bg = sel ? 0xFFFFF7EEu : (isClaimHighlight ? 0xFF3A2A08u : 0xFF1E293Bu);
+		uint32_t bd = sel ? 0xFFF6C038u : (isClaimHighlight ? 0xFFF6C038u : 0xFF475569u);
+		uint32_t fg = sel ? 0xFF0F172Au : (isClaimHighlight ? 0xFFFFE57Au : 0xFFE2E8F0u);
+
+		DrawRoundedRectFill(&painter, tx, 44, tabW, 28, 4, bg);
+		DrawRoundedRectBorder(&painter, tx, 44, tabW, 28, 4, bd, sel ? 2 : 1);
+		if (sel) {
+			DrawBox(&painter, tx + 4, 69, tabW - 8, 3, 0xFFF6C038u, 0, 0);
+		}
+		char tabText[32];
+		snprintf(tabText, sizeof(tabText), "%s(%u)", sQuestTabLabels[t], (unsigned) pkt->tabCounts[t]);
+		DrawLabelBoldFit(ext, &painter, 7, 6, tabW - 8, fg, tabText, tx + tabW / 2, 58, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* =====================================================================
+	 * Left Pane (x = 12..354, y = 78..410): 7-Row Scrollable Quest List
+	 * ===================================================================== */
+	DrawBox(&painter, 12, 78, 342, 332, 0xFFF1F5F9u, 0xFF2A3346u, 2);
+
+	if (pkt->visibleCount == 0 || pkt->filteredTotal == 0) {
+		DrawRoundedRectFill(&painter, 28, 178, 310, 112, 6, 0xFFFFFFFFu);
+		DrawRoundedRectBorder(&painter, 28, 178, 310, 112, 6, 0xFFCBD5E1u, 1);
+		if (activeTab == POKE_QUEST_TAB_CLAIMABLE) {
+			DrawLabelBold(ext, &painter, 9, 0xFF1E293Bu, "未受取の報酬はありません", 183, 218, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF475569u, "[L/R] で「すべて」や施設別クエストを確認できます", 183, 248, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			DrawLabelBold(ext, &painter, 9, 0xFF1E293Bu, "該当するクエストはありません", 183, 234, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+	} else {
+		for (unsigned i = 0; i < pkt->visibleCount; ++i) {
+			const struct PoketopiaQuestRow* row = &pkt->rows[i];
+			const struct PoketopiaQuestMeta* meta = LookupQuestMeta(store, row->questId);
+			bool focused = ((unsigned) pkt->scrollOffset + i == (unsigned) pkt->cursor);
+			int rx = 18;
+			int ry = 84 + (int) i * 46;
+			int rw = (pkt->filteredTotal > POKE_QUEST_UI_VISIBLE_ROWS) ? 320 : 330;
+
+			uint32_t rowBg = focused ? 0xFFFFFBF0u
+				: (row->state == POKE_QUEST_STATE_CLAIMABLE ? 0xFFFFF8E1u
+				: (row->state == POKE_QUEST_STATE_LOCKED ? 0xFFE2E8F0u : 0xFFFFFFFFu));
+			uint32_t rowBd = focused ? 0xFF0F172Au
+				: (row->state == POKE_QUEST_STATE_CLAIMABLE ? 0xFFD97706u : 0xFFCBD5E1u);
+
+			DrawRoundedRectFill(&painter, rx, ry, rw, 42, 5, rowBg);
+			DrawRoundedRectBorder(&painter, rx, ry, rw, 42, 5, rowBd, focused ? 2 : 1);
+			if (focused) {
+				DrawBox(&painter, rx + 2, ry + 3, 5, 36, 0xFFF6C038u, 0, 0);
+			}
+
+			/* CVD/Grayscale-safe State Icon Badge (distinct symbol + luminance) */
+			const char* stGlyph = "▶";
+			uint32_t stBg = 0xFF0C4A6Eu;
+			uint32_t stFg = 0xFFFFFFFFu;
+			if (row->state == POKE_QUEST_STATE_CLAIMABLE) {
+				stGlyph = "！";
+				stBg = 0xFFF6C038u;
+				stFg = 0xFF0F172Au;
+			} else if (row->state == POKE_QUEST_STATE_COMPLETED) {
+				stGlyph = "済";
+				stBg = 0xFF166534u;
+				stFg = 0xFFFFFFFFu;
+			} else if (row->state == POKE_QUEST_STATE_LOCKED) {
+				stGlyph = "鍵";
+				stBg = 0xFF475569u;
+				stFg = 0xFFE2E8F0u;
+			}
+			DrawRoundedRectFill(&painter, rx + 11, ry + 9, 24, 24, 4, stBg);
+			DrawRoundedRectBorder(&painter, rx + 11, ry + 9, 24, 24, 4, 0xFF0F172Au, 1);
+			DrawLabelBold(ext, &painter, 8, stFg, stGlyph, rx + 23, ry + 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			/* Quest ID + Name */
+			char nameBuf[96];
+			if (meta && meta->name) {
+				snprintf(nameBuf, sizeof(nameBuf), "Q%02u %s", (unsigned) row->questId + 1u, meta->name);
+			} else {
+				snprintf(nameBuf, sizeof(nameBuf), "Q%02u クエスト", (unsigned) row->questId + 1u);
+			}
+			uint32_t nameCol = (row->state == POKE_QUEST_STATE_LOCKED) ? 0xFF475569u : 0xFF0F172Au;
+			DrawLabelBoldFit(ext, &painter, 8, 6, rw - 118, nameCol, nameBuf, rx + 41, ry + 15, mALIGN_LEFT | mALIGN_VCENTER);
+
+			/* Sub-line: Category tag + Pin indicator */
+			const char* catName = (row->category < 5u) ? sQuestCatNames[row->category] : "他";
+			char subBuf[48];
+			snprintf(subBuf, sizeof(subBuf), "%s  +%uBP%s",
+				catName, (unsigned) row->rewardBp, row->isPinned ? "  [PIN]" : "");
+			DrawLabel(&painter, 6, row->isPinned ? 0xFF0C4A6Eu : 0xFF64748Bu,
+				subBuf, rx + 41, ry + 31, mALIGN_LEFT | mALIGN_VCENTER);
+
+			/* Right Progress / Status Pill */
+			char progText[24];
+			uint32_t progBg = 0xFFE2E8F0u;
+			uint32_t progFg = 0xFF1E293Bu;
+			if (row->state == POKE_QUEST_STATE_CLAIMABLE) {
+				snprintf(progText, sizeof(progText), "受取可!");
+				progBg = 0xFFF6C038u;
+				progFg = 0xFF0F172Au;
+			} else if (row->state == POKE_QUEST_STATE_COMPLETED) {
+				snprintf(progText, sizeof(progText), "完了");
+				progBg = 0xFF166534u;
+				progFg = 0xFFFFFFFFu;
+			} else if (row->state == POKE_QUEST_STATE_LOCKED) {
+				snprintf(progText, sizeof(progText), "未解放");
+				progBg = 0xFFCBD5E1u;
+				progFg = 0xFF475569u;
+			} else {
+				snprintf(progText, sizeof(progText), "%u/%u",
+					(unsigned) row->currentValue, (unsigned) row->targetValue);
+				progBg = 0xFF0F172Au;
+				progFg = 0xFFFFFFFFu;
+			}
+			DrawRoundedRectFill(&painter, rx + rw - 68, ry + 10, 62, 22, 4, progBg);
+			DrawLabelBoldFit(ext, &painter, 7, 6, 56, progFg, progText, rx + rw - 37, ry + 21, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		/* Right Scrollbar when more than 7 entries */
+		if (pkt->filteredTotal > POKE_QUEST_UI_VISIBLE_ROWS) {
+			int sbX = 342;
+			int sbY = 84;
+			int sbH = 318;
+			DrawRoundedRectFill(&painter, sbX, sbY, 6, sbH, 3, 0xFFCBD5E1u);
+			int thumbH = (sbH * (int) POKE_QUEST_UI_VISIBLE_ROWS) / (int) pkt->filteredTotal;
+			if (thumbH < 24) {
+				thumbH = 24;
+			}
+			int maxScroll = (int) pkt->filteredTotal - (int) POKE_QUEST_UI_VISIBLE_ROWS;
+			int thumbY = sbY + ((sbH - thumbH) * (int) pkt->scrollOffset) / (maxScroll > 0 ? maxScroll : 1);
+			DrawRoundedRectFill(&painter, sbX, thumbY, 6, thumbH, 3, 0xFF0F172Au);
+		}
+	}
+
+	/* =====================================================================
+	 * Right Pane (x = 362..708, y = 78..410): Focused Quest Detail Card
+	 * ===================================================================== */
+	DrawBox(&painter, 362, 78, 346, 332, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+	const struct PoketopiaQuestDetail* det = &pkt->focused;
+
+	if (det->questId == 0xFFu) {
+		DrawLabelBold(ext, &painter, 9, 0xFF475569u, "クエストを選択してください", 535, 240, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		const struct PoketopiaQuestMeta* meta = LookupQuestMeta(store, det->questId);
+		uint8_t cat = (det->category < 5u) ? det->category : 0u;
+
+		/* Top Detail Banner */
+		DrawBox(&painter, 364, 80, 342, 56, 0xFF161A22u, 0, 0);
+		DrawBox(&painter, 364, 80, 342, 4, sQuestCatAccents[cat], 0, 0);
+
+		char qNumChip[28];
+		snprintf(qNumChip, sizeof(qNumChip), "Q%02u・%s", (unsigned) det->questId + 1u, sQuestCatNames[cat]);
+		DrawRoundedRectFill(&painter, 374, 89, 108, 19, 3, sQuestCatAccents[cat]);
+		DrawLabelBoldFit(ext, &painter, 7, 6, 100, 0xFFFFFFFFu, qNumChip, 428, 98, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		if (det->isPinned) {
+			DrawRoundedRectFill(&painter, 488, 89, 76, 19, 3, 0xFF0C4A6Eu);
+			DrawRoundedRectBorder(&painter, 488, 89, 76, 19, 3, 0xFF38BDF8u, 1);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "ホーム固定中", 526, 98, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		const char* stText = "挑戦中";
+		uint32_t stBadgeBg = 0xFF0C4A6Eu;
+		uint32_t stBadgeFg = 0xFFFFFFFFu;
+		if (det->state == POKE_QUEST_STATE_CLAIMABLE) {
+			stText = "！報酬受取可";
+			stBadgeBg = 0xFFF6C038u;
+			stBadgeFg = 0xFF0F172Au;
+		} else if (det->state == POKE_QUEST_STATE_COMPLETED) {
+			stText = "済 達成済み";
+			stBadgeBg = 0xFF166534u;
+			stBadgeFg = 0xFFFFFFFFu;
+		} else if (det->state == POKE_QUEST_STATE_LOCKED) {
+			stText = "鍵 未解放";
+			stBadgeBg = 0xFF475569u;
+			stBadgeFg = 0xFFE2E8F0u;
+		}
+		DrawRoundedRectFill(&painter, 608, 89, 90, 19, 3, stBadgeBg);
+		DrawLabelBoldFit(ext, &painter, 7, 6, 84, stBadgeFg, stText, 653, 98, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		const char* qTitle = (meta && meta->name) ? meta->name : "クエスト";
+		DrawLabelBoldFit(ext, &painter, 11, 8, 322, 0xFFFFFFFFu, qTitle, 374, 122, mALIGN_LEFT | mALIGN_VCENTER);
+
+		/* Explicit Completion Condition Box ("どうやって達成するか") */
+		DrawRoundedRectFill(&painter, 372, 144, 326, 82, 5, 0xFFFFFDF5u);
+		DrawRoundedRectBorder(&painter, 372, 144, 326, 82, 5, 0xFF0F172Au, 2);
+		DrawBox(&painter, 374, 146, 5, 78, 0xFFF6C038u, 0, 0);
+		DrawLabelBold(ext, &painter, 7, 0xFF92400Eu, "達成条件（どうやって達成するか）", 386, 156, mALIGN_LEFT | mALIGN_VCENTER);
+
+		const char* condText = (meta && meta->condition)
+			? meta->condition
+			: "クエスト条件データ（quests_ja.tsv）が未読込です。";
+		struct DetailLayoutLine wrapped[4];
+		int lineCount = 0;
+		AppendWrappedDetailLines(&painter, 8, condText, 304,
+			DETAIL_LINE_PRIMARY, DETAIL_LINE_PRIMARY, wrapped, &lineCount, 4);
+		for (int li = 0; li < lineCount; ++li) {
+			DrawLabelBold(ext, &painter, 8, 0xFF0F172Au, wrapped[li].text,
+				386, 175 + li * 16, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+
+		/* Progress Bar Section (y = 232..278) */
+		DrawRoundedRectFill(&painter, 372, 232, 326, 46, 5, 0xFFFFFFFFu);
+		DrawRoundedRectBorder(&painter, 372, 232, 326, 46, 5, 0xFFCBD5E1u, 1);
+		DrawLabelBold(ext, &painter, 7, 0xFF475569u, "現在進捗", 382, 245, mALIGN_LEFT | mALIGN_VCENTER);
+
+		char progLine[48];
+		if (det->state == POKE_QUEST_STATE_CLAIMABLE) {
+			snprintf(progLine, sizeof(progLine), "条件達成！ (%u/%u)  [A]で受取",
+				(unsigned) det->currentValue, (unsigned) det->targetValue);
+		} else if (det->state == POKE_QUEST_STATE_COMPLETED) {
+			snprintf(progLine, sizeof(progLine), "完了済み (%u/%u・100%%)",
+				(unsigned) det->currentValue, (unsigned) det->targetValue);
+		} else {
+			unsigned remain = (det->targetValue > det->currentValue)
+				? (unsigned) (det->targetValue - det->currentValue) : 0u;
+			snprintf(progLine, sizeof(progLine), "%u / %u（あと %u）",
+				(unsigned) det->currentValue, (unsigned) det->targetValue, remain);
+		}
+		DrawLabelBoldFit(ext, &painter, 8, 6, 230,
+			(det->state == POKE_QUEST_STATE_CLAIMABLE) ? 0xFFB45309u : 0xFF0F172Au,
+			progLine, 688, 245, mALIGN_RIGHT | mALIGN_VCENTER);
+
+		DrawRoundedRectFill(&painter, 382, 260, 306, 10, 4, 0xFFE2E8F0u);
+		uint8_t dPct = (det->percent > 100u) ? 100u : det->percent;
+		if (dPct > 0) {
+			int fillW = (306 * (int) dPct) / 100;
+			if (fillW < 6) {
+				fillW = 6;
+			}
+			uint32_t barCol = (det->state == POKE_QUEST_STATE_CLAIMABLE) ? 0xFFF6C038u
+				: ((det->state == POKE_QUEST_STATE_COMPLETED) ? 0xFF166534u : 0xFF0C4A6Eu);
+			DrawRoundedRectFill(&painter, 382, 260, fillW, 10, 4, barCol);
+		}
+
+		/* Prerequisite Section (y = 284..316) */
+		DrawRoundedRectFill(&painter, 372, 284, 326, 32, 5, 0xFFF1F5F9u);
+		DrawRoundedRectBorder(&painter, 372, 284, 326, 32, 5, 0xFFCBD5E1u, 1);
+		char prereqBuf[96];
+		if (det->prereqQuestId == 0xFFu) {
+			snprintf(prereqBuf, sizeof(prereqBuf), "前提: なし（最初から自動カウント）");
+		} else {
+			const struct PoketopiaQuestMeta* preMeta = LookupQuestMeta(store, det->prereqQuestId);
+			snprintf(prereqBuf, sizeof(prereqBuf), "前提: Q%02u「%s」[%s]",
+				(unsigned) det->prereqQuestId + 1u,
+				(preMeta && preMeta->name) ? preMeta->name : "前提クエスト",
+				det->prereqCompleted ? "済" : "未達");
+		}
+		DrawLabelBoldFit(ext, &painter, 7, 6, 308,
+			(det->state == POKE_QUEST_STATE_LOCKED) ? 0xFFB91C1Cu : 0xFF334155u,
+			prereqBuf, 382, 300, mALIGN_LEFT | mALIGN_VCENTER);
+
+		/* Rewards & Claim CTA Box (y = 322..404) */
+		DrawRoundedRectFill(&painter, 372, 322, 326, 82, 5,
+			(det->state == POKE_QUEST_STATE_CLAIMABLE) ? 0xFF1E293Bu : 0xFFFFFFFFu);
+		DrawRoundedRectBorder(&painter, 372, 322, 326, 82, 5,
+			(det->state == POKE_QUEST_STATE_CLAIMABLE) ? 0xFFF6C038u : 0xFFCBD5E1u,
+			(det->state == POKE_QUEST_STATE_CLAIMABLE) ? 2 : 1);
+
+		DrawLabelBold(ext, &painter, 7,
+			(det->state == POKE_QUEST_STATE_CLAIMABLE) ? 0xFFFFE57Au : 0xFF475569u,
+			"達成報酬", 382, 335, mALIGN_LEFT | mALIGN_VCENTER);
+
+		char yenPill[32];
+		FormatScoutYen((uint32_t) det->rewardMoneyHundred * 100u, yenPill, sizeof(yenPill), false);
+		DrawRoundedRectFill(&painter, 382, 348, 102, 24, 4, 0xFF14532Du);
+		DrawRoundedRectBorder(&painter, 382, 348, 102, 24, 4, 0xFF62B48Bu, 1);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 92, 0xFFA7F3D0u, yenPill, 433, 360, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		char bpPill[24];
+		snprintf(bpPill, sizeof(bpPill), "+%u BP", (unsigned) det->rewardBp);
+		DrawRoundedRectFill(&painter, 490, 348, 84, 24, 4, 0xFF78350Fu);
+		DrawRoundedRectBorder(&painter, 490, 348, 84, 24, 4, 0xFFF6C038u, 1);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFE57Au, bpPill, 532, 360, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		const char* unlockText = FormatQuestUnlockLabel(det->rewardUnlockBit);
+		if (unlockText) {
+			DrawRoundedRectFill(&painter, 580, 348, 110, 24, 4, 0xFF4C1D95u);
+			DrawRoundedRectBorder(&painter, 580, 348, 110, 24, 4, 0xFFC4B5FDu, 1);
+			DrawLabelBoldFit(ext, &painter, 7, 6, 102, 0xFFFFFFFFu, unlockText, 635, 360, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		if (det->state == POKE_QUEST_STATE_CLAIMABLE) {
+			DrawRoundedRectFill(&painter, 382, 378, 306, 20, 4, 0xFFF6C038u);
+			DrawLabelBold(ext, &painter, 7, 0xFF0F172Au,
+				"▶ [A] この報酬を受け取る   /   [X] まとめて全部受取",
+				535, 388, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			char lifeBuf[64];
+			char lifeMoney[32];
+			FormatScoutYen(pkt->lifetimeQuestMoney, lifeMoney, sizeof(lifeMoney), false);
+			snprintf(lifeBuf, sizeof(lifeBuf), "クエスト累計獲得: %s / %u BP",
+				lifeMoney, (unsigned) pkt->lifetimeQuestBp);
+			DrawLabel(&painter, 7, 0xFF64748Bu, lifeBuf, 382, 389, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+	}
+
+	/* =====================================================================
+	 * Status / Claim Celebration Strip (y = 416..448)
+	 * ===================================================================== */
+	if (pkt->statusUtf8[0] != '\0') {
+		bool isClaim = (pkt->statusCode == POKE_QUEST_UI_STATUS_CLAIM);
+		bool isErr = (pkt->statusCode == POKE_QUEST_UI_STATUS_ERR);
+		uint32_t bg = isClaim ? 0xFF2B1F06u : (isErr ? 0xFFFEECEEu : 0xFF161A22u);
+		uint32_t bd = isClaim ? 0xFFF6C038u : (isErr ? 0xFFE62845u : 0xFF1E9E76u);
+		uint32_t fg = isClaim ? 0xFFFFE57Au : (isErr ? 0xFFB01C32u : 0xFFA7F3D0u);
+		DrawRoundedRectFill(&painter, 12, 416, 696, 32, 4, bg);
+		DrawRoundedRectBorder(&painter, 12, 416, 696, 32, 4, bd, isClaim ? 2 : 1);
+		DrawLabelBoldFit(ext, &painter, 9, 6, 672, fg,
+			(const char*) pkt->statusUtf8, 24, 432, mALIGN_LEFT | mALIGN_VCENTER);
+	} else {
+		DrawRoundedRectFill(&painter, 12, 416, 696, 32, 4, 0xFF161A22u);
+		DrawRoundedRectBorder(&painter, 12, 416, 696, 32, 4, 0xFF334155u, 1);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 672, 0xFFE2E8F0u,
+			"全クエストは自動並行判定です。条件を満たすと右上に連続通知され、ここで報酬を受け取れます。",
+			24, 432, mALIGN_LEFT | mALIGN_VCENTER);
+	}
+
+	/* Bottom Stadium Footer Guide Bar */
+	DrawStadiumFooterGuide(&painter,
+		"[▲/▼]選択 [L/R]タブ [A]受取 [X/START]一括受取 [Y/SELECT]ホーム固定 [B]戻る");
+}
+
+/* =========================================================================
+ * HPTF v1 (0x000F) Non-Blocking Top-Right Cascade Quest Toast Overlay
+ * Renders on TOP of EVERY screen without ever blocking player input.
+ * ========================================================================= */
+
+static void DrawQuestToastOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
+	if (!ext || ext->questToastCount == 0u || !out720x480 || outStride < POKE_EXT_WIDTH) {
+		return;
+	}
+#ifdef USE_FREETYPE
+	EnsureFontLoaded(ext);
+#endif
+	EnsureAssetsLoaded(ext);
+
+	const struct PoketopiaQuestToastItem* item = &ext->questToastQueue[ext->questToastHead];
+	const struct PoketopiaAssetStore* store = ext->assets;
+	const struct PoketopiaQuestMeta* meta = LookupQuestMeta(store, item->questId);
+
+	/* Dynamic hold: 50F in rapid chain mode (total 64F matching GBA SE), 100F solo (total 114F). */
+	const unsigned slideInF = 8u;
+	const unsigned holdF = (ext->questToastCount > 1u || item->chainTotal > 1u) ? 50u : 100u;
+	const unsigned slideOutF = 6u;
+	const unsigned totalF = slideInF + holdF + slideOutF;
+	unsigned t = (unsigned) ext->questToastTimer;
+
+	const int cardW = 276;
+	const int cardH = 74;
+	const int targetX = POKE_EXT_WIDTH - cardW - 8; /* x = 436..712 */
+	const int cardY = 44;                           /* cleanly below 40px Stadium header & 27px HPT8 top bar */
+
+	int slideOffX = 0;
+	if (t < slideInF) {
+		/* Cubic ease-out slide from off-screen right */
+		unsigned rem = slideInF - t;
+		slideOffX = (int) (((cardW + 20u) * rem * rem) / (slideInF * slideInF));
+	} else if (t >= slideInF + holdF) {
+		unsigned outT = t - (slideInF + holdF);
+		slideOffX = (int) (((cardW + 20u) * outT * outT) / (slideOutF * slideOutF));
+	}
+	int x = targetX + slideOffX;
+
+	struct mImage frameImg = {
+		.data = out720x480,
+		.palette = NULL,
+		.width = POKE_EXT_WIDTH,
+		.height = POKE_EXT_HEIGHT,
+		.stride = (unsigned) outStride,
+		.depth = BYTES_PER_PIXEL,
+		.palSize = 0,
+		.format = mCOLOR_NATIVE,
+	};
+	struct mPainter painter;
+	mPainterInit(&painter, &frameImg);
+	painter.blend = true;
+	painter.font = ext->font;
+
+	/* Solid dark drop shadow + opaque obsidian card + double outline (zero bleed-through over any screen) */
+	DrawRoundedRectFill(&painter, x + 3, cardY + 3, cardW, cardH, 7, 0xFF06080Eu);
+
+	bool arrivalFlash = (t < 14u);
+	uint8_t cat = (item->category < 5u) ? item->category : 0u;
+	DrawRoundedRectFill(&painter, x, cardY, cardW, cardH, 6, 0xFF121826u);
+	DrawRoundedRectBorder(&painter, x - 1, cardY - 1, cardW + 2, cardH + 2, 7, 0xFF0A0E17u, 2);
+	DrawRoundedRectBorder(&painter, x, cardY, cardW, cardH, 6,
+		arrivalFlash ? 0xFFFFFFFFu : 0xFFF6C038u, 2);
+
+	/* Top celebration header band (y = cardY+2 .. cardY+22) */
+	DrawBox(&painter, x + 2, cardY + 2, cardW - 4, 20,
+		arrivalFlash ? 0xFFB45309u : 0xFF2B1F06u, 0, 0);
+	DrawBox(&painter, x + 2, cardY + 2, 5, cardH - 4, sQuestCatAccents[cat], 0, 0);
+
+	/* Arrival glint sweep cleanly along top rim without obscuring header text */
+	if (t >= 3u && t <= 13u) {
+		int sheenX = x + 10 + (int) ((t - 3u) * 22u);
+		if (sheenX + 36 < x + cardW - 4) {
+			DrawBox(&painter, sheenX, cardY + 2, 36, 2, 0xFFFFF7CCu, 0, 0);
+		}
+	}
+
+	DrawLabelBold(ext, &painter, 8, 0xFFFFE57Au, "★ クエスト達成！", x + 13, cardY + 12, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Chain counter pill ("連鎖 1/5") or overall completion pill */
+	char chainBuf[24];
+	if (item->chainTotal > 1u) {
+		snprintf(chainBuf, sizeof(chainBuf), "連鎖 %u/%u",
+			(unsigned) item->chainIndex, (unsigned) item->chainTotal);
+		DrawRoundedRectFill(&painter, x + cardW - 64, cardY + 4, 58, 16, 3, 0xFFF6C038u);
+		DrawLabelBold(ext, &painter, 7, 0xFF0F172Au, chainBuf, x + cardW - 35, cardY + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		snprintf(chainBuf, sizeof(chainBuf), "%u/%u",
+			(unsigned) item->completedCount, (unsigned) item->totalActiveQuests);
+		DrawRoundedRectFill(&painter, x + cardW - 50, cardY + 4, 44, 16, 3, 0xFF0C4A6Eu);
+		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, chainBuf, x + cardW - 28, cardY + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Middle Body: Quest Name + Reward Pill + Condition Confirmation */
+	char titleBuf[64];
+	if (meta && meta->name) {
+		snprintf(titleBuf, sizeof(titleBuf), "%s", meta->name);
+	} else {
+		snprintf(titleBuf, sizeof(titleBuf), "クエスト Q%02u", (unsigned) item->questId + 1u);
+	}
+	char yenStr[24];
+	FormatScoutYen((uint32_t) item->rewardMoneyHundred * 100u, yenStr, sizeof(yenStr), false);
+	char rewBuf[40];
+	snprintf(rewBuf, sizeof(rewBuf), "+%s / +%uBP", yenStr, (unsigned) item->rewardBp);
+
+	DrawLabelBoldFit(ext, &painter, 9, 7, 152, 0xFFFFFFFFu, titleBuf, x + 13, cardY + 33, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, &painter, 7, 6, 102, 0xFFFFE57Au, rewBuf, x + cardW - 8, cardY + 33, mALIGN_RIGHT | mALIGN_VCENTER);
+
+	const char* condLine = (meta && meta->condition) ? meta->condition : "達成条件をクリアしました！";
+	DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 20, 0xFFCBD5E1u, condLine, x + 13, cardY + 48, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Bottom Claim Prompt Strip */
+	DrawBox(&painter, x + 7, cardY + 56, cardW - 9, 16, 0xFF132B2Eu, 0, 0);
+	char promptBuf[64];
+	snprintf(promptBuf, sizeof(promptBuf), "▶ ホーム[ZL]クエストで受取（未受取 %u件）",
+		(unsigned) item->totalClaimable);
+	DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 18, 0xFFA7F3D0u, promptBuf, x + 12, cardY + 64, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Animated 8-Ray Gold/White Sparkle Burst Particles on Arrival (frames 2..18) */
+	if (t >= 2u && t <= 18u) {
+		static const int8_t sSparkDx[8] = { -1, 1, -2, 2, -2, 2, -1, 1 };
+		static const int8_t sSparkDy[8] = { -2, -2, -1, -1, 1, 1, 2, 2 };
+		int originX = x + 18;
+		int originY = cardY + 12;
+		int dist = (int) (t - 2u) * 2;
+		uint32_t sparkCol = ((t & 2u) == 0u) ? 0xFFFFF7A0u : 0xFFFFFFFFu;
+		int sz = (t < 10u) ? 4 : 3;
+		for (unsigned s = 0; s < 8u; ++s) {
+			int px = originX + sSparkDx[s] * dist;
+			int py = originY + sSparkDy[s] * (dist / 2 + 2);
+			if (px >= 0 && py >= 0 && px + sz < (int) POKE_EXT_WIDTH && py + sz < (int) POKE_EXT_HEIGHT) {
+				DrawBox(&painter, px, py, sz, sz, sparkCol, 0, 0);
+			}
+		}
+	}
+
+	/* Advance 60fps animation timer and pop next queued toast on completion */
+	ext->questToastTimer++;
+	if (ext->questToastTimer >= totalF) {
+		ext->questToastHead = (uint8_t) ((ext->questToastHead + 1u) % POKE_QUEST_TOAST_QUEUE_CAP);
+		ext->questToastCount--;
+		ext->questToastTimer = 0;
+	}
+}
+
+static void GBAPoketopiaRenderBaseFrame(struct GBA* gba, const mColor* native240x160, mColor* out720x480, size_t outStride) {
 	if (!out720x480 || outStride < POKE_EXT_WIDTH) {
 		return;
 	}
@@ -14584,6 +15482,8 @@ void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColo
 				RenderHomeOverlay(ext);
 			} else if (ext->activeScreen == POKE_EXT_CMD_BOX_UI_V1) {
 				RenderBoxUiOverlay(ext);
+			} else if (ext->activeScreen == POKE_EXT_CMD_QUEST_UI_V1) {
+				RenderQuestUiOverlay(ext);
 			} else {
 				RenderTeamPreviewOverlay(ext);
 			}
@@ -14677,4 +15577,10 @@ void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColo
 
 	/* Overlay Champions-style live Doubles opponent HP% badges when active. */
 	DrawBattleLiveBadges(ext, out720x480, outStride, 0);
+}
+
+void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColor* out720x480, size_t outStride) {
+	GBAPoketopiaRenderBaseFrame(gba, native240x160, out720x480, outStride);
+	/* Always composite non-blocking HPTF top-right quest cascade toast over ANY screen. */
+	DrawQuestToastOverlay(&gba->poketopia, out720x480, outStride);
 }

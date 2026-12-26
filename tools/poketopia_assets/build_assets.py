@@ -769,6 +769,12 @@ def main() -> int:
     write_tsv(out_dir / "names_moves.tsv", move_names_out)
     write_tsv(out_dir / "moves_meta.tsv", move_meta_out)
     write_multi_tsv(out_dir / "moves_detail.tsv", move_detail_out)
+    quest_gen = emerald / "tools" / "custom_quest" / "gen_quests_tsv.py"
+    if quest_gen.is_file():
+        subprocess.run(
+            [sys.executable, str(quest_gen), "--check", "--out", str(out_dir / "quests_ja.tsv")],
+            check=True,
+        )
     ai_counts = generate_ai_metadata(emerald, out_dir, Path(__file__).resolve().parent)
 
     print(

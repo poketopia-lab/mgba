@@ -40,6 +40,8 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_AI_SELECT_MAGIC     0x42545048u /* "HPTB" */
 #define POKE_EXT_HOME_MAGIC          0x43545048u /* "HPTC" */
 #define POKE_EXT_BOX_UI_MAGIC        0x44545048u /* "HPTD" */
+#define POKE_EXT_QUEST_UI_MAGIC      0x45545048u /* "HPTE" */
+#define POKE_EXT_QUEST_TOAST_MAGIC   0x46545048u /* "HPTF" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -56,6 +58,8 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_AI_SELECT_V1     0x000Bu
 #define POKE_EXT_CMD_HOME_V1          0x000Cu
 #define POKE_EXT_CMD_BOX_UI_V1        0x000Du
+#define POKE_EXT_CMD_QUEST_UI_V1      0x000Eu
+#define POKE_EXT_CMD_QUEST_TOAST_V1   0x000Fu
 
 #define POKE_AI_SELECT_STATUS_PENDING     0u
 #define POKE_AI_SELECT_STATUS_OK          1u
@@ -1357,7 +1361,13 @@ struct PoketopiaHomePacket {
 	uint8_t nextGoalId;
 	uint8_t poketopiaRankTier;
 	uint8_t animHintFlags;
-	uint8_t reserved[259];
+	uint8_t questCompletedCount;
+	uint8_t questActiveTotal;
+	uint8_t questClaimableCount;
+	uint8_t questCompletionPercent;
+	uint8_t questFeaturedId;
+	uint8_t questFeaturedState;
+	uint8_t reserved[253];
 };
 
 static_assert(sizeof(struct PoketopiaHomeMonSlot) == 12, "PoketopiaHomeMonSlot ABI size must be 12 B");
@@ -1498,6 +1508,135 @@ struct PoketopiaBoxUiPacket {
 static_assert(sizeof(struct PoketopiaBoxCell) == 8, "PoketopiaBoxCell ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaBoxUiPacket) == 464, "PoketopiaBoxUiPacket ABI size must be 464 B");
 
+/* -------------------------------------------------------------------------
+ * HPTE v1 (0x000E, 464 B): 720x480 HD Quest Board & Reward Claim UI
+ * HPTF v1 (0x000F, 64 B): Non-blocking top-right cascade quest toast overlay
+ * ------------------------------------------------------------------------- */
+
+#define POKE_QUEST_UI_VISIBLE_ROWS  7u
+#define POKE_QUEST_UI_TAB_COUNT     7u
+#define POKE_QUEST_TOAST_MAX        8u
+#define POKE_QUEST_TOAST_QUEUE_CAP  16u
+
+enum PoketopiaQuestUiTab {
+	POKE_QUEST_TAB_CLAIMABLE = 0,
+	POKE_QUEST_TAB_ALL       = 1,
+	POKE_QUEST_TAB_MAIN      = 2,
+	POKE_QUEST_TAB_FACILITY  = 3,
+	POKE_QUEST_TAB_TRAINING  = 4,
+	POKE_QUEST_TAB_CHALLENGE = 5,
+	POKE_QUEST_TAB_MILESTONE = 6,
+};
+
+enum PoketopiaQuestState {
+	POKE_QUEST_STATE_LOCKED    = 0,
+	POKE_QUEST_STATE_ACTIVE    = 1,
+	POKE_QUEST_STATE_CLAIMABLE = 2,
+	POKE_QUEST_STATE_COMPLETED = 3,
+};
+
+enum PoketopiaQuestUiStatusCode {
+	POKE_QUEST_UI_STATUS_NONE  = 0,
+	POKE_QUEST_UI_STATUS_OK    = 1,
+	POKE_QUEST_UI_STATUS_ERR   = 2,
+	POKE_QUEST_UI_STATUS_CLAIM = 3,
+};
+
+struct PoketopiaQuestRow {
+	uint8_t questId;
+	uint8_t category;
+	uint8_t state;
+	uint8_t percent;
+	uint16_t currentValue;
+	uint16_t targetValue;
+	uint16_t rewardBp;
+	uint8_t isPinned;
+	uint8_t hasUnlock;
+};
+
+struct PoketopiaQuestDetail {
+	uint8_t questId;
+	uint8_t category;
+	uint8_t state;
+	uint8_t percent;
+	uint8_t prereqQuestId;
+	uint8_t prereqCompleted;
+	uint8_t isPinned;
+	uint8_t hasUnlockReward;
+	uint16_t currentValue;
+	uint16_t targetValue;
+	uint16_t rewardBp;
+	uint16_t rewardMoneyHundred;
+	uint32_t rewardUnlockBit;
+};
+
+struct PoketopiaQuestUiPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint32_t playerMoney;
+	uint32_t lifetimeQuestBp;
+	uint32_t lifetimeQuestMoney;
+	uint16_t playerBp;
+	uint16_t lastClaimedBp;
+	uint32_t lastClaimedMoney;
+
+	uint8_t tab;
+	uint8_t cursor;
+	uint8_t scrollOffset;
+	uint8_t visibleCount;
+	uint8_t filteredTotal;
+	uint8_t totalActiveQuests;
+	uint8_t totalCompleted;
+	uint8_t totalClaimable;
+	uint8_t completionPercent;
+	uint8_t pinnedQuestId;
+	uint8_t statusCode;
+	uint8_t lastClaimedCount;
+	uint8_t tabCounts[POKE_QUEST_UI_TAB_COUNT];
+	uint8_t pad0;
+
+	struct PoketopiaQuestDetail focused;
+	struct PoketopiaQuestRow rows[POKE_QUEST_UI_VISIBLE_ROWS];
+	uint8_t statusUtf8[64];
+	uint8_t reserved[244];
+};
+
+static_assert(sizeof(struct PoketopiaQuestRow) == 12, "PoketopiaQuestRow ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaQuestDetail) == 20, "PoketopiaQuestDetail ABI size must be 20 B");
+static_assert(sizeof(struct PoketopiaQuestUiPacket) == 464, "PoketopiaQuestUiPacket ABI size must be 464 B");
+
+struct PoketopiaQuestToastPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint16_t batchSeq;
+	uint8_t count;
+	uint8_t totalClaimable;
+	uint16_t completedCount;
+	uint16_t totalActiveQuests;
+	uint8_t questIds[POKE_QUEST_TOAST_MAX];
+	uint8_t categories[POKE_QUEST_TOAST_MAX];
+	uint16_t rewardBp[POKE_QUEST_TOAST_MAX];
+	uint16_t rewardMoneyHundred[POKE_QUEST_TOAST_MAX];
+};
+
+static_assert(sizeof(struct PoketopiaQuestToastPacket) == 64, "PoketopiaQuestToastPacket ABI size must be 64 B");
+
+struct PoketopiaQuestToastItem {
+	uint8_t questId;
+	uint8_t category;
+	uint16_t rewardBp;
+	uint16_t rewardMoneyHundred;
+	uint8_t chainIndex;
+	uint8_t chainTotal;
+	uint8_t totalClaimable;
+	uint16_t completedCount;
+	uint16_t totalActiveQuests;
+};
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -1526,6 +1665,14 @@ struct GBAPoketopiaExt {
 	struct PoketopiaScoutPacket scoutPacket;
 	struct PoketopiaHomePacket homePacket;
 	struct PoketopiaBoxUiPacket boxUiPacket;
+	struct PoketopiaQuestUiPacket questUiPacket;
+	struct PoketopiaQuestToastPacket questToastPacket;
+	struct PoketopiaQuestToastItem questToastQueue[POKE_QUEST_TOAST_QUEUE_CAP];
+	uint8_t questToastHead;
+	uint8_t questToastTail;
+	uint8_t questToastCount;
+	uint8_t questToastTimer;
+	uint16_t questToastLastBatchSeq;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct mFont* fontBold;
