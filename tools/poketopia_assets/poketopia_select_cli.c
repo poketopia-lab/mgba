@@ -94,6 +94,12 @@ static void PrintJsonResult(const struct PoketopiaAiSelectResult* res) {
 	}
 	printf("],\n");
 
+	printf("  \"oppPrimaryAbility\": [");
+	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
+		printf("%s%u", i > 0 ? ", " : "", res->oppPrimaryAbility[i]);
+	}
+	printf("],\n");
+
 	printf("  \"oppTopPlans\": [\n");
 	for (uint8_t k = 0; k < res->oppTopPlanCount; ++k) {
 		const struct PoketopiaAiOppPlanSummary* op = &res->oppTopPlans[k];

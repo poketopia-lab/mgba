@@ -131,6 +131,7 @@ AFLAG_CLEAR_BODY_LIKE     = 1 << 36
 AFLAG_DEFIANT_COMPETITIVE = 1 << 37
 AFLAG_POWDER_IMMUNE       = 1 << 38
 AFLAG_TYPE_IMMUNE         = 1 << 39
+AFLAG_WEATHER_SPEED       = 1 << 40
 
 # Item flags (uint32_t)
 IFLAG_WEAKNESS_POLICY     = 1 << 0
@@ -403,6 +404,11 @@ ABILITY_FLAG_SETS: list[tuple[int, set[str]]] = [
     (AFLAG_POWDER_IMMUNE, {
         "ABILITY_OVERCOAT", "ABILITY_GOOD_AS_GOLD", "ABILITY_VITAL_SPIRIT",
         "ABILITY_INSOMNIA", "ABILITY_SWEET_VEIL", "ABILITY_PURIFYING_SALT",
+    }),
+    # Only true speed-doublers receive WEATHER_SPEED (never Sand Force / Solar Power / passive weather traits).
+    (AFLAG_WEATHER_SPEED, {
+        "ABILITY_SAND_RUSH", "ABILITY_SWIFT_SWIM", "ABILITY_SLUSH_RUSH",
+        "ABILITY_CHLOROPHYLL", "ABILITY_SURGE_SURFER",
     }),
 ]
 

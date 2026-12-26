@@ -157,6 +157,7 @@ extern "C" {
 #define POKE_AI_AFLAG_DEFIANT_COMPETITIVE (1ULL << 37)
 #define POKE_AI_AFLAG_POWDER_IMMUNE       (1ULL << 38)
 #define POKE_AI_AFLAG_TYPE_IMMUNE         (1ULL << 39)
+#define POKE_AI_AFLAG_WEATHER_SPEED       (1ULL << 40)
 
 /* Item flags (uint32_t) */
 #define POKE_AI_IFLAG_WEAKNESS_POLICY     (1u << 0)
@@ -502,6 +503,7 @@ struct PoketopiaAiSelectResult {
 	uint32_t detectedOppComboMask;
 	int32_t oppContextThreat[POKE_AI_MAX_PARTY];
 	int32_t oppComplementScore[POKE_AI_MAX_PARTY];
+	uint16_t oppPrimaryAbility[POKE_AI_MAX_PARTY];
 	uint8_t oppTopPlanCount;
 	struct PoketopiaAiOppPlanSummary oppTopPlans[POKE_AI_MAX_OPP_TOP_K];
 	uint8_t rankedSelfPlanCount;

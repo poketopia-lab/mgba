@@ -638,12 +638,19 @@ def main() -> int:
     # -----------------------------------------------------------------------
     # 20. Type-intrinsic immunities (NO OVERRIDES):
     #     Dark vs Prankster, Grass vs Spore/Rage Powder, Ghost vs Fake Out & Shadow Tag
+    #     Difference-in-differences against same-type control team without those threats.
     # -----------------------------------------------------------------------
     opp_intrinsic = [
         ("SPECIES_WHIMSICOTT", "TYPE_NONE", "TYPE_NONE", 0),
         ("SPECIES_AMOONGUSS", "TYPE_NONE", "TYPE_NONE", 0),
         ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
         ("SPECIES_GOTHITELLE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    opp_intrinsic_ctrl = [
+        ("SPECIES_MEGANIUM", "TYPE_GRASS", "TYPE_FAIRY", 0),
+        ("SPECIES_SEVIPER", "TYPE_GRASS", "TYPE_POISON", 0),
+        ("SPECIES_FLAREON", "TYPE_FIRE", "TYPE_DARK", 0),
+        ("SPECIES_GRUMPIG", "TYPE_PSYCHIC", "TYPE_PSYCHIC", 0),
     ]
     shared_neutral_moves = ["MOVE_ROCK_TOMB", "MOVE_ANCIENT_POWER", "MOVE_DRAGON_PULSE", "MOVE_PROTECT"]
     shared_stats = (180, 120, 110, 120, 110, 110)
@@ -655,16 +662,27 @@ def main() -> int:
         ("SPECIES_GLACEON", "ITEM_SITRUS_BERRY", "ABILITY_SNOW_CLOAK", shared_neutral_moves, shared_stats),      # Ice
         ("SPECIES_MUSHARNA", "ITEM_SITRUS_BERRY", "ABILITY_SYNCHRONIZE", shared_neutral_moves, shared_stats),    # Psychic
     ]
+    self_imm_only = [self_intrinsic[0], self_intrinsic[1], self_intrinsic[2], self_intrinsic[5]]
+    self_non_imm = [self_intrinsic[3], self_intrinsic[4], self_intrinsic[5], ("SPECIES_VAPOREON", "ITEM_SITRUS_BERRY", "ABILITY_WATER_ABSORB", shared_neutral_moves, shared_stats)]
     r20 = run_scenario(
         cli_bin, assets_dir, env, fmt="doubles", pick=4,
         self_mons=self_intrinsic, opp_mons=opp_intrinsic, no_overrides=True,
     )
+    r20_imm_t = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_imm_only, opp_mons=opp_intrinsic, no_overrides=True)
+    r20_non_t = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_non_imm, opp_mons=opp_intrinsic, no_overrides=True)
+    r20_imm_c = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_imm_only, opp_mons=opp_intrinsic_ctrl, no_overrides=True)
+    r20_non_c = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_non_imm, opp_mons=opp_intrinsic_ctrl, no_overrides=True)
+    imm_t_dl = r20_imm_t["topSelfPlans"][0]["defense"] + r20_imm_t["topSelfPlans"][0]["lead"]
+    non_t_dl = r20_non_t["topSelfPlans"][0]["defense"] + r20_non_t["topSelfPlans"][0]["lead"]
+    imm_c_dl = r20_imm_c["topSelfPlans"][0]["defense"] + r20_imm_c["topSelfPlans"][0]["lead"]
+    non_c_dl = r20_non_c["topSelfPlans"][0]["defense"] + r20_non_c["topSelfPlans"][0]["lead"]
+    did_20 = (imm_t_dl - non_t_dl) - (imm_c_dl - non_c_dl)
     picked_set_20 = set(r20["outIndices"])
     check(
-        "20. Type-intrinsic immunities (no overrides) Dark+Grass+Ghost preferred",
-        {0, 1, 2}.issubset(picked_set_20),
+        "20. Type-intrinsic immunities (no overrides) Dark+Grass+Ghost preferred & DiD vs same-type control",
+        {0, 1, 2}.issubset(picked_set_20) and did_20 >= 40,
         f"pick={format_names(r20['outIndices'], self_intrinsic)} "
-        f"def={r20['topSelfPlans'][0]['defense']} lead={r20['topSelfPlans'][0]['lead']}",
+        f"imm_t={imm_t_dl} non_t={non_t_dl} imm_c={imm_c_dl} non_c={non_c_dl} DiD={did_20}",
     )
 
     # -----------------------------------------------------------------------
@@ -695,10 +713,25 @@ def main() -> int:
         self_mons=self_type_comp, opp_mons=opp_nosand_exca, no_overrides=True,
     )
     exca_diff = r21a_sand["oppContextThreat"][1] - r21a_nosand["oppContextThreat"][1]
+    exca_ab = r21a_sand["oppPrimaryAbility"][1]
+    gastro_ab = r21a_sand["oppPrimaryAbility"][4]
+    # Verify Gastrodon's inferred Storm Drain sets immuneTypeLikely == T_WATER vs same-type Swampert (no Water immunity).
+    self_water_chk = [("SPECIES_VAPOREON", "ITEM_LEFTOVERS", "ABILITY_WATER_ABSORB",
+                       ["MOVE_HYDRO_PUMP", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (205, 65, 80, 178, 115, 85))]
+    opp_sand_gastro = [("SPECIES_TYRANITAR", "TYPE_NONE", "TYPE_NONE", 0), ("SPECIES_GASTRODON", "TYPE_NONE", "TYPE_NONE", 0)]
+    opp_sand_swampert = [("SPECIES_TYRANITAR", "TYPE_NONE", "TYPE_NONE", 0), ("SPECIES_SWAMPERT", "TYPE_NONE", "TYPE_NONE", 0)]
+    r21a_g = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_water_chk, opp_mons=opp_sand_gastro, no_overrides=True)
+    r21a_s = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_water_chk, opp_mons=opp_sand_swampert, no_overrides=True)
     check(
-        "21a. Sand context boosts Excadrill threat significantly (no overrides)",
-        exca_diff >= 45,
-        f"sand={r21a_sand['oppContextThreat'][1]} nosand={r21a_nosand['oppContextThreat'][1]} diff={exca_diff}",
+        "21a. Sand context selects Sand Rush (Excadrill) & Storm Drain+Water immunity (Gastrodon) (no overrides)",
+        exca_diff >= 45
+        and exca_ab == env["ABILITY_SAND_RUSH"]
+        and gastro_ab == env["ABILITY_STORM_DRAIN"]
+        and r21a_g["oppPrimaryAbility"][1] == env["ABILITY_STORM_DRAIN"]
+        and r21a_g["topSelfPlans"][0]["offense"] < r21a_s["topSelfPlans"][0]["offense"] - 50,
+        f"sand={r21a_sand['oppContextThreat'][1]} nosand={r21a_nosand['oppContextThreat'][1]} diff={exca_diff} "
+        f"exca_ab={exca_ab}(exp {env['ABILITY_SAND_RUSH']}) gastro_ab={gastro_ab}(exp {env['ABILITY_STORM_DRAIN']}) "
+        f"vs_gastro_off={r21a_g['topSelfPlans'][0]['offense']} vs_swampert_off={r21a_s['topSelfPlans'][0]['offense']}",
     )
 
     opp_sun_whim = [
@@ -716,10 +749,24 @@ def main() -> int:
     t_whim = r21b["oppContextThreat"][1]
     t_char = r21b["oppContextThreat"][2]
     t_flut = r21b["oppContextThreat"][3]
+    whim_ab = r21b["oppPrimaryAbility"][1]
+    char_ab = r21b["oppPrimaryAbility"][2]
+    # Verify Charizard (Solar Power, estSpeFast=167) is still outsped by Spe=170 (no fake 1.75x speed).
+    self_spe170 = [("SPECIES_ZAPDOS", "ITEM_LEFTOVERS", "ABILITY_STATIC",
+                    ["MOVE_THUNDERBOLT", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (165, 99, 105, 177, 110, 170))]
+    self_spe160 = [("SPECIES_ZAPDOS", "ITEM_LEFTOVERS", "ABILITY_STATIC",
+                    ["MOVE_THUNDERBOLT", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (165, 99, 105, 177, 110, 160))]
+    opp_sun_char = [("SPECIES_CHARIZARD", "TYPE_NONE", "TYPE_NONE", 0), ("SPECIES_TORKOAL", "TYPE_NONE", "TYPE_NONE", 0)]
+    r21b_170 = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_spe170, opp_mons=opp_sun_char, no_overrides=True)
+    r21b_160 = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_spe160, opp_mons=opp_sun_char, no_overrides=True)
     check(
-        "21b. Torkoal+Whimsicott keeps Whimsicott below Charizard & Flutter Mane (no overrides)",
-        t_whim < t_char and t_whim < t_flut,
-        f"whimsicott={t_whim} charizard={t_char} flutter_mane={t_flut}",
+        "21b. Torkoal+Whimsicott keeps Prankster/Solar Power (no fake speed) & Whimsicott below Charizard/Flutter Mane",
+        t_whim < t_char and t_whim < t_flut
+        and whim_ab == env["ABILITY_PRANKSTER"]
+        and char_ab == env["ABILITY_SOLAR_POWER"]
+        and r21b_170["topSelfPlans"][0]["lead"] > r21b_160["topSelfPlans"][0]["lead"],
+        f"whimsicott={t_whim}(ab={whim_ab}) charizard={t_char}(ab={char_ab}) flutter_mane={t_flut} "
+        f"lead_spe170={r21b_170['topSelfPlans'][0]['lead']} lead_spe160={r21b_160['topSelfPlans'][0]['lead']}",
     )
 
     opp_fighting_weak = [

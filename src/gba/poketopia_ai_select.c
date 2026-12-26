@@ -1375,7 +1375,10 @@ static int32_t ScoreOpponentAbilityCandidate(
 	if (f & POKE_AI_AFLAG_SHADOW_TRAP) {
 		score += 55;
 	}
-	if (f & POKE_AI_AFLAG_OFFENSIVE_BOOST) {
+	/* Conditional weather-only offense (Sand Force / Solar Power) only scores when its weather is active. */
+	bool condWeatherOff = (f & POKE_AI_AFLAG_OFFENSIVE_BOOST)
+		&& (f & (POKE_AI_AFLAG_SAND_ABUSER | POKE_AI_AFLAG_SUN_ABUSER));
+	if ((f & POKE_AI_AFLAG_OFFENSIVE_BOOST) && !condWeatherOff) {
 		score += (maxOff >= 85u) ? 48 : 22;
 	}
 	if (f & POKE_AI_AFLAG_UNSEEN_FIST) {
@@ -1389,6 +1392,9 @@ static int32_t ScoreOpponentAbilityCandidate(
 	}
 	if (f & POKE_AI_AFLAG_TYPE_IMMUNE) {
 		score += 30;
+	}
+	if (f & POKE_AI_AFLAG_REDIRECT_ABILITY) {
+		score += 20;
 	}
 	if (f & (POKE_AI_AFLAG_ANTI_FLINCH | POKE_AI_AFLAG_ANTI_TAUNT
 		| POKE_AI_AFLAG_CLEAR_BODY_LIKE | POKE_AI_AFLAG_DEFIANT_COMPETITIVE)) {
@@ -1404,21 +1410,26 @@ static int32_t ScoreOpponentAbilityCandidate(
 		score -= 40;
 	}
 
-	/* Teammate context synergy (gated by base offense for Sun so passive supports keep Prankster). */
+	/* Teammate context synergy: true WEATHER_SPEED doublers lead over conditional offense and passive traits. */
 	if (oppHasSand && (f & POKE_AI_AFLAG_SAND_ABUSER)) {
-		score += 62;
+		if (f & POKE_AI_AFLAG_WEATHER_SPEED) score += 68;
+		else if (condWeatherOff) score += 38;
 	}
 	if (oppHasRain && (f & POKE_AI_AFLAG_RAIN_ABUSER)) {
-		score += 58;
+		score += (f & POKE_AI_AFLAG_WEATHER_SPEED) ? 68 : 24;
 	}
 	if (oppHasSnow && (f & POKE_AI_AFLAG_SNOW_ABUSER)) {
-		score += 52;
+		score += (f & POKE_AI_AFLAG_WEATHER_SPEED) ? 68 : 20;
 	}
 	if (oppHasSun && (f & POKE_AI_AFLAG_SUN_ABUSER)) {
-		score += (maxOff >= 95u) ? 52 : 18;
+		if (f & POKE_AI_AFLAG_WEATHER_SPEED) {
+			score += (maxOff >= 95u) ? 68 : 18;
+		} else if (condWeatherOff) {
+			score += (maxOff >= 95u) ? 50 : 18;
+		}
 	}
 	if (oppHasETerr && (f & POKE_AI_AFLAG_ETERR_ABUSER)) {
-		score += 48;
+		score += (f & POKE_AI_AFLAG_WEATHER_SPEED) ? 68 : 48;
 	}
 
 	if (sp->metaPrefAbility == abId) {
@@ -1526,19 +1537,20 @@ static void InferOpponentContextualAbilities(struct RosterContext* ctx) {
 			if (am2) o->effAbilityFlags |= am2->flags;
 		}
 
-		/* Keep hidden-type mons strictly neutral even if an ability prior existed. */
-		if (!o->typeHidden && o->immuneTypeLikely == T_NONE && o->primaryAbWeightPct >= 80u
+		/* Keep hidden-type mons strictly neutral; accept clear favorites (>= 75% weight, e.g. Storm Drain in Sand). */
+		if (!o->typeHidden && o->immuneTypeLikely == T_NONE && o->primaryAbWeightPct >= 75u
 			&& am1 && am1->immuneType != T_NONE) {
 			o->immuneTypeLikely = am1->immuneType;
 		}
 
-		/* Boost speed estimate & threat cleanly for active weather abusers and offensive boosts. */
+		/* Boost speed estimate & threat strictly for true WEATHER_SPEED doublers in active weather/terrain. */
 		uint8_t maxOff = (sp->baseStats[1] >= sp->baseStats[3]) ? sp->baseStats[1] : sp->baseStats[3];
-		bool activeWeatherSpeed =
-			((o->effAbilityFlags & POKE_AI_AFLAG_SAND_ABUSER) && oppHasSandSetter)
-			|| ((o->effAbilityFlags & POKE_AI_AFLAG_RAIN_ABUSER) && oppHasRainSetter)
-			|| ((o->effAbilityFlags & POKE_AI_AFLAG_SUN_ABUSER) && oppHasSunSetter && maxOff >= 95u)
-			|| ((o->effAbilityFlags & POKE_AI_AFLAG_SNOW_ABUSER) && oppHasSnowSetter);
+		bool activeWeatherSpeed = (o->effAbilityFlags & POKE_AI_AFLAG_WEATHER_SPEED)
+			&& (((o->effAbilityFlags & POKE_AI_AFLAG_SAND_ABUSER) && oppHasSandSetter)
+				|| ((o->effAbilityFlags & POKE_AI_AFLAG_RAIN_ABUSER) && oppHasRainSetter)
+				|| ((o->effAbilityFlags & POKE_AI_AFLAG_SUN_ABUSER) && oppHasSunSetter && maxOff >= 95u)
+				|| ((o->effAbilityFlags & POKE_AI_AFLAG_SNOW_ABUSER) && oppHasSnowSetter)
+				|| ((o->effAbilityFlags & POKE_AI_AFLAG_ETERR_ABUSER) && oppHasETerrSetter));
 		if (activeWeatherSpeed) {
 			o->estSpeFast = (uint16_t) (((uint32_t) o->estSpeFast * 175u) / 100u);
 			o->contextThreat += 18;
@@ -2912,6 +2924,7 @@ bool PoketopiaAiSelectTeam(
 	for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
 		out->oppContextThreat[i] = ctx.opp[i].contextThreat;
 		out->oppComplementScore[i] = ctx.opp[i].complementScore;
+		out->oppPrimaryAbility[i] = ctx.opp[i].primaryAbility;
 	}
 	out->oppTopPlanCount = ctx.oppPlanCount;
 	memcpy(out->oppTopPlans, ctx.oppPlans, ctx.oppPlanCount * sizeof(ctx.oppPlans[0]));
