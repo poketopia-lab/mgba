@@ -39,6 +39,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_SCOUT_MAGIC         0x41545048u /* "HPTA" */
 #define POKE_EXT_AI_SELECT_MAGIC     0x42545048u /* "HPTB" */
 #define POKE_EXT_HOME_MAGIC          0x43545048u /* "HPTC" */
+#define POKE_EXT_BOX_UI_MAGIC        0x44545048u /* "HPTD" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -54,6 +55,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_SCOUT_V1         0x000Au
 #define POKE_EXT_CMD_AI_SELECT_V1     0x000Bu
 #define POKE_EXT_CMD_HOME_V1          0x000Cu
+#define POKE_EXT_CMD_BOX_UI_V1        0x000Du
 
 #define POKE_AI_SELECT_STATUS_PENDING     0u
 #define POKE_AI_SELECT_STATUS_OK          1u
@@ -1290,6 +1292,126 @@ struct PoketopiaHomePacket {
 static_assert(sizeof(struct PoketopiaHomeMonSlot) == 12, "PoketopiaHomeMonSlot ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaHomePacket) == 464, "PoketopiaHomePacket ABI size must be 464 B");
 
+enum PoketopiaBoxPane {
+	POKE_BOX_PANE_BOX   = 0,
+	POKE_BOX_PANE_PARTY = 1,
+};
+
+enum PoketopiaBoxModal {
+	POKE_BOX_MODAL_NONE            = 0,
+	POKE_BOX_MODAL_ACTION_MENU     = 1,
+	POKE_BOX_MODAL_SORT_FILTER     = 2,
+	POKE_BOX_MODAL_RELEASE_CONFIRM = 3,
+};
+
+enum PoketopiaBoxActionItem {
+	POKE_BOX_ACT_MOVE        = 0,
+	POKE_BOX_ACT_TRANSFER    = 1,
+	POKE_BOX_ACT_STATUS_HPT3 = 2,
+	POKE_BOX_ACT_MOVES_HPT4  = 3,
+	POKE_BOX_ACT_RELEASE     = 4,
+	POKE_BOX_ACT_COUNT       = 5,
+};
+
+enum PoketopiaBoxFilterAttr {
+	POKE_BOX_FILTER_ALL         = 0,
+	POKE_BOX_FILTER_TEAM        = 1,
+	POKE_BOX_FILTER_ITEM        = 2,
+	POKE_BOX_FILTER_SHINY       = 3,
+	POKE_BOX_FILTER_TERA_CUSTOM = 4,
+	POKE_BOX_FILTER_SPECIAL     = 5,
+	POKE_BOX_FILTER_ATTR_COUNT  = 6,
+};
+
+enum PoketopiaBoxSortMode {
+	POKE_BOX_SORT_DEX_ASC    = 0,
+	POKE_BOX_SORT_LEVEL_DESC = 1,
+	POKE_BOX_SORT_TYPE       = 2,
+	POKE_BOX_SORT_BST_DESC   = 3,
+	POKE_BOX_SORT_SHINY_TEAM = 4,
+	POKE_BOX_SORT_COUNT      = 5,
+};
+
+enum PoketopiaBoxStatusCode {
+	POKE_BOX_STATUS_NONE = 0,
+	POKE_BOX_STATUS_OK   = 1,
+	POKE_BOX_STATUS_ERR  = 2,
+};
+
+#define POKE_BOX_CELL_FLAG_EGG          (1u << 0)
+#define POKE_BOX_CELL_FLAG_SHINY        (1u << 1)
+#define POKE_BOX_CELL_FLAG_FILTER_MATCH (1u << 2)
+#define POKE_BOX_CELL_FLAG_HOLDING_SRC  (1u << 3)
+#define POKE_BOX_CELL_FLAG_FAINTED      (1u << 4)
+
+#define POKE_BOX_FOCUS_FLAG_EGG         (1u << 0)
+#define POKE_BOX_FOCUS_FLAG_SHINY       (1u << 1)
+#define POKE_BOX_FOCUS_FLAG_FROM_PARTY  (1u << 2)
+#define POKE_BOX_FOCUS_FLAG_CAN_RELEASE (1u << 3)
+
+struct PoketopiaBoxCell {
+	uint16_t species;
+	uint16_t heldItem;
+	uint8_t level;
+	uint8_t teamMask;
+	uint8_t flags;
+	uint8_t teraType;
+};
+
+/*
+ * 464-byte HPTD v1 720x480 HD Pokemon Box & Party Organizer packet mirrored
+ * symmetrically with emerald-poketopia include/custom/mgba_ext.h.
+ */
+struct PoketopiaBoxUiPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint8_t pane;
+	uint8_t boxId;
+	uint8_t boxCursor;
+	uint8_t partyCursor;
+	uint8_t partyCount;
+	uint8_t boxCount;
+	uint8_t boxOccupiedCount;
+	uint8_t boxMatchCount;
+	uint8_t modalKind;
+	uint8_t modalCursor;
+	uint8_t holdingActive;
+	uint8_t holdingPane;
+	uint8_t holdingBoxId;
+	uint8_t holdingSlot;
+	uint16_t holdingSpecies;
+	uint8_t filterType;
+	uint8_t filterAttr;
+	uint8_t sortMode;
+	uint8_t statusCode;
+	uint16_t totalPcMons;
+	uint16_t totalMatchedMons;
+
+	uint16_t boxMatchMask;
+	uint16_t holdingHeldItem;
+	uint8_t boxNameUtf8[16];
+	uint8_t statusUtf8[60];
+
+	struct PoketopiaBoxCell partyCells[6];
+	struct PoketopiaBoxCell boxCells[POKE_EDITOR_BOX_SLOTS];
+	struct PoketopiaPreviewMon focusedMon;
+
+	uint8_t focusedNature;
+	uint8_t focusedGender;
+	uint8_t focusedBall;
+	uint8_t focusedTeamMask;
+	uint16_t focusedEvTotal;
+	uint8_t focusedFlags;
+	uint8_t focusedEvMode;
+	uint8_t reserved[20];
+};
+
+static_assert(sizeof(struct PoketopiaBoxCell) == 8, "PoketopiaBoxCell ABI size must be 8 B");
+static_assert(sizeof(struct PoketopiaBoxUiPacket) == 464, "PoketopiaBoxUiPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -1317,6 +1439,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaPartyUiPacket partyUiPacket;
 	struct PoketopiaScoutPacket scoutPacket;
 	struct PoketopiaHomePacket homePacket;
+	struct PoketopiaBoxUiPacket boxUiPacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct mFont* fontBold;

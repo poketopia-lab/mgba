@@ -2201,6 +2201,118 @@ static bool SnapshotHomePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	return true;
 }
 
+/*
+ * Snapshots and validates a 464-byte HPTD v1 HD Pokemon Box & Party Organizer
+ * packet from GBA EWRAM.
+ */
+static bool SnapshotBoxUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	uint32_t ptr = ext->packetPtr;
+	if (ptr < GBA_BASE_EWRAM) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+	uint32_t offset = ptr - GBA_BASE_EWRAM;
+	if (offset > GBA_SIZE_EWRAM - sizeof(struct PoketopiaBoxUiPacket)) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	const uint8_t* raw = (const uint8_t*) gba->memory.wram + offset;
+	uint32_t magic = ReadLE32(raw + 0x000u);
+	uint16_t version = ReadLE16(raw + 0x004u);
+	uint16_t screenId = ReadLE16(raw + 0x006u);
+	if (magic != POKE_EXT_BOX_UI_MAGIC || version != POKE_EXT_ABI_VERSION || screenId != POKE_EXT_CMD_BOX_UI_V1) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	struct PoketopiaBoxUiPacket* pkt = &ext->boxUiPacket;
+	memset(pkt, 0, sizeof(*pkt));
+	pkt->magic = magic;
+	pkt->version = version;
+	pkt->screenId = screenId;
+	pkt->sequence = ReadLE32(raw + 0x008u);
+
+	pkt->pane = raw[0x00Cu];
+	pkt->boxId = raw[0x00Du];
+	pkt->boxCursor = raw[0x00Eu];
+	pkt->partyCursor = raw[0x00Fu];
+	pkt->partyCount = raw[0x010u];
+	pkt->boxCount = raw[0x011u];
+	pkt->boxOccupiedCount = raw[0x012u];
+	pkt->boxMatchCount = raw[0x013u];
+	pkt->modalKind = raw[0x014u];
+	pkt->modalCursor = raw[0x015u];
+	pkt->holdingActive = raw[0x016u];
+	pkt->holdingPane = raw[0x017u];
+	pkt->holdingBoxId = raw[0x018u];
+	pkt->holdingSlot = raw[0x019u];
+	pkt->holdingSpecies = ReadLE16(raw + 0x01Au);
+	pkt->filterType = raw[0x01Cu];
+	pkt->filterAttr = raw[0x01Du];
+	pkt->sortMode = raw[0x01Eu];
+	pkt->statusCode = raw[0x01Fu];
+	pkt->totalPcMons = ReadLE16(raw + 0x020u);
+	pkt->totalMatchedMons = ReadLE16(raw + 0x022u);
+
+	pkt->boxMatchMask = ReadLE16(raw + 0x024u);
+	pkt->holdingHeldItem = ReadLE16(raw + 0x026u);
+	memcpy(pkt->boxNameUtf8, raw + 0x028u, sizeof(pkt->boxNameUtf8));
+	pkt->boxNameUtf8[sizeof(pkt->boxNameUtf8) - 1u] = '\0';
+	memcpy(pkt->statusUtf8, raw + 0x038u, sizeof(pkt->statusUtf8));
+	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
+
+	for (unsigned i = 0; i < 6u; ++i) {
+		const uint8_t* p = raw + 0x074u + i * 8u;
+		pkt->partyCells[i].species = ReadLE16(p + 0);
+		pkt->partyCells[i].heldItem = ReadLE16(p + 2);
+		pkt->partyCells[i].level = p[4];
+		pkt->partyCells[i].teamMask = p[5];
+		pkt->partyCells[i].flags = p[6];
+		pkt->partyCells[i].teraType = p[7];
+	}
+
+	for (unsigned i = 0; i < POKE_EDITOR_BOX_SLOTS; ++i) {
+		const uint8_t* p = raw + 0x0A4u + i * 8u;
+		pkt->boxCells[i].species = ReadLE16(p + 0);
+		pkt->boxCells[i].heldItem = ReadLE16(p + 2);
+		pkt->boxCells[i].level = p[4];
+		pkt->boxCells[i].teamMask = p[5];
+		pkt->boxCells[i].flags = p[6];
+		pkt->boxCells[i].teraType = p[7];
+	}
+
+	{
+		const uint8_t* f = raw + 0x194u;
+		pkt->focusedMon.species = ReadLE16(f + 0);
+		pkt->focusedMon.item = ReadLE16(f + 2);
+		pkt->focusedMon.ability = ReadLE16(f + 4);
+		for (unsigned m = 0; m < 4u; ++m) {
+			pkt->focusedMon.moves[m] = ReadLE16(f + 6 + m * 2u);
+		}
+		pkt->focusedMon.level = f[14];
+		pkt->focusedMon.teraType = f[15];
+		pkt->focusedMon.type1 = f[16];
+		pkt->focusedMon.type2 = f[17];
+		pkt->focusedMon.typeDisplayPolicy = f[18];
+		pkt->focusedMon.selectionOrder = f[19];
+		for (unsigned s = 0; s < 6u; ++s) {
+			pkt->focusedMon.stats[s] = ReadLE16(f + 20 + s * 2u);
+		}
+	}
+
+	pkt->focusedNature = raw[0x1B4u];
+	pkt->focusedGender = raw[0x1B5u];
+	pkt->focusedBall = raw[0x1B6u];
+	pkt->focusedTeamMask = raw[0x1B7u];
+	pkt->focusedEvTotal = ReadLE16(raw + 0x1B8u);
+	pkt->focusedFlags = raw[0x1BAu];
+	pkt->focusedEvMode = raw[0x1BBu];
+
+	ext->validPacketsReceived++;
+	return true;
+}
+
 void GBAPoketopiaInit(struct GBAPoketopiaExt* ext) {
 	memset(ext, 0, sizeof(*ext));
 	ext->hudAnimAlpha = 1.0f;
@@ -2231,6 +2343,7 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	memset(&ext->partyUiPacket, 0, sizeof(ext->partyUiPacket));
 	memset(&ext->scoutPacket, 0, sizeof(ext->scoutPacket));
 	memset(&ext->homePacket, 0, sizeof(ext->homePacket));
+	memset(&ext->boxUiPacket, 0, sizeof(ext->boxUiPacket));
 	memset(ext->hudDispHp, 0, sizeof(ext->hudDispHp));
 	memset(ext->hudTrailHp, 0, sizeof(ext->hudTrailHp));
 	memset(ext->hudTrailHold, 0, sizeof(ext->hudTrailHold));
@@ -2615,6 +2728,13 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 			ext->lastCmd = value;
 			if (SnapshotHomePacketFromEwram(gba, ext)) {
 				ext->activeScreen = POKE_EXT_CMD_HOME_V1;
+				ext->overlayActive = true;
+				ext->dirty = true;
+			}
+		} else if (value == POKE_EXT_CMD_BOX_UI_V1) {
+			ext->lastCmd = value;
+			if (SnapshotBoxUiPacketFromEwram(gba, ext)) {
+				ext->activeScreen = POKE_EXT_CMD_BOX_UI_V1;
 				ext->overlayActive = true;
 				ext->dirty = true;
 			}
@@ -13174,7 +13294,7 @@ static void RenderHomeOverlay(struct GBAPoketopiaExt* ext) {
 		"賞金を使って9候補ガチャや指名カタログからLv50の即戦力ポケモンを仲間にします",
 		"BPで能力ポイント・性格・特性・テラスタイプ・全世代技を自由に仕上げます",
 		"PCボックスのポケモンから最大6組のバトルチームと持ち物上書きを登録します",
-		"手持ちの並び替え・持ち物確認（HPT9）とPCボックスの移動・整理を選びます",
+		"手持ちと全14ボックスをHD画面で移動・並替・絞込・育成直行（SELECTで手持ち画面）",
 		"溜めたBPで対戦道具パック・レンタル構築・上位カップ招待状と交換します",
 		"全コロシアムのシングル／ダブル制覇ランク・通算勝率・連勝記録を確認します",
 		"バトルアニメ速度・経験値設定・各カテゴリの無料モードなどを切り替えます",
@@ -13262,6 +13382,629 @@ static void RenderHomeOverlay(struct GBAPoketopiaExt* ext) {
 	}
 }
 
+/* =========================================================================
+ * HPTD v1 720x480 HD Pokemon Box & Party Organizer Renderer (Phase B)
+ * ========================================================================= */
+
+static const char* const sBoxFilterAttrLabels[POKE_BOX_FILTER_ATTR_COUNT] = {
+	"すべて",
+	"チーム登録中",
+	"もちものあり",
+	"色違い",
+	"テラス変更済",
+	"伝説・幻・特殊",
+};
+
+static const char* const sBoxSortModeLabels[POKE_BOX_SORT_COUNT] = {
+	"全国図鑑 No順",
+	"レベル高い順",
+	"タイプ順",
+	"種族値(合計)順",
+	"色違い・チーム優先",
+};
+
+static void FormatTeamMaskTag(uint8_t mask, char* dst, size_t dstSize) {
+	unsigned count = 0;
+	unsigned first = 0;
+	for (unsigned t = 0; t < 6u; ++t) {
+		if (mask & (1u << t)) {
+			if (count == 0) {
+				first = t + 1u;
+			}
+			count++;
+		}
+	}
+	if (count == 0) {
+		dst[0] = '\0';
+	} else if (count == 1u) {
+		snprintf(dst, dstSize, "T%u", first);
+	} else {
+		snprintf(dst, dstSize, "T%u+", first);
+	}
+}
+
+static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
+	if (!ext->canvas) {
+		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
+		if (!ext->canvas) {
+			return;
+		}
+	}
+#ifdef USE_FREETYPE
+	EnsureFontLoaded(ext);
+#endif
+	EnsureAssetsLoaded(ext);
+
+	struct mPainter painter;
+	mPainterInit(&painter, ext->canvas);
+	painter.blend = true;
+	painter.font = ext->font;
+
+	const struct PoketopiaBoxUiPacket* pkt = &ext->boxUiPacket;
+	const struct PoketopiaAssetStore* store = ext->assets;
+	const struct PoketopiaNameTable* spTable = store ? &store->speciesNames : NULL;
+	const struct PoketopiaNameTable* abTable = store ? &store->abilityNames : NULL;
+	const struct PoketopiaNameTable* itTable = store ? &store->itemNames : NULL;
+	const struct PoketopiaNameTable* mvTable = store ? &store->moveNames : NULL;
+	bool filterActive = (pkt->filterType != 0 || pkt->filterAttr != POKE_BOX_FILTER_ALL);
+	uint8_t boxCount = (pkt->boxCount > 0 && pkt->boxCount <= 14u) ? pkt->boxCount : 14u;
+	uint8_t activeBox = (pkt->boxId < boxCount) ? pkt->boxId : 0u;
+
+	/* Scheme C Stadium Backdrop + Obsidian Top Bar */
+	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
+	DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu, "ポケトピア・ボックス整理", 14, 21, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Active Box Switcher Pill */
+	char boxHdr[40];
+	const char* bName = (pkt->boxNameUtf8[0] != '\0') ? (const char*) pkt->boxNameUtf8 : "BOX";
+	snprintf(boxHdr, sizeof(boxHdr), "◀ %s (%u/30) ▶", bName, (unsigned) pkt->boxOccupiedCount);
+	DrawRoundedRectFill(&painter, 198, 7, 156, 28, 4, 0xFF232B3Au);
+	DrawRoundedRectBorder(&painter, 198, 7, 156, 28, 4, 0xFFF6C038u, 1);
+	DrawLabelBoldFit(ext, &painter, 8, 6, 144, 0xFFFFE57Au, boxHdr, 276, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* Filter Summary Pill */
+	char filtHdr[64];
+	if (!filterActive) {
+		snprintf(filtHdr, sizeof(filtHdr), "絞り込み: なし ([X]設定)");
+	} else {
+		const char* tLbl = (pkt->filterType > 0 && pkt->filterType < 21u) ? sTypes[pkt->filterType].name : "全タイプ";
+		const char* aLbl = (pkt->filterAttr < POKE_BOX_FILTER_ATTR_COUNT) ? sBoxFilterAttrLabels[pkt->filterAttr] : "すべて";
+		if (pkt->filterType != 0 && pkt->filterAttr != POKE_BOX_FILTER_ALL) {
+			snprintf(filtHdr, sizeof(filtHdr), "%s×%s (%u体)", tLbl, aLbl, (unsigned) pkt->totalMatchedMons);
+		} else if (pkt->filterType != 0) {
+			snprintf(filtHdr, sizeof(filtHdr), "タイプ:%s (%u体)", tLbl, (unsigned) pkt->totalMatchedMons);
+		} else {
+			snprintf(filtHdr, sizeof(filtHdr), "%s (%u体)", aLbl, (unsigned) pkt->totalMatchedMons);
+		}
+	}
+	DrawRoundedRectFill(&painter, 362, 7, 190, 28, 4, filterActive ? 0xFF143A30u : 0xFF232B3Au);
+	DrawRoundedRectBorder(&painter, 362, 7, 190, 28, 4, filterActive ? 0xFF1E9E76u : 0xFF475569u, 1);
+	DrawLabelBoldFit(ext, &painter, 8, 6, 178, filterActive ? 0xFFA7F3D0u : 0xFFCBD5E1u,
+		filtHdr, 457, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* Total Storage Pill */
+	char totHdr[40];
+	snprintf(totHdr, sizeof(totHdr), "手持ち %u/6  PC %u体", (unsigned) pkt->partyCount, (unsigned) pkt->totalPcMons);
+	DrawRoundedRectFill(&painter, 560, 7, 148, 28, 4, 0xFF232B3Au);
+	DrawRoundedRectBorder(&painter, 560, 7, 148, 28, 4, 0xFF62B48Bu, 1);
+	DrawLabelBoldFit(ext, &painter, 8, 6, 136, 0xFFA7F3D0u, totHdr, 634, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* =====================================================================
+	 * 14-Box Quick Overview Strip (y = 46..66, x = 12..708)
+	 * ===================================================================== */
+	for (unsigned b = 0; b < 14u; ++b) {
+		int bx = 12 + (int) b * 50;
+		bool cur = (b == activeBox);
+		bool hasMatch = (pkt->boxMatchMask & (1u << b)) != 0;
+		uint32_t bg = cur ? 0xFFF6C038u : ((filterActive && hasMatch) ? 0xFF173D32u : 0xFF232B3Au);
+		uint32_t bd = cur ? 0xFFC57B00u : ((filterActive && hasMatch) ? 0xFF1E9E76u : 0xFF3A475Eu);
+		uint32_t fg = cur ? 0xFF161A22u : ((filterActive && hasMatch) ? 0xFFA7F3D0u : (filterActive ? 0xFF64748Bu : 0xFFCBD5E1u));
+		DrawRoundedRectFill(&painter, bx, 46, 46, 20, 4, bg);
+		DrawRoundedRectBorder(&painter, bx, 46, 46, 20, 4, bd, 1);
+		char bLbl[8];
+		snprintf(bLbl, sizeof(bLbl), "B%u", b + 1u);
+		DrawLabelBold(ext, &painter, 7, fg, bLbl, bx + 23, 56, mALIGN_HCENTER | mALIGN_VCENTER);
+		if (filterActive && hasMatch && !cur) {
+			DrawBox(&painter, bx + 38, 49, 4, 4, 0xFF34D399u, 0, 0);
+		}
+	}
+
+	/* =====================================================================
+	 * Left Column (x = 12..148, y = 70..414): 6-Slot Party Column
+	 * ===================================================================== */
+	bool partyFocused = (pkt->pane == POKE_BOX_PANE_PARTY);
+	DrawBox(&painter, 12, 70, 136, 344, 0xFFF8FAFCu, partyFocused ? 0xFF1E9E76u : 0xFF2A3346u, 2);
+	DrawBox(&painter, 14, 72, 132, 22, 0xFF161A22u, 0, 0);
+	DrawBox(&painter, 14, 92, 132, 2, partyFocused ? 0xFF1E9E76u : 0xFF475569u, 0, 0);
+	char pTitle[24];
+	snprintf(pTitle, sizeof(pTitle), "てもち (%u/6)", (unsigned) pkt->partyCount);
+	DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, pTitle, 20, 83, mALIGN_LEFT | mALIGN_VCENTER);
+
+	for (unsigned i = 0; i < 6u; ++i) {
+		int cx = 18;
+		int cy = 98 + (int) i * 52;
+		const struct PoketopiaBoxCell* cell = &pkt->partyCells[i];
+		bool present = (cell->species != 0);
+		bool sel = (partyFocused && pkt->partyCursor == i);
+		bool isHoldSrc = (cell->flags & POKE_BOX_CELL_FLAG_HOLDING_SRC) != 0;
+		bool dimmed = (present && filterActive && (cell->flags & POKE_BOX_CELL_FLAG_FILTER_MATCH) == 0);
+
+		uint32_t bg = sel ? 0xFFFFF7EEu
+			: (isHoldSrc ? 0xFFFEF3C7u
+			: (dimmed ? 0xFFE2E8F0u
+			: (present ? 0xFFFFFFFFu : 0xFFEDF2F7u)));
+		uint32_t bd = sel ? (pkt->holdingActive ? 0xFFE62845u : 0xFFF06824u)
+			: (isHoldSrc ? 0xFFD97706u
+			: ((present && filterActive && !dimmed) ? 0xFF1E9E76u : 0xFFCBD5E1u));
+
+		DrawRoundedRectFill(&painter, cx, cy, 124, 48, 4, bg);
+		DrawRoundedRectBorder(&painter, cx, cy, 124, 48, 4, bd, sel ? 2 : 1);
+		if (sel) {
+			DrawBox(&painter, cx, cy + 2, 4, 44, pkt->holdingActive ? 0xFFE62845u : 0xFFF06824u, 0, 0);
+		}
+
+		if (present) {
+			struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, cell->species);
+			if (icon) {
+				if (dimmed) {
+					CompositeImageNearestScaledAlpha(ext->canvas, icon, cx + 4, cy + 8, 1, 0.35f, true);
+				} else {
+					mImageComposite(ext->canvas, icon, cx + 4, cy + 8);
+				}
+			}
+			if (cell->heldItem != 0) {
+				struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+				if (holdImg) {
+					mImageComposite(ext->canvas, holdImg, cx + 26, cy + 32);
+				}
+			}
+			if (cell->flags & POKE_BOX_CELL_FLAG_SHINY) {
+				struct mImage* shImg = LoadUiSprite(ext, POKE_UI_ICON_SHINY);
+				if (shImg) {
+					mImageComposite(ext->canvas, shImg, cx + 4, cy + 2);
+				}
+			}
+			char spBuf[32];
+			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+				cell->species, spBuf, sizeof(spBuf), "MON");
+			DrawLabelBoldFit(ext, &painter, 8, 6, 80, dimmed ? 0xFF64748Bu : 0xFF161A22u,
+				spName, cx + 38, cy + 15, mALIGN_LEFT | mALIGN_VCENTER);
+
+			char lvBuf[16];
+			snprintf(lvBuf, sizeof(lvBuf), "Lv.%u", (unsigned) cell->level);
+			DrawLabel(&painter, 7, dimmed ? 0xFF94A3B8u : 0xFF475569u, lvBuf, cx + 38, cy + 34, mALIGN_LEFT | mALIGN_VCENTER);
+
+			if (cell->teraType > 0 && cell->teraType < 21u) {
+				DrawTypeBadge(&painter, cx + 76, cy + 28, 42, 13, cell->teraType, NULL, 0);
+			}
+		} else {
+			DrawLabel(&painter, 7, 0xFF94A3B8u, "---", cx + 62, cy + 24, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		if (sel && pkt->holdingActive) {
+			DrawRoundedRectFill(&painter, cx + 82, cy + 3, 38, 14, 3, 0xFFE62845u);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, present ? "入替" : "配置",
+				cx + 101, cy + 10, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+	}
+
+	/* =====================================================================
+	 * Center Column (x = 154..490, y = 70..414): 5x6 PC Box Grid
+	 * ===================================================================== */
+	bool boxFocused = (pkt->pane == POKE_BOX_PANE_BOX);
+	DrawBox(&painter, 154, 70, 336, 344, 0xFFF8FAFCu, boxFocused ? 0xFFF06824u : 0xFF2A3346u, 2);
+	DrawBox(&painter, 156, 72, 332, 22, 0xFF161A22u, 0, 0);
+	DrawBox(&painter, 156, 92, 332, 2, boxFocused ? 0xFFF06824u : 0xFF475569u, 0, 0);
+
+	char gridHdr[48];
+	snprintf(gridHdr, sizeof(gridHdr), "%s  (%u/30)", bName, (unsigned) pkt->boxOccupiedCount);
+	DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, gridHdr, 164, 83, mALIGN_LEFT | mALIGN_VCENTER);
+
+	if (pkt->holdingActive && pkt->holdingSpecies != 0) {
+		char holdBuf[48], hSp[24];
+		const char* hName = LookupName(spTable, sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			pkt->holdingSpecies, hSp, sizeof(hSp), "MON");
+		snprintf(holdBuf, sizeof(holdBuf), "移動中: %s", hName);
+		DrawRoundedRectFill(&painter, 326, 74, 156, 17, 3, 0xFFF6C038u);
+		DrawLabelBoldFit(ext, &painter, 7, 6, 146, 0xFF161A22u, holdBuf, 404, 82, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else if (filterActive) {
+		char mBuf[32];
+		snprintf(mBuf, sizeof(mBuf), "このBOX該当: %u体", (unsigned) pkt->boxMatchCount);
+		DrawLabelBold(ext, &painter, 7, 0xFFA7F3D0u, mBuf, 480, 83, mALIGN_RIGHT | mALIGN_VCENTER);
+	} else {
+		DrawUiChipGuide(&painter, "[L/R] BOX切替", 360, 83, 482, 0xFFCBD5E1u, 7, mALIGN_RIGHT, NULL, NULL);
+	}
+
+	for (unsigned i = 0; i < POKE_EDITOR_BOX_SLOTS; ++i) {
+		int col = (int) (i % 6u);
+		int row = (int) (i / 6u);
+		int cx = 162 + col * 54;
+		int cy = 100 + row * 62;
+		const struct PoketopiaBoxCell* cell = &pkt->boxCells[i];
+		bool present = (cell->species != 0);
+		bool sel = (boxFocused && pkt->boxCursor == i);
+		bool isHoldSrc = (cell->flags & POKE_BOX_CELL_FLAG_HOLDING_SRC) != 0;
+		bool dimmed = (present && filterActive && (cell->flags & POKE_BOX_CELL_FLAG_FILTER_MATCH) == 0);
+
+		uint32_t bg = sel ? 0xFFFFF7EEu
+			: (isHoldSrc ? 0xFFFEF3C7u
+			: (dimmed ? 0xFFE2E8F0u
+			: ((present && filterActive) ? 0xFFECFDF5u
+			: (present ? 0xFFFFFFFFu : 0xFFEDF2F7u))));
+		uint32_t bd = sel ? (pkt->holdingActive ? 0xFFE62845u : 0xFFF06824u)
+			: (isHoldSrc ? 0xFFD97706u
+			: ((present && filterActive && !dimmed) ? 0xFF1E9E76u : 0xFFCBD5E1u));
+
+		DrawRoundedRectFill(&painter, cx, cy, 50, 58, 4, bg);
+		DrawRoundedRectBorder(&painter, cx, cy, 50, 58, 4, bd, sel ? 2 : 1);
+
+		if (present) {
+			/* Battle Team registration badge (top-left) */
+			if (cell->teamMask != 0) {
+				char tTag[8];
+				FormatTeamMaskTag(cell->teamMask, tTag, sizeof(tTag));
+				DrawRoundedRectFill(&painter, cx + 2, cy + 2, 18, 11, 2, 0xFF6D28D9u);
+				DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, tTag, cx + 11, cy + 7, mALIGN_HCENTER | mALIGN_VCENTER);
+			} else if (cell->flags & POKE_BOX_CELL_FLAG_SHINY) {
+				struct mImage* shImg = LoadUiSprite(ext, POKE_UI_ICON_SHINY);
+				if (shImg) {
+					mImageComposite(ext->canvas, shImg, cx + 2, cy + 2);
+				} else {
+					DrawLabelBold(ext, &painter, 6, 0xFFD97706u, "★", cx + 7, cy + 7, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
+			}
+
+			char lvStr[8];
+			snprintf(lvStr, sizeof(lvStr), "%u", (unsigned) cell->level);
+			DrawLabel(&painter, 6, dimmed ? 0xFF94A3B8u : 0xFF475569u, lvStr, cx + 47, cy + 7, mALIGN_RIGHT | mALIGN_VCENTER);
+
+			struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, cell->species);
+			if (icon) {
+				int ix = cx + (50 - (int) icon->width) / 2;
+				int iy = cy + 13;
+				if (dimmed) {
+					CompositeImageNearestScaledAlpha(ext->canvas, icon, ix, iy, 1, 0.30f, true);
+				} else {
+					mImageComposite(ext->canvas, icon, ix, iy);
+				}
+			} else {
+				/* Zero-PNG fallback: compact species code */
+				char spShort[16];
+				const char* spN = LookupName(spTable, sSpeciesNamesFallback,
+					sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+					cell->species, spShort, sizeof(spShort), "MON");
+				DrawLabelBoldFit(ext, &painter, 6, 5, 44, dimmed ? 0xFF94A3B8u : 0xFF161A22u,
+					spN, cx + 25, cy + 32, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
+
+			/* Bottom-left Tera dot + bottom-right Held item indicator */
+			if (cell->teraType > 0 && cell->teraType < 21u) {
+				DrawRoundedRectFill(&painter, cx + 4, cy + 48, 12, 6, 2, sTypes[cell->teraType].bg);
+			}
+			if (cell->heldItem != 0) {
+				struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+				if (holdImg) {
+					mImageComposite(ext->canvas, holdImg, cx + 38, cy + 46);
+				} else {
+					DrawRoundedRectFill(&painter, cx + 38, cy + 48, 8, 6, 2, 0xFFF59E0Bu);
+				}
+			}
+		}
+
+		if (sel && pkt->holdingActive) {
+			DrawBox(&painter, cx + 2, cy + 2, 46, 3, 0xFFE62845u, 0, 0);
+		}
+	}
+
+	/* =====================================================================
+	 * Right Column (x = 496..708, y = 70..414): Focused Pokemon Full Detail
+	 * ===================================================================== */
+	DrawBox(&painter, 496, 70, 212, 344, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+	DrawBox(&painter, 498, 72, 208, 22, 0xFF161A22u, 0, 0);
+	DrawBox(&painter, 498, 92, 208, 2, 0xFFF6C038u, 0, 0);
+
+	char locBuf[32];
+	if (partyFocused) {
+		snprintf(locBuf, sizeof(locBuf), "手持ち 枠 %u", (unsigned) pkt->partyCursor + 1u);
+	} else {
+		snprintf(locBuf, sizeof(locBuf), "BOX %u - 枠 %u", (unsigned) activeBox + 1u, (unsigned) pkt->boxCursor + 1u);
+	}
+	DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, locBuf, 504, 83, mALIGN_LEFT | mALIGN_VCENTER);
+
+	if (pkt->focusedTeamMask != 0) {
+		char tmBuf[24];
+		size_t pos = 0;
+		for (unsigned t = 0; t < 6u && pos + 3u < sizeof(tmBuf); ++t) {
+			if (pkt->focusedTeamMask & (1u << t)) {
+				pos += (size_t) snprintf(tmBuf + pos, sizeof(tmBuf) - pos, "T%u ", t + 1u);
+			}
+		}
+		DrawLabelBold(ext, &painter, 7, 0xFFC4B5FDu, tmBuf, 700, 83, mALIGN_RIGHT | mALIGN_VCENTER);
+	}
+
+	if (pkt->focusedMon.species == 0) {
+		DrawLabelBold(ext, &painter, 10, 0xFF94A3B8u, "空きスロット", 602, 222, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabel(&painter, 8, 0xFF64748Bu,
+			pkt->holdingActive ? "[A/Y] ここへ配置できます" : "ポケモンを選ぶと詳細表示",
+			602, 248, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		const struct PoketopiaPreviewMon* fm = &pkt->focusedMon;
+		/* Sprite Pedestal Box (502..572, y = 98..166) */
+		DrawRoundedRectFill(&painter, 502, 98, 70, 68, 5, 0xFFEEF3F8u);
+		DrawRoundedRectBorder(&painter, 502, 98, 70, 68, 5, 0xFFCBD5E1u, 1);
+		struct mImage* front = LoadCachedSprite(ext, POKE_SPRITE_FRONT, fm->species);
+		if (front) {
+			CompositeImageFitBox(ext->canvas, front, 505, 100, 64, 64);
+		} else {
+			DrawLabelBold(ext, &painter, 9, 0xFF64748Bu, "NO IMG", 537, 132, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		/* Species + Gender + Shiny + Level + Types + Tera */
+		char spBuf[32], nameLine[44];
+		const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			fm->species, spBuf, sizeof(spBuf), "MON");
+		const char* gStr = (pkt->focusedGender == 0u) ? "♂" : ((pkt->focusedGender == 1u) ? "♀" : "");
+		const char* shStr = (pkt->focusedFlags & POKE_BOX_FOCUS_FLAG_SHINY) ? "★" : "";
+		snprintf(nameLine, sizeof(nameLine), "%s%s%s", shStr, spName, gStr);
+		DrawLabelBoldFit(ext, &painter, 10, 7, 126, 0xFF161A22u, nameLine, 578, 108, mALIGN_LEFT | mALIGN_VCENTER);
+
+		char lvLine[16];
+		snprintf(lvLine, sizeof(lvLine), "Lv.%u", (unsigned) fm->level);
+		DrawLabelBold(ext, &painter, 8, 0xFF475569u, lvLine, 578, 125, mALIGN_LEFT | mALIGN_VCENTER);
+
+		if (fm->type2 != fm->type1 && fm->type2 != 0) {
+			DrawTypeBadge(&painter, 578, 135, 58, 14, fm->type1, NULL, 0);
+			DrawTypeBadge(&painter, 640, 135, 58, 14, fm->type2, NULL, 0);
+		} else {
+			DrawTypeBadge(&painter, 578, 135, 64, 14, fm->type1, NULL, 0);
+		}
+
+		if (fm->teraType > 0 && fm->teraType < 21u) {
+			DrawGimmickIconSized(ext, &painter, ext->canvas, 5u, 578, 152, 13);
+			DrawTypeBadge(&painter, 594, 152, 54, 14, fm->teraType, NULL, 0);
+		}
+
+		/* Traits Card (y = 172..226) */
+		DrawRoundedRectFill(&painter, 502, 172, 200, 54, 4, 0xFFFFFFFFu);
+		DrawRoundedRectBorder(&painter, 502, 172, 200, 54, 4, 0xFFCBD5E1u, 1);
+
+		char abBuf[32], itBuf[32], natLine[44];
+		const char* abName = LookupName(abTable, sAbilityNamesFallback,
+			sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+			fm->ability, abBuf, sizeof(abBuf), "AB");
+		const char* natName = (pkt->focusedNature < 25u) ? sNatures[pkt->focusedNature].name : "---";
+		if (pkt->focusedEvMode == 0u) {
+			snprintf(natLine, sizeof(natLine), "%s  Pt:%u/66", natName, (unsigned) pkt->focusedEvTotal);
+		} else {
+			snprintf(natLine, sizeof(natLine), "%s  EV:%u", natName, (unsigned) pkt->focusedEvTotal);
+		}
+		const char* itName = (fm->item != 0)
+			? LookupName(itTable, sItemNamesFallback,
+				sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
+				fm->item, itBuf, sizeof(itBuf), "ITEM")
+			: "なし";
+
+		DrawLabel(&painter, 7, 0xFF64748Bu, "特性", 508, 182, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFF161A22u, abName, 536, 182, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(&painter, 7, 0xFF64748Bu, "性格", 508, 199, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFF161A22u, natLine, 536, 199, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(&painter, 7, 0xFF64748Bu, "持物", 508, 216, mALIGN_LEFT | mALIGN_VCENTER);
+		if (fm->item != 0) {
+			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, fm->item);
+			if (itemImg) {
+				CompositeImageFitBox(ext->canvas, itemImg, 534, 208, 16, 16);
+				DrawLabelBoldFit(ext, &painter, 8, 6, 144, 0xFF161A22u, itName, 552, 216, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFF161A22u, itName, 536, 216, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+		} else {
+			DrawLabel(&painter, 8, 0xFF94A3B8u, itName, 536, 216, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+
+		/* 6 Real Stats (2x3 grid, y = 230..294) with Mint-aware nature coloring */
+		static const char* const sStatShort[6] = { "HP", "攻撃", "防御", "特攻", "特防", "素早" };
+		uint8_t upStat = POKE_PREVIEW_NATURE_UP(fm->typeDisplayPolicy);
+		uint8_t dnStat = POKE_PREVIEW_NATURE_DOWN(fm->typeDisplayPolicy);
+		for (unsigned s = 0; s < 6u; ++s) {
+			int sc = (int) (s % 2u);
+			int sr = (int) (s / 2u);
+			int sx = 502 + sc * 102;
+			int sy = 230 + sr * 22;
+			bool isUp = (s > 0 && upStat == s);
+			bool isDn = (s > 0 && dnStat == s);
+			uint32_t valCol = isUp ? 0xFFD91E3Cu : (isDn ? 0xFF2563EBu : 0xFF161A22u);
+			DrawRoundedRectFill(&painter, sx, sy, 98, 19, 3, 0xFFFFFFFFu);
+			DrawRoundedRectBorder(&painter, sx, sy, 98, 19, 3, 0xFFCBD5E1u, 1);
+			char lbl[16], valStr[16];
+			snprintf(lbl, sizeof(lbl), "%s%s", sStatShort[s], isUp ? "▲" : (isDn ? "▼" : ""));
+			snprintf(valStr, sizeof(valStr), "%u", (unsigned) fm->stats[s]);
+			DrawLabel(&painter, 7, isUp ? 0xFFD91E3Cu : (isDn ? 0xFF2563EBu : 0xFF64748Bu),
+				lbl, sx + 6, sy + 9, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBold(ext, &painter, 8, valCol, valStr, sx + 92, sy + 9, mALIGN_RIGHT | mALIGN_VCENTER);
+		}
+
+		/* 4 Moves Strip (y = 298..384) */
+		for (unsigned m = 0; m < 4u; ++m) {
+			int my = 298 + (int) m * 22;
+			uint16_t moveId = fm->moves[m];
+			DrawRoundedRectFill(&painter, 502, my, 200, 19, 3, moveId ? 0xFFFFFFFFu : 0xFFEEF2F7u);
+			DrawRoundedRectBorder(&painter, 502, my, 200, 19, 3, 0xFFCBD5E1u, 1);
+			if (moveId != 0) {
+				uint32_t accent = 0xFF64748Bu;
+				if (store && moveId < POKE_MOVE_META_CAPACITY && store->moveMeta[moveId].valid) {
+					uint8_t mt = store->moveMeta[moveId].type;
+					if (mt < 21u) {
+						accent = sTypes[mt].bg;
+					}
+				}
+				DrawBox(&painter, 503, my + 1, 5, 17, accent, 0, 0);
+				char mvBuf[32];
+				const char* mvName = LookupName(mvTable, sMoveNamesFallback,
+					sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]),
+					moveId, mvBuf, sizeof(mvBuf), "MOVE");
+				DrawLabelBoldFit(ext, &painter, 8, 6, 182, 0xFF161A22u, mvName, 513, my + 9, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				DrawLabel(&painter, 7, 0xFF94A3B8u, "---", 514, my + 9, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+		}
+
+		/* Quick Direct Training Strip (y = 388..410) */
+		DrawRoundedRectFill(&painter, 502, 388, 200, 22, 4, 0xFF161A22u);
+		DrawUiChipGuide(&painter, "[ZL]能力育成  [ZR]技編集", 506, 399, 698, 0xFFE2E8F0u, 7, mALIGN_HCENTER, NULL, NULL);
+	}
+
+	/* =====================================================================
+	 * Context Hint / Toast Strip (y = 420..448)
+	 * ===================================================================== */
+	if (pkt->statusUtf8[0] != '\0') {
+		bool isErr = (pkt->statusCode == POKE_BOX_STATUS_ERR);
+		DrawRoundedRectFill(&painter, 12, 420, 696, 28, 4, isErr ? 0xFFFEECEEu : 0xFF161A22u);
+		DrawRoundedRectBorder(&painter, 12, 420, 696, 28, 4, isErr ? 0xFFE62845u : 0xFF1E9E76u, 1);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 676, isErr ? 0xFFB01C32u : 0xFFA7F3D0u,
+			(const char*) pkt->statusUtf8, 22, 434, mALIGN_LEFT | mALIGN_VCENTER);
+	} else {
+		const char* hint = pkt->holdingActive
+			? "移動先へカーソルを合わせて [A] / [Y] で配置・入替（[L/R]で別BOXへ運べます・[B]で取消）"
+			: "[Y]で即移動  [SELECT]で手持ち⇔BOX送迎  [X]でソート・絞り込み  [ZL/ZR]で育成へ直行";
+		DrawRoundedRectFill(&painter, 12, 420, 696, 28, 4, 0xFF161A22u);
+		DrawRoundedRectBorder(&painter, 12, 420, 696, 28, 4, 0xFF334155u, 1);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 676, 0xFFE2E8F0u, hint, 22, 434, mALIGN_LEFT | mALIGN_VCENTER);
+	}
+
+	/* Bottom Stadium Footer Guide Bar */
+	DrawStadiumFooterGuide(&painter,
+		"[A]メニュー [Y]移動 [SELECT]送迎 [X]並替・絞込 [L/R]BOX [ZL]能力 [ZR]技 [B]戻る");
+
+	/* =====================================================================
+	 * Centered Modal Overlays (Action Menu / Sort-Filter / Release Confirm)
+	 * ===================================================================== */
+	if (pkt->modalKind == POKE_BOX_MODAL_ACTION_MENU) {
+		DrawBox(&painter, 0, 42, POKE_EXT_WIDTH, 412, 0x990C1018u, 0, 0);
+		int dx = 216, dy = 114, dw = 288, dh = 248;
+		DrawRoundedRectFill(&painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
+		DrawRoundedRectBorder(&painter, dx, dy, dw, dh, 8, 0xFFF6C038u, 2);
+		DrawBox(&painter, dx + 2, dy + 2, dw - 4, 34, 0xFF161A22u, 0, 0);
+
+		char spBuf[32], mTitle[48];
+		const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			pkt->focusedMon.species, spBuf, sizeof(spBuf), "MON");
+		snprintf(mTitle, sizeof(mTitle), "%s  Lv.%u", spName, (unsigned) pkt->focusedMon.level);
+		DrawLabelBoldFit(ext, &painter, 10, 8, 260, 0xFFFFFFFFu, mTitle, dx + dw / 2, dy + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		bool canRelease = (pkt->focusedFlags & POKE_BOX_FOCUS_FLAG_CAN_RELEASE) != 0;
+		const char* items[POKE_BOX_ACT_COUNT] = {
+			"いどう・いれかえ",
+			partyFocused ? "ボックスへ預ける" : "手持ちへ引き出す",
+			"能力・テラス育成 [ZL]",
+			"技の編集 [ZR]",
+			canRelease ? "にがす" : "にがす（ロック中）",
+		};
+		for (unsigned a = 0; a < POKE_BOX_ACT_COUNT; ++a) {
+			int ry = dy + 44 + (int) a * 34;
+			bool sel = (pkt->modalCursor == a);
+			bool isDanger = (a == POKE_BOX_ACT_RELEASE);
+			uint32_t bg = sel ? (isDanger ? (canRelease ? 0xFFE62845u : 0xFF94A3B8u) : 0xFF1E9E76u) : 0xFFFFFFFFu;
+			uint32_t bd = sel ? 0xFFF6C038u : 0xFFCBD5E1u;
+			uint32_t fg = sel ? 0xFFFFFFFFu : ((isDanger && !canRelease) ? 0xFF94A3B8u : (isDanger ? 0xFFB01C32u : 0xFF161A22u));
+			DrawRoundedRectFill(&painter, dx + 14, ry, dw - 28, 30, 5, bg);
+			DrawRoundedRectBorder(&painter, dx + 14, ry, dw - 28, 30, 5, bd, sel ? 2 : 1);
+			DrawLabelBold(ext, &painter, 9, fg, items[a], dx + 26, ry + 15, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+
+		DrawBox(&painter, dx + 2, dy + dh - 26, dw - 4, 24, 0xFF222834u, 0, 0);
+		DrawUiChipGuide(&painter, "[▲/▼]選択  [A]決定  [B]閉じる",
+			dx + 10, dy + dh - 14, dx + dw - 10, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+	} else if (pkt->modalKind == POKE_BOX_MODAL_SORT_FILTER) {
+		DrawBox(&painter, 0, 42, POKE_EXT_WIDTH, 412, 0x990C1018u, 0, 0);
+		int dx = 140, dy = 104, dw = 440, dh = 266;
+		DrawRoundedRectFill(&painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
+		DrawRoundedRectBorder(&painter, dx, dy, dw, dh, 8, 0xFFF6C038u, 2);
+		DrawBox(&painter, dx + 2, dy + 2, dw - 4, 36, 0xFF161A22u, 0, 0);
+		DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu, "ソート・絞り込み設定", dx + dw / 2, dy + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		for (unsigned r = 0; r < 4u; ++r) {
+			int ry = dy + 48 + (int) r * 46;
+			bool sel = (pkt->modalCursor == r);
+			DrawRoundedRectFill(&painter, dx + 16, ry, dw - 32, 38, 5, sel ? 0xFFFFF7EEu : 0xFFFFFFFFu);
+			DrawRoundedRectBorder(&painter, dx + 16, ry, dw - 32, 38, 5, sel ? 0xFFF06824u : 0xFFCBD5E1u, sel ? 2 : 1);
+			if (sel) {
+				DrawBox(&painter, dx + 16, ry + 2, 4, 34, 0xFFF06824u, 0, 0);
+			}
+
+			if (r == 0u) {
+				DrawLabelBold(ext, &painter, 8, 0xFF334155u, "タイプ絞り込み", dx + 28, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
+				if (pkt->filterType > 0 && pkt->filterType < 21u) {
+					DrawLabel(&painter, 8, 0xFF475569u, "<", dx + 240, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+					DrawTypeBadge(&painter, dx + 256, ry + 10, 104, 18, pkt->filterType, NULL, 0);
+					DrawLabel(&painter, 8, 0xFF475569u, ">", dx + 376, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+				} else {
+					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "< すべて >", dx + 308, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
+			} else if (r == 1u) {
+				DrawLabelBold(ext, &painter, 8, 0xFF334155u, "条件絞り込み", dx + 28, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
+				char aVal[40];
+				const char* aLbl = (pkt->filterAttr < POKE_BOX_FILTER_ATTR_COUNT) ? sBoxFilterAttrLabels[pkt->filterAttr] : "すべて";
+				snprintf(aVal, sizeof(aVal), "< %s >", aLbl);
+				DrawLabelBoldFit(ext, &painter, 9, 7, 176, 0xFF161A22u, aVal, dx + 308, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+			} else if (r == 2u) {
+				DrawLabelBold(ext, &painter, 8, 0xFF165B45u, "現在BOXを並替", dx + 28, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
+				char sVal[48];
+				const char* sLbl = (pkt->sortMode < POKE_BOX_SORT_COUNT) ? sBoxSortModeLabels[pkt->sortMode] : "図鑑No順";
+				snprintf(sVal, sizeof(sVal), "< %s >", sLbl);
+				DrawLabelBoldFit(ext, &painter, 8, 6, 168, 0xFF161A22u, sVal, dx + 266, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawRoundedRectFill(&painter, dx + 356, ry + 8, 58, 22, 4, 0xFF1E9E76u);
+				DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, "A:実行", dx + 385, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+			} else {
+				DrawLabelBold(ext, &painter, 9, sel ? 0xFFE62845u : 0xFF475569u,
+					"絞り込み条件をすべてリセットする", dx + dw / 2, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
+		}
+
+		DrawBox(&painter, dx + 2, dy + dh - 28, dw - 4, 26, 0xFF222834u, 0, 0);
+		DrawUiChipGuide(&painter, "[▲/▼]項目  [◀/▶]切替  [A]適用・並替実行  [B]閉じる",
+			dx + 10, dy + dh - 15, dx + dw - 10, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+	} else if (pkt->modalKind == POKE_BOX_MODAL_RELEASE_CONFIRM) {
+		DrawBox(&painter, 0, 42, POKE_EXT_WIDTH, 412, 0xAA0C1018u, 0, 0);
+		int dx = 152, dy = 134, dw = 416, dh = 204;
+		DrawRoundedRectFill(&painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
+		DrawRoundedRectBorder(&painter, dx, dy, dw, dh, 8, 0xFFE62845u, 2);
+		DrawBox(&painter, dx + 2, dy + 2, dw - 4, 36, 0xFF9E162Cu, 0, 0);
+		DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu, "ほんとうに にがしますか？", dx + dw / 2, dy + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		struct mImage* front = LoadCachedSprite(ext, POKE_SPRITE_FRONT, pkt->focusedMon.species);
+		if (front) {
+			CompositeImageFitBox(ext->canvas, front, dx + 26, dy + 48, 56, 56);
+		}
+		char spBuf[32], msg1[64];
+		const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			pkt->focusedMon.species, spBuf, sizeof(spBuf), "MON");
+		snprintf(msg1, sizeof(msg1), "%s（Lv.%u）を逃がします。", spName, (unsigned) pkt->focusedMon.level);
+		DrawLabelBoldFit(ext, &painter, 9, 7, 290, 0xFF161A22u, msg1, dx + 96, dy + 66, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(&painter, 8, 0xFFB01C32u, "逃がしたポケモンは元に戻せません。", dx + 96, dy + 90, mALIGN_LEFT | mALIGN_VCENTER);
+
+		for (unsigned b = 0; b < 2u; ++b) {
+			int bx = dx + 26 + (int) b * 188;
+			int by = dy + 122;
+			bool sel = (pkt->modalCursor == b);
+			uint32_t acc = (b == 0u) ? 0xFF475569u : 0xFFE62845u;
+			DrawRoundedRectFill(&painter, bx, by, 176, 40, 6, sel ? acc : 0xFFE2E8F0u);
+			DrawRoundedRectBorder(&painter, bx, by, 176, 40, 6, sel ? 0xFFF6C038u : 0xFF94A3B8u, sel ? 2 : 1);
+			DrawLabelBold(ext, &painter, 9, sel ? 0xFFFFFFFFu : 0xFF334155u,
+				(b == 0u) ? "いいえ（やめる）" : "にがす",
+				bx + 88, by + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		DrawBox(&painter, dx + 2, dy + dh - 28, dw - 4, 26, 0xFF222834u, 0, 0);
+		DrawUiChipGuide(&painter, "[◀/▶] 切替  [A] 決定  [B] キャンセル",
+			dx + 10, dy + dh - 15, dx + dw - 10, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+	}
+}
+
 void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColor* out720x480, size_t outStride) {
 	if (!out720x480 || outStride < POKE_EXT_WIDTH) {
 		return;
@@ -13327,6 +14070,8 @@ void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColo
 				RenderScoutOverlay(ext);
 			} else if (ext->activeScreen == POKE_EXT_CMD_HOME_V1) {
 				RenderHomeOverlay(ext);
+			} else if (ext->activeScreen == POKE_EXT_CMD_BOX_UI_V1) {
+				RenderBoxUiOverlay(ext);
 			} else {
 				RenderTeamPreviewOverlay(ext);
 			}
