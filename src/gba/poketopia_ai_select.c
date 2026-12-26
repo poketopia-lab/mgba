@@ -391,9 +391,12 @@ static void LoadFormsGimmickMeta(struct PoketopiaAiDatabase* db, const char* pat
 			unsigned baseId = 0, kind = 0, targetId = 0, triggerId = 0, flags = 0;
 			if (sscanf(line + 5, "%u\t%u\t%u\t%u\t%x",
 					&baseId, &kind, &targetId, &triggerId, &flags) == 5
-					&& baseId > 0 && baseId < POKE_AI_MAX_SPECIES_CAP
-					&& targetId > 0 && targetId < POKE_AI_MAX_SPECIES_CAP
-					&& kind >= POKE_AI_FORM_MEGA_ITEM && kind <= POKE_AI_FORM_ULTRA_BURST) {
+					&& baseId > 0 && baseId < POKE_AI_MAX_SPECIES_CAP && db->species[baseId].valid
+					&& targetId > 0 && targetId < POKE_AI_MAX_SPECIES_CAP && db->species[targetId].valid
+					&& kind >= POKE_AI_FORM_MEGA_ITEM && kind <= POKE_AI_FORM_ULTRA_BURST
+					&& triggerId > 0
+					&& triggerId < (kind == POKE_AI_FORM_MEGA_MOVE
+						? POKE_AI_MAX_MOVES_CAP : POKE_AI_MAX_ITEMS_CAP)) {
 				struct PoketopiaAiFormMeta* fm = &db->forms[db->formCount++];
 				fm->baseSpecies = (uint16_t) baseId;
 				fm->targetSpecies = (uint16_t) targetId;
@@ -405,11 +408,11 @@ static void LoadFormsGimmickMeta(struct PoketopiaAiDatabase* db, const char* pat
 			unsigned baseId = 0, gmaxId = 0, gmaxMoveId = 0, gmaxTypeId = 0, effClass = 0;
 			if (sscanf(line + 5, "%u\t%u\t%u\t%u\t%u",
 					&baseId, &gmaxId, &gmaxMoveId, &gmaxTypeId, &effClass) == 5
-					&& baseId > 0 && baseId < POKE_AI_MAX_SPECIES_CAP
+					&& baseId > 0 && baseId < POKE_AI_MAX_SPECIES_CAP && db->species[baseId].valid
 					&& gmaxId > 0 && gmaxId < POKE_AI_MAX_SPECIES_CAP
 					&& gmaxMoveId > 0 && gmaxMoveId < POKE_AI_MAX_MOVES_CAP
-					&& gmaxTypeId < POKE_AI_NUM_TYPES
-					&& effClass <= POKE_AI_GMAX_OTHER) {
+					&& gmaxTypeId > 0 && gmaxTypeId < POKE_AI_NUM_TYPES
+					&& effClass >= POKE_AI_GMAX_AURORA_VEIL && effClass <= POKE_AI_GMAX_OTHER) {
 				struct PoketopiaAiGmaxMeta* gm = &db->gmax[baseId];
 				gm->valid = 1u;
 				gm->moveType = (uint8_t) gmaxTypeId;
