@@ -1206,7 +1206,7 @@ def generate_ai_metadata(emerald_root: Path, out_dir: Path, assets_src_dir: Path
         iflags = ITEM_FLAG_MAP.get(enum_name, 0)
         if "HOLD_EFFECT_MEGA_STONE" in block:
             iflags |= IFLAG_MEGA_STONE
-        if "HOLD_EFFECT_Z_POWER" in block:
+        if "HOLD_EFFECT_Z_CRYSTAL" in block or "HOLD_EFFECT_Z_POWER" in block:
             iflags |= IFLAG_Z_CRYSTAL
         if iflags != 0:
             items_rows.append((iid, iflags))

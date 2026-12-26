@@ -697,7 +697,7 @@ static inline uint32_t SelfEffectiveItemFlags(const struct RosterContext* ctx, c
 	if (!AllowMega(ctx) || sm->formKind == POKE_AI_FORM_MEGA_ITEM || sm->formKind == POKE_AI_FORM_PRIMAL) {
 		flags &= ~POKE_AI_IFLAG_MEGA_STONE;
 	}
-	if ((!AllowZ(ctx) && !AllowUltra(ctx)) || sm->formKind == POKE_AI_FORM_ULTRA_BURST) {
+	if (!AllowZ(ctx) || sm->formKind == POKE_AI_FORM_ULTRA_BURST) {
 		flags &= ~POKE_AI_IFLAG_Z_CRYSTAL;
 	}
 	return flags;
@@ -1190,7 +1190,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		if (!AllowMega(ctx) || (matchedForm && (matchedForm->kind == POKE_AI_FORM_MEGA_ITEM || matchedForm->kind == POKE_AI_FORM_PRIMAL))) {
 			effBaseItemFlags &= ~POKE_AI_IFLAG_MEGA_STONE;
 		}
-		if ((!AllowZ(ctx) && !AllowUltra(ctx)) || (matchedForm && matchedForm->kind == POKE_AI_FORM_ULTRA_BURST)) {
+		if (!AllowZ(ctx) || (matchedForm && matchedForm->kind == POKE_AI_FORM_ULTRA_BURST)) {
 			effBaseItemFlags &= ~POKE_AI_IFLAG_Z_CRYSTAL;
 		}
 		bool useFallbackBst = !matchedForm
@@ -3590,9 +3590,10 @@ static struct MatchupBreakdown EvaluateMatchup(
 	bool hasSpeedControl = false;
 	for (uint8_t a = 0; a < selfPlan->count; ++a) {
 		const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
+		uint16_t rawSpe = selfUseForm[a] ? sm->formStats[5] : sm->stats[5];
 		uint16_t effSpe = (sm->itemFlags & POKE_AI_IFLAG_CHOICE_SCARF)
-			? (uint16_t) ((sm->stats[5] * 3u) / 2u)
-			: sm->stats[5];
+			? (uint16_t) ((rawSpe * 3u) / 2u)
+			: rawSpe;
 		if (effSpe >= oppMaxSpeed) hasSpeedAnswer = true;
 		if (sm->moveFlags & (POKE_AI_MFLAG_PRIORITY_ATK | POKE_AI_MFLAG_TAILWIND | POKE_AI_MFLAG_TRICK_ROOM | POKE_AI_MFLAG_SPEED_DROP)) {
 			hasSpeedAnswer = true;
@@ -3612,7 +3613,8 @@ static struct MatchupBreakdown EvaluateMatchup(
 	if (oppPlan->comboMask & POKE_AI_COMBO_WEATHER) {
 		for (uint8_t a = 0; a < selfPlan->count; ++a) {
 			const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
-			if (sm->abilityFlags & (POKE_AI_AFLAG_SUN_SETTER | POKE_AI_AFLAG_RAIN_SETTER | POKE_AI_AFLAG_SAND_SETTER | POKE_AI_AFLAG_SNOW_SETTER)) {
+			uint64_t effAb = selfUseForm[a] ? sm->formAbilityFlags : sm->abilityFlags;
+			if (effAb & (POKE_AI_AFLAG_SUN_SETTER | POKE_AI_AFLAG_RAIN_SETTER | POKE_AI_AFLAG_SAND_SETTER | POKE_AI_AFLAG_SNOW_SETTER)) {
 				out.defenseScore += 28;
 				break;
 			}

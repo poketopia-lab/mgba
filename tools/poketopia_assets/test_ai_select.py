@@ -1024,6 +1024,40 @@ def main() -> int:
         f"serena_gp={r26_s['gimmickPlan']} claude_gp={r26_c['gimmickPlan']}",
     )
 
+    # 26b. GIMMICKS 05 (EXPLICIT | ULTRA_BURST, Z_MOVE banned): ordinary Z-Crystal gets zero
+    #      multiplier/slot while Ultra Necrozma keeps Ultra Burst active.
+    self_z_only = [
+        ("SPECIES_DRAGONITE", "ITEM_FIGHTINIUM_Z", "ABILITY_MULTISCALE",
+         ["MOVE_CLOSE_COMBAT", "MOVE_EXTREME_SPEED", "MOVE_OUTRAGE", "MOVE_PROTECT"], (167, 204, 115, 108, 120, 132)),
+    ]
+    self_ultra_only = [
+        ("SPECIES_NECROZMA_DUSK_MANE", "ITEM_ULTRANECROZIUM_Z", "ABILITY_PRISM_ARMOR",
+         ["MOVE_PHOTON_GEYSER", "MOVE_SUNSTEEL_STRIKE", "MOVE_EARTHQUAKE", "MOVE_PROTECT"], (173, 209, 147, 119, 129, 141)),
+    ]
+    opp_ultra_fav = [
+        ("SPECIES_TOXAPEX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MACHAMP", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r26b_z_05 = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_z_only, opp_mons=opp_standard[:2], gimmicks=0x05)
+    r26b_z_01 = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_z_only, opp_mons=opp_standard[:2], gimmicks=0x01)
+    r26b_z_09 = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_z_only, opp_mons=opp_standard[:2], gimmicks=0x09)
+    r26b_u_05 = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_ultra_only, opp_mons=opp_ultra_fav, gimmicks=0x05)
+    r26b_u_01 = run_scenario(cli_bin, assets_dir, env, fmt="singles", pick=1, self_mons=self_ultra_only, opp_mons=opp_ultra_fav, gimmicks=0x01)
+    check(
+        "26b. GIMMICKS=0x05 disables ordinary Z-Crystal while keeping Ultra Burst active",
+        r26b_z_05["gimmickPlan"]["recZSlot"] == 255
+        and r26b_z_05["topSelfPlans"][0]["final"] == r26b_z_01["topSelfPlans"][0]["final"]
+        and r26b_z_09["gimmickPlan"]["recZSlot"] == 0
+        and r26b_z_09["topSelfPlans"][0]["final"] > r26b_z_01["topSelfPlans"][0]["final"]
+        and r26b_u_05["gimmickPlan"]["recZSlot"] == 0
+        and r26b_u_05["topSelfPlans"][0]["final"] > r26b_u_01["topSelfPlans"][0]["final"],
+        f"z05={r26b_z_05['topSelfPlans'][0]['final']}/slot={r26b_z_05['gimmickPlan']['recZSlot']} "
+        f"z01={r26b_z_01['topSelfPlans'][0]['final']} "
+        f"z09={r26b_z_09['topSelfPlans'][0]['final']}/slot={r26b_z_09['gimmickPlan']['recZSlot']} "
+        f"u05={r26b_u_05['topSelfPlans'][0]['final']}/slot={r26b_u_05['gimmickPlan']['recZSlot']} "
+        f"u01={r26b_u_01['topSelfPlans'][0]['final']}",
+    )
+
     # -----------------------------------------------------------------------
     # 27. High-power dual-lead tempo: Calyrex-Shadow + Zacian-Crowned lead vs slower non-TR team
     # -----------------------------------------------------------------------
