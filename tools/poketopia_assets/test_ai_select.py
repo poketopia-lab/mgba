@@ -1093,6 +1093,46 @@ def main() -> int:
         f"pick={format_names(r27['outIndices'], self_dual_carry)} top3={r27['topSelfPlans'][:3]}",
     )
 
+    # -----------------------------------------------------------------------
+    # 28. G-Max legality & Mega/Z-Crystal mutual exclusion with Dynamax
+    # -----------------------------------------------------------------------
+    self_gmax_blocked = [
+        ("SPECIES_LAPRAS", "ITEM_LIGHT_CLAY", "ABILITY_SHELL_ARMOR",
+         ["MOVE_FREEZE_DRY", "MOVE_HYDRO_PUMP", "MOVE_THUNDER", "MOVE_PROTECT"], (237, 94, 100, 137, 115, 80)),
+    ]
+    r28_blocked = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_gmax_blocked, opp_mons=opp_standard[:2], gimmicks=0x3F,
+        self_gflags=[0x01],
+    )
+    self_gmax_mega = [
+        ("SPECIES_CHARIZARD", "ITEM_CHARIZARDITE_Y", "ABILITY_BLAZE",
+         ["MOVE_FLAMETHROWER", "MOVE_SOLAR_BEAM", "MOVE_AIR_SLASH", "MOVE_PROTECT"], (153, 93, 98, 177, 105, 167)),
+    ]
+    r28_mega = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_gmax_mega, opp_mons=opp_standard[:2], gimmicks=0x3F,
+        self_gflags=[0x03],
+    )
+    self_z_dmax = [
+        ("SPECIES_CHARIZARD", "ITEM_FIRIUM_Z", "ABILITY_BLAZE",
+         ["MOVE_FLAMETHROWER", "MOVE_SOLAR_BEAM", "MOVE_AIR_SLASH", "MOVE_PROTECT"], (153, 93, 98, 177, 105, 167)),
+    ]
+    r28_z = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_z_dmax, opp_mons=opp_standard[:2], gimmicks=0x3F,
+        self_gflags=[0x03],
+    )
+    check(
+        "28. G-Max blocked without CAN_DYNAMAX, Mega/Z-Crystal mutually exclude recDmaxSlot",
+        r28_blocked["gimmickPlan"]["recDmaxSlot"] == 255
+        and r28_mega["gimmickPlan"]["recMegaSlot"] == 0
+        and r28_mega["gimmickPlan"]["recDmaxSlot"] == 255
+        and r28_z["gimmickPlan"]["recZSlot"] == 0
+        and r28_z["gimmickPlan"]["recDmaxSlot"] == 255,
+        f"blocked={r28_blocked['gimmickPlan']} mega={r28_mega['gimmickPlan']} z={r28_z['gimmickPlan']}",
+    )
+
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
     return 0 if failed == 0 else 1
 

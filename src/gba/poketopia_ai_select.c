@@ -1136,7 +1136,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		}
 
 		/* Pre-resolve matching transformed form (Mega / Primal / Ultra Burst) before scoring
-		 * so baseQuality avoids double-counting the fallback +95 Mega/Z BST bonus. */
+		 * so baseQuality avoids double-counting the fallback +95 Mega BST bonus. */
 		dst->gimmickFlags = src->gimmickFlags;
 		bool hasFlyingAtk = false;
 		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
@@ -1194,8 +1194,8 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 			effBaseItemFlags &= ~POKE_AI_IFLAG_Z_CRYSTAL;
 		}
 		bool useFallbackBst = !matchedForm
-			&& (((effBaseItemFlags & POKE_AI_IFLAG_MEGA_STONE) && db->formCount == 0u)
-				|| (effBaseItemFlags & POKE_AI_IFLAG_Z_CRYSTAL));
+			&& (effBaseItemFlags & POKE_AI_IFLAG_MEGA_STONE)
+			&& db->formCount == 0u;
 		dst->baseQuality = ComputeSelfBaseQuality(dst->stats, dst->abilityFlags, effBaseItemFlags, bst, useFallbackBst);
 
 		/* Mark low-offense / single-attack utility supports to guard against passive support stacking. */
@@ -1260,7 +1260,12 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		if (AllowDmax(ctx)) {
 			const struct PoketopiaAiGmaxMeta* gm = (src->species < POKE_AI_MAX_SPECIES_CAP && db->gmax)
 				? &db->gmax[src->species] : NULL;
-			if (gm && gm->valid && (src->gimmickFlags & POKE_AI_SELF_GFLAG_GIGANTAMAX)) {
+			/* Match CanDynamax(): require both G-Max factor and CAN_DYNAMAX, and exclude Mega/Z holders. */
+			if (gm && gm->valid
+				&& (src->gimmickFlags & POKE_AI_SELF_GFLAG_GIGANTAMAX)
+				&& (src->gimmickFlags & POKE_AI_SELF_GFLAG_CAN_DYNAMAX)
+				&& dst->formKind == 0
+				&& !(dst->itemFlags & POKE_AI_IFLAG_Z_CRYSTAL)) {
 				dst->gmaxEffectClass = gm->effectClass;
 				switch (gm->effectClass) {
 				case POKE_AI_GMAX_AURORA_VEIL:
@@ -1288,7 +1293,8 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					break;
 				}
 			} else if ((src->gimmickFlags & POKE_AI_SELF_GFLAG_CAN_DYNAMAX)
-				&& !dst->isPassiveSupport && dst->formKind == 0) {
+				&& !dst->isPassiveSupport && dst->formKind == 0
+				&& !(dst->itemFlags & POKE_AI_IFLAG_Z_CRYSTAL)) {
 				int32_t d = (offMax >= 140 || (dst->itemFlags & POKE_AI_IFLAG_WEAKNESS_POLICY)) ? 18 : 8;
 				if (dst->itemFlags & POKE_AI_IFLAG_WEAKNESS_POLICY) d += 25;
 				if (hasFlyingAtk) d += 14;
