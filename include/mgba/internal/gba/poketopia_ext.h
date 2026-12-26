@@ -38,6 +38,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_PARTY_UI_MAGIC      0x39545048u /* "HPT9" */
 #define POKE_EXT_SCOUT_MAGIC         0x41545048u /* "HPTA" */
 #define POKE_EXT_AI_SELECT_MAGIC     0x42545048u /* "HPTB" */
+#define POKE_EXT_HOME_MAGIC          0x43545048u /* "HPTC" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -52,6 +53,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_PARTY_UI_V1      0x0009u
 #define POKE_EXT_CMD_SCOUT_V1         0x000Au
 #define POKE_EXT_CMD_AI_SELECT_V1     0x000Bu
+#define POKE_EXT_CMD_HOME_V1          0x000Cu
 
 #define POKE_AI_SELECT_STATUS_PENDING     0u
 #define POKE_AI_SELECT_STATUS_OK          1u
@@ -697,7 +699,9 @@ struct PoketopiaColosseumPacket {
 	uint8_t opponentThemeUtf8[64];
 	uint8_t teamLabelUtf8[48];
 	uint8_t statusUtf8[96];
-	uint8_t reserved[60];
+	uint32_t moneyEarnedInRun;
+	uint32_t lastBattleMoneyAwarded;
+	uint8_t reserved[52];
 };
 
 static_assert(sizeof(struct PoketopiaColosseumCupView) == 12, "PoketopiaColosseumCupView ABI size must be 12 B");
@@ -1202,6 +1206,90 @@ static_assert(sizeof(struct PoketopiaAiSelectSelfMon) == 32, "PoketopiaAiSelectS
 static_assert(sizeof(struct PoketopiaAiSelectOppMon) == 8, "PoketopiaAiSelectOppMon ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaAiSelectPacket) == 464, "PoketopiaAiSelectPacket ABI size must be 464 B");
 
+enum PoketopiaHomeItem {
+	POKE_HOME_ITEM_COLOSSEUM = 0,
+	POKE_HOME_ITEM_SCOUT     = 1,
+	POKE_HOME_ITEM_TRAINING  = 2,
+	POKE_HOME_ITEM_TEAMS     = 3,
+	POKE_HOME_ITEM_ORGANIZE  = 4,
+	POKE_HOME_ITEM_SHOP      = 5,
+	POKE_HOME_ITEM_RECORDS   = 6,
+	POKE_HOME_ITEM_OPTIONS   = 7,
+	POKE_HOME_ITEM_SAVE      = 8,
+	POKE_HOME_ITEM_FIELD     = 9,
+	POKE_HOME_ITEM_COUNT     = 10,
+};
+
+enum PoketopiaHomeModal {
+	POKE_HOME_MODAL_NONE          = 0,
+	POKE_HOME_MODAL_SAVE_CONFIRM  = 1,
+	POKE_HOME_MODAL_ORGANIZE_PICK = 2,
+	POKE_HOME_MODAL_FIELD_CONFIRM = 3,
+};
+
+enum PoketopiaHomeStatusCode {
+	POKE_HOME_STATUS_NONE = 0,
+	POKE_HOME_STATUS_OK   = 1,
+	POKE_HOME_STATUS_ERR  = 2,
+};
+
+struct PoketopiaHomeMonSlot {
+	uint16_t species;
+	uint16_t heldItem;
+	uint8_t level;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t teraType;
+	uint8_t hpPercent;
+	uint8_t status1Code;
+	uint8_t isShiny;
+	uint8_t reserved;
+};
+
+/*
+ * 464-byte HPTC v1 720x480 Poketopia Home Hub dashboard packet mirrored
+ * symmetrically with emerald-poketopia include/custom/mgba_ext.h.
+ */
+struct PoketopiaHomePacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint8_t cursor;
+	uint8_t modalKind;
+	uint8_t modalCursor;
+	uint8_t previewSource;
+	uint8_t previewCount;
+	uint8_t trainerGender;
+	uint8_t omniRingOwned;
+	uint8_t sandboxUnlocked;
+	uint8_t freeFlagsMask;
+	uint8_t cupsUnlockedMask;
+	uint8_t cupsClearedStdMask;
+	uint8_t cupsClearedMasterMask;
+	uint8_t scoutUnlockedTier;
+	uint8_t teamCountConfigured;
+	uint8_t playTimeMinutes;
+	uint8_t statusCode;
+
+	uint32_t playerMoney;
+	uint16_t playerBp;
+	uint16_t totalWins;
+	uint16_t currentStreak;
+	uint16_t totalClears;
+	uint16_t pcMonCount;
+	uint16_t playTimeHours;
+
+	uint8_t trainerNameUtf8[16];
+	uint8_t statusUtf8[64];
+	struct PoketopiaHomeMonSlot previewMons[6];
+	uint8_t reserved[268];
+};
+
+static_assert(sizeof(struct PoketopiaHomeMonSlot) == 12, "PoketopiaHomeMonSlot ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaHomePacket) == 464, "PoketopiaHomePacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -1228,6 +1316,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaBattleUiPacket battleUiPacket;
 	struct PoketopiaPartyUiPacket partyUiPacket;
 	struct PoketopiaScoutPacket scoutPacket;
+	struct PoketopiaHomePacket homePacket;
 	struct mImage* canvas;
 	struct mFont* font;
 	struct mFont* fontBold;
