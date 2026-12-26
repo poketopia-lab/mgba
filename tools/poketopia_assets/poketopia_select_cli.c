@@ -100,6 +100,12 @@ static void PrintJsonResult(const struct PoketopiaAiSelectResult* res) {
 	}
 	printf("],\n");
 
+	printf("  \"oppPredTera\": [");
+	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
+		printf("%s[%u, %u]", i > 0 ? ", " : "", res->oppPredTera[i][0], res->oppPredTera[i][1]);
+	}
+	printf("],\n");
+
 	printf("  \"oppTopPlans\": [\n");
 	for (uint8_t k = 0; k < res->oppTopPlanCount; ++k) {
 		const struct PoketopiaAiOppPlanSummary* op = &res->oppTopPlans[k];

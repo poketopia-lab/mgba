@@ -69,6 +69,9 @@ def run_scenario(
     no_overrides: bool = False,
     hint: int = 0,
     ace: int = 0,
+    gimmicks: int = 0,
+    self_tera: list[str] | None = None,
+    self_gflags: list[int] | None = None,
 ) -> dict:
     """Execute one team-preview scenario against poketopia_select_cli and return parsed JSON."""
     lines = [
@@ -77,15 +80,19 @@ def run_scenario(
         f"HINT {hint:x}",
         f"ACE {ace}",
     ]
-    for sp, item, ab, moves, stats in self_mons:
+    if gimmicks != 0:
+        lines.append(f"GIMMICKS {gimmicks:x}")
+    for i, (sp, item, ab, moves, stats) in enumerate(self_mons):
         mids = [env[m] for m in moves]
         while len(mids) < 4:
             mids.append(0)
         st = stats if stats is not None else (0, 0, 0, 0, 0, 0)
+        tera_id = env[self_tera[i]] if (self_tera is not None and i < len(self_tera)) else 0
+        gflags = self_gflags[i] if (self_gflags is not None and i < len(self_gflags)) else 0
         lines.append(
             f"SELF {env[sp]} {env[item]} {env[ab]} "
-            f"{mids[0]} {mids[1]} {mids[2]} {mids[3]} 0 50 "
-            f"{st[0]} {st[1]} {st[2]} {st[3]} {st[4]} {st[5]}"
+            f"{mids[0]} {mids[1]} {mids[2]} {mids[3]} {tera_id} 50 "
+            f"{st[0]} {st[1]} {st[2]} {st[3]} {st[4]} {st[5]} {gflags:x}"
         )
     for sp, t1, t2, policy in opp_mons:
         lines.append(f"OPP {env[sp]} {env[t1]} {env[t2]} {policy} 50")
@@ -849,6 +856,207 @@ def main() -> int:
         r21e_ice["outIndices"] == r21e_rock["outIndices"]
         and r21e_ice["topSelfPlans"][0]["final"] == r21e_rock["topSelfPlans"][0]["final"],
         f"ice={r21e_ice['topSelfPlans'][0]['final']} rock={r21e_rock['topSelfPlans'][0]['final']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 22. Mega transformed performance: [26] セレナ (Gengar + Gengarite)
+    # -----------------------------------------------------------------------
+    self_serena = [
+        ("SPECIES_GENGAR", "ITEM_GENGARITE", "ABILITY_CURSED_BODY",
+         ["MOVE_SHADOW_BALL", "MOVE_SLUDGE_BOMB", "MOVE_ICY_WIND", "MOVE_PROTECT"], (136, 76, 80, 182, 95, 178)),
+        ("SPECIES_CALYREX_SHADOW", "ITEM_FOCUS_SASH", "ABILITY_AS_ONE_SHADOW_RIDER",
+         ["MOVE_ASTRAL_BARRAGE", "MOVE_PSYSHOCK", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (176, 94, 100, 217, 120, 222)),
+        ("SPECIES_MARSHADOW", "ITEM_LIFE_ORB", "ABILITY_TECHNICIAN",
+         ["MOVE_SPECTRAL_THIEF", "MOVE_CLOSE_COMBAT", "MOVE_SHADOW_SNEAK", "MOVE_PROTECT"], (166, 177, 100, 99, 110, 194)),
+        ("SPECIES_INDEEDEE_F", "ITEM_PSYCHIC_SEED", "ABILITY_PSYCHIC_SURGE",
+         ["MOVE_FOLLOW_ME", "MOVE_HELPING_HAND", "MOVE_TRICK_ROOM", "MOVE_PSYCHIC"], (177, 67, 117, 115, 131, 105)),
+        ("SPECIES_URSHIFU_RAPID_STRIKE", "ITEM_CHOICE_SCARF", "ABILITY_UNSEEN_FIST",
+         ["MOVE_SURGING_STRIKES", "MOVE_CLOSE_COMBAT", "MOVE_U_TURN", "MOVE_AQUA_JET"], (176, 200, 120, 74, 80, 149)),
+        ("SPECIES_INCINEROAR", "ITEM_SITRUS_BERRY", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_KNOCK_OFF", "MOVE_PARTING_SHOT"], (202, 136, 122, 90, 134, 80)),
+    ]
+    serena_tera = ["TYPE_GHOST", "TYPE_FAIRY", "TYPE_GHOST", "TYPE_FAIRY", "TYPE_WATER", "TYPE_GRASS"]
+    r22 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_serena, opp_mons=opp_standard, gimmicks=0x3F, hint=0x03, self_tera=serena_tera,
+    )
+    gp22 = r22["gimmickPlan"]
+    gengar_picked = 0 in r22["outIndices"]
+    check(
+        "22. Mega transformed performance ([26] Serena selects Gengar & sets recMegaSlot)",
+        gengar_picked and gp22["recMegaSlot"] == r22["outIndices"].index(0),
+        f"pick={format_names(r22['outIndices'], self_serena)} gp={gp22}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 23. 6-mon comparative Mega competition (NO OVERRIDES)
+    # -----------------------------------------------------------------------
+    opp_mega_comp = [
+        ("SPECIES_TYRANITAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_EXCADRILL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GARCHOMP", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GENGAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_AMOONGUSS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r23 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_mega_comp, no_overrides=True, gimmicks=0x3F,
+    )
+    gp23 = r23["gimmickPlan"]
+    check(
+        "23. 6-mon Mega competition selects Gengar over Excadrill/Garchomp (no overrides)",
+        gp23["oppPrimaryMegaIdx"] == 3,
+        f"oppPrimaryMegaIdx={gp23['oppPrimaryMegaIdx']} oppContextThreat={r23['oppContextThreat']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 24. Gigantamax marginal gain (self [27] Claude & opponent Charizard/Drednaw/Grimmsnarl)
+    # -----------------------------------------------------------------------
+    self_claude = [
+        ("SPECIES_LUCARIO", "ITEM_LUCARIONITE", "ABILITY_INNER_FOCUS",
+         ["MOVE_CLOSE_COMBAT", "MOVE_METEOR_MASH", "MOVE_BULLET_PUNCH", "MOVE_PROTECT"], (146, 162, 90, 121, 90, 156)),
+        ("SPECIES_LAPRAS", "ITEM_LIGHT_CLAY", "ABILITY_WATER_ABSORB",
+         ["MOVE_FREEZE_DRY", "MOVE_HYDRO_PUMP", "MOVE_THUNDER", "MOVE_PROTECT"], (237, 94, 100, 150, 116, 80)),
+        ("SPECIES_ZACIAN_CROWNED", "ITEM_RUSTED_SWORD", "ABILITY_INTREPID_SWORD",
+         ["MOVE_BEHEMOTH_BLADE", "MOVE_PLAY_ROUGH", "MOVE_SACRED_SWORD", "MOVE_PROTECT"], (168, 202, 135, 90, 135, 220)),
+        ("SPECIES_MIRAIDON", "ITEM_CHOICE_SPECS", "ABILITY_HADRON_ENGINE",
+         ["MOVE_ELECTRO_DRIFT", "MOVE_DRACO_METEOR", "MOVE_VOLT_SWITCH", "MOVE_DAZZLING_GLEAM"], (176, 94, 120, 187, 135, 205)),
+        ("SPECIES_RILLABOOM", "ITEM_ASSAULT_VEST", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_WOOD_HAMMER", "MOVE_GRASSY_GLIDE", "MOVE_U_TURN"], (207, 194, 110, 72, 91, 105)),
+        ("SPECIES_INCINEROAR", "ITEM_SITRUS_BERRY", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_KNOCK_OFF", "MOVE_PARTING_SHOT"], (202, 136, 122, 90, 134, 80)),
+    ]
+    claude_tera = ["TYPE_FIGHTING", "TYPE_WATER", "TYPE_FAIRY", "TYPE_ELECTRIC", "TYPE_FIRE", "TYPE_GRASS"]
+    claude_gflags = [0x00, 0x03, 0x00, 0x00, 0x00, 0x00]
+    r24a = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_claude, opp_mons=opp_standard, gimmicks=0x3F, hint=0x03,
+        self_tera=claude_tera, self_gflags=claude_gflags,
+    )
+    gp24a = r24a["gimmickPlan"]
+    check(
+        "24a. [27] Claude picks Lapras + Lucario with recDmaxSlot->Lapras & recMegaSlot->Lucario",
+        0 in r24a["outIndices"] and 1 in r24a["outIndices"]
+        and gp24a["recMegaSlot"] == r24a["outIndices"].index(0)
+        and gp24a["recDmaxSlot"] == r24a["outIndices"].index(1),
+        f"pick={format_names(r24a['outIndices'], self_claude)} gp={gp24a}",
+    )
+
+    opp_dmax_sun = [
+        ("SPECIES_TORKOAL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_CHARIZARD", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_STARAPTOR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_DREDNAW", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GRIMMSNARL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SCIZOR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    opp_dmax_nosun = [
+        ("SPECIES_HIPPOWDON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_DREDNAW", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GRIMMSNARL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_STARAPTOR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FERROTHORN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SCIZOR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r24b_sun = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_dmax_sun, no_overrides=True, gimmicks=0x3F,
+    )
+    r24b_nosun = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_dmax_nosun, no_overrides=True, gimmicks=0x3F,
+    )
+    check(
+        "24b. G-Max Solar Power Charizard wins oppPrimaryDmaxIdx; Drednaw/Grimmsnarl lose to sweeper",
+        r24b_sun["gimmickPlan"]["oppPrimaryDmaxIdx"] == 1
+        and r24b_nosun["gimmickPlan"]["oppPrimaryDmaxIdx"] == 3,
+        f"sun_dmax={r24b_sun['gimmickPlan']['oppPrimaryDmaxIdx']} nosun_dmax={r24b_nosun['gimmickPlan']['oppPrimaryDmaxIdx']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 25. First-principles 4-axis Tera deduction (NO OVERRIDES) + Arceus privacy
+    # -----------------------------------------------------------------------
+    opp_tera_ded = [
+        ("SPECIES_KORAIDON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_ARCEUS", "TYPE_FIRE", "TYPE_FIRE", 2),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLUTTER_MANE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_AMOONGUSS", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r25 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_tera_ded, no_overrides=True, gimmicks=0x3F,
+    )
+    pred_t = r25.get("oppPredTera", [[0, 0]] * 6)
+    kora_tera = pred_t[0]
+    incin_tera = pred_t[1]
+    arc_tera = pred_t[2]
+    incin_ok_types = {env["TYPE_BUG"], env["TYPE_GRASS"], env["TYPE_GHOST"]}
+    check(
+        "25. First-principles Tera deduction: Koraidon->FIRE, Incineroar->BUG/GRASS/GHOST, Arceus->[0,0]",
+        env["TYPE_FIRE"] in kora_tera
+        and any(t in incin_ok_types for t in incin_tera)
+        and arc_tera == [0, 0],
+        f"koraidon={kora_tera}(FIRE={env['TYPE_FIRE']}) incin={incin_tera}(ok={sorted(incin_ok_types)}) arceus={arc_tera}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 26. allowedGimmickMask = 0x01 (EXPLICIT + zero gimmicks) disables all plans
+    # -----------------------------------------------------------------------
+    r26_s = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_serena, opp_mons=opp_standard, gimmicks=0x01, hint=0x03, self_tera=serena_tera,
+    )
+    r26_c = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_claude, opp_mons=opp_standard, gimmicks=0x01, hint=0x03,
+        self_tera=claude_tera, self_gflags=claude_gflags,
+    )
+    none_fields = ("recMegaSlot", "recDmaxSlot", "recTeraSlot", "recZSlot",
+                   "oppPrimaryMegaIdx", "oppPrimaryDmaxIdx", "oppPrimaryTeraIdx")
+    all_none_s = all(r26_s["gimmickPlan"][k] == 255 for k in none_fields)
+    all_none_c = all(r26_c["gimmickPlan"][k] == 255 for k in none_fields)
+    check(
+        "26. allowedGimmickMask=0x01 disables all self & opponent gimmick plans",
+        all_none_s and all_none_c,
+        f"serena_gp={r26_s['gimmickPlan']} claude_gp={r26_c['gimmickPlan']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 27. High-power dual-lead tempo: Calyrex-Shadow + Zacian-Crowned lead vs slower non-TR team
+    # -----------------------------------------------------------------------
+    self_dual_carry = [
+        ("SPECIES_CALYREX_SHADOW", "ITEM_FOCUS_SASH", "ABILITY_AS_ONE_SHADOW_RIDER",
+         ["MOVE_ASTRAL_BARRAGE", "MOVE_PSYSHOCK", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (176, 94, 100, 217, 120, 222)),
+        ("SPECIES_ZACIAN_CROWNED", "ITEM_RUSTED_SWORD", "ABILITY_INTREPID_SWORD",
+         ["MOVE_BEHEMOTH_BLADE", "MOVE_PLAY_ROUGH", "MOVE_SACRED_SWORD", "MOVE_PROTECT"], (168, 202, 135, 90, 135, 220)),
+        ("SPECIES_TORNADUS", "ITEM_COVERT_CLOAK", "ABILITY_PRANKSTER",
+         ["MOVE_TAILWIND", "MOVE_BLEAKWIND_STORM", "MOVE_TAUNT", "MOVE_PROTECT"], (186, 121, 90, 145, 100, 179)),
+        ("SPECIES_INCINEROAR", "ITEM_SITRUS_BERRY", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_KNOCK_OFF", "MOVE_PARTING_SHOT"], (202, 136, 122, 90, 134, 80)),
+        ("SPECIES_RILLABOOM", "ITEM_ASSAULT_VEST", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_WOOD_HAMMER", "MOVE_GRASSY_GLIDE", "MOVE_U_TURN"], (207, 194, 110, 72, 91, 105)),
+        ("SPECIES_URSHIFU_RAPID_STRIKE", "ITEM_CHOICE_SCARF", "ABILITY_UNSEEN_FIST",
+         ["MOVE_SURGING_STRIKES", "MOVE_CLOSE_COMBAT", "MOVE_U_TURN", "MOVE_AQUA_JET"], (176, 200, 120, 74, 80, 149)),
+    ]
+    opp_slow_non_tr = [
+        ("SPECIES_GASTRODON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLORGES", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MUDSDALE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_TOGEKISS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_ARCANINE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r27 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_dual_carry, opp_mons=opp_slow_non_tr, gimmicks=0x3F,
+    )
+    check(
+        "27. High-power dual lead tempo leads Calyrex-Shadow + Zacian-Crowned",
+        set(r27["outIndices"][:2]) == {0, 1},
+        f"pick={format_names(r27['outIndices'], self_dual_carry)} top3={r27['topSelfPlans'][:3]}",
     )
 
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")

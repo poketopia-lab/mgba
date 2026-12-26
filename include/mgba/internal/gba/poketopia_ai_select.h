@@ -504,6 +504,7 @@ struct PoketopiaAiSelectResult {
 	int32_t oppContextThreat[POKE_AI_MAX_PARTY];
 	int32_t oppComplementScore[POKE_AI_MAX_PARTY];
 	uint16_t oppPrimaryAbility[POKE_AI_MAX_PARTY];
+	uint8_t oppPredTera[POKE_AI_MAX_PARTY][2];
 	uint8_t oppTopPlanCount;
 	struct PoketopiaAiOppPlanSummary oppTopPlans[POKE_AI_MAX_OPP_TOP_K];
 	uint8_t rankedSelfPlanCount;

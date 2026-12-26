@@ -57,8 +57,19 @@ class MonSpec:
     nature: str
     tera_type: str
     zero_spe_iv: bool
+    dynamax_level: int
+    gmax_factor: bool
     ev_steps: tuple[int, int, int, int, int, int]
     moves: tuple[str, str, str, str]
+
+    @property
+    def gimmick_flags(self) -> int:
+        flags = 0
+        if self.gmax_factor:
+            flags |= 0x01  # POKE_AI_SELF_GFLAG_GIGANTAMAX
+        if self.dynamax_level > 0:
+            flags |= 0x02  # POKE_AI_SELF_GFLAG_CAN_DYNAMAX
+        return flags
 
 
 @dataclass
@@ -68,12 +79,13 @@ class Roster:
     archetype: str
     ai_style: str
     doubles_core_count: int
+    allowed_gimmick_mask: int
     members: list[MonSpec]
 
 
 MON_RE = re.compile(
     r"\{\s*(SPECIES_[A-Z0-9_]+)\s*,\s*(ITEM_[A-Z0-9_]+)\s*,\s*(\d+)\s*,\s*(NATURE_[A-Z0-9_]+)\s*,\s*"
-    r"(TYPE_[A-Z0-9_]+)\s*,\s*(TRUE|FALSE)\s*,\s*\d+\s*,\s*(?:TRUE|FALSE)\s*,\s*(?:TRUE|FALSE)\s*,\s*"
+    r"(TYPE_[A-Z0-9_]+)\s*,\s*(TRUE|FALSE)\s*,\s*(\d+)\s*,\s*(TRUE|FALSE)\s*,\s*(?:TRUE|FALSE)\s*,\s*"
     r"\{\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\}\s*,\s*"
     r"\{\s*(MOVE_[A-Z0-9_]+)\s*,\s*(MOVE_[A-Z0-9_]+)\s*,\s*(MOVE_[A-Z0-9_]+)\s*,\s*(MOVE_[A-Z0-9_]+)\s*\}\s*\}"
 )
@@ -122,8 +134,10 @@ def parse_rosters_from_colosseum(col_c_path: Path) -> tuple[list[Roster], list[R
                         nature=m.group(4),
                         tera_type=m.group(5),
                         zero_spe_iv=(m.group(6) == "TRUE"),
-                        ev_steps=tuple(int(m.group(k)) for k in range(7, 13)),
-                        moves=tuple(m.group(k) for k in range(13, 17)),
+                        dynamax_level=int(m.group(7)),
+                        gmax_factor=(m.group(8) == "TRUE"),
+                        ev_steps=tuple(int(m.group(k)) for k in range(9, 15)),
+                        moves=tuple(m.group(k) for k in range(15, 19)),
                     )
                 )
             if len(mons) != 6:
@@ -132,6 +146,15 @@ def parse_rosters_from_colosseum(col_c_path: Path) -> tuple[list[Roster], list[R
             arch_m = re.search(r'\.(?:archetypeUtf8|themeUtf8)\s*=\s*"([^"]+)"', hdr)
             style_m = re.search(r"\.aiStyle\s*=\s*(CUSTOM_COLOSSEUM_AI_[A-Z0-9_]+)", hdr)
             core_m = re.search(r"\.doublesCoreCount\s*=\s*(\d+)", hdr)
+            # Match real Colosseum cup gimmick rules with EXPLICIT bit (0x01) set:
+            # Gate/Factory/Castle=TERA_ONLY (0x21), Sunset=NONE (0x01), Starview/Unrestricted=ALL (0x3F).
+            idx0 = i - 1
+            if group == "Regular":
+                gmask = 0x3F if idx0 >= 20 else 0x21
+            elif group in ("Leader", "MasterLeader"):
+                gmask = (0x21, 0x01, 0x21, 0x21, 0x3F)[idx0] if idx0 < 5 else 0x3F
+            else:
+                gmask = 0x3F
             out.append(
                 Roster(
                     group=group,
@@ -139,6 +162,7 @@ def parse_rosters_from_colosseum(col_c_path: Path) -> tuple[list[Roster], list[R
                     archetype=arch_m.group(1) if arch_m else "",
                     ai_style=style_m.group(1) if style_m else ("RENTAL" if is_rental else "UNKNOWN"),
                     doubles_core_count=int(core_m.group(1)) if core_m else 0,
+                    allowed_gimmick_mask=gmask,
                     members=mons,
                 )
             )
@@ -228,6 +252,7 @@ def run_batch(
             lines.append(f"FORMAT {fmt_id}")
             lines.append(f"PICK {pick}")
             lines.append(f"HINT {hint:x}")
+            lines.append(f"GIMMICKS {opp_roster.allowed_gimmick_mask:x}")
             lines.append("ACE 0")
             for m in opp_roster.members:
                 sid = env[m.species]
@@ -238,7 +263,7 @@ def run_batch(
                 mids = [env[mv] for mv in m.moves]
                 lines.append(
                     f"SELF {sid} {iid} {ab_id} {mids[0]} {mids[1]} {mids[2]} {mids[3]} "
-                    f"{env[m.tera_type]} 50 {st[0]} {st[1]} {st[2]} {st[3]} {st[4]} {st[5]}"
+                    f"{env[m.tera_type]} 50 {st[0]} {st[1]} {st[2]} {st[3]} {st[4]} {st[5]} {m.gimmick_flags:x}"
                 )
             for pm in player_roster.members:
                 psid = env[pm.species]
