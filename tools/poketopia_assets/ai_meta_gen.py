@@ -78,6 +78,8 @@ MFLAG_RAGE_FIST          = 1 << 38
 MFLAG_EXPANDING_FORCE    = 1 << 39
 MFLAG_HITS_ALLY          = 1 << 40
 MFLAG_STORED_POWER       = 1 << 41
+MFLAG_BODY_PRESS         = 1 << 42
+MFLAG_FOUL_PLAY          = 1 << 43
 
 # Move target categories (uint8_t)
 MTARGET_SINGLE_FOE    = 0
@@ -1076,6 +1078,10 @@ def classify_move_flags(
         flags |= MFLAG_HITS_ALLY
     if enum_name in MOVES_STORED_POWER:
         flags |= MFLAG_STORED_POWER
+    if has_tok("EFFECT_BODY_PRESS") or enum_name == "MOVE_BODY_PRESS":
+        flags |= MFLAG_BODY_PRESS
+    if has_tok("EFFECT_FOUL_PLAY") or enum_name == "MOVE_FOUL_PLAY":
+        flags |= MFLAG_FOUL_PLAY
 
     # Weakness-Policy self-trigger candidate: damages ally (single or spread) with controlled power.
     if category != cat_status and not (flags & MFLAG_FAKE_OUT):

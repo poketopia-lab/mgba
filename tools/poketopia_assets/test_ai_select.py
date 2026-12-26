@@ -635,6 +635,175 @@ def main() -> int:
         f"lapras={lapras_gm} charizard={charizard_gm} urshifu_ss={urshifu_gm}",
     )
 
+    # -----------------------------------------------------------------------
+    # 20. Type-intrinsic immunities (NO OVERRIDES):
+    #     Dark vs Prankster, Grass vs Spore/Rage Powder, Ghost vs Fake Out & Shadow Tag
+    # -----------------------------------------------------------------------
+    opp_intrinsic = [
+        ("SPECIES_WHIMSICOTT", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_AMOONGUSS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GOTHITELLE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    shared_neutral_moves = ["MOVE_ROCK_TOMB", "MOVE_ANCIENT_POWER", "MOVE_DRAGON_PULSE", "MOVE_PROTECT"]
+    shared_stats = (180, 120, 110, 120, 110, 110)
+    self_intrinsic = [
+        ("SPECIES_UMBREON", "ITEM_SITRUS_BERRY", "ABILITY_SYNCHRONIZE", shared_neutral_moves, shared_stats),     # Dark
+        ("SPECIES_LEAFEON", "ITEM_SITRUS_BERRY", "ABILITY_LEAF_GUARD", shared_neutral_moves, shared_stats),      # Grass
+        ("SPECIES_DUSKNOIR", "ITEM_SITRUS_BERRY", "ABILITY_PRESSURE", shared_neutral_moves, shared_stats),       # Ghost
+        ("SPECIES_MILTANK", "ITEM_SITRUS_BERRY", "ABILITY_SCRAPPY", shared_neutral_moves, shared_stats),         # Normal
+        ("SPECIES_GLACEON", "ITEM_SITRUS_BERRY", "ABILITY_SNOW_CLOAK", shared_neutral_moves, shared_stats),      # Ice
+        ("SPECIES_MUSHARNA", "ITEM_SITRUS_BERRY", "ABILITY_SYNCHRONIZE", shared_neutral_moves, shared_stats),    # Psychic
+    ]
+    r20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_intrinsic, opp_mons=opp_intrinsic, no_overrides=True,
+    )
+    picked_set_20 = set(r20["outIndices"])
+    check(
+        "20. Type-intrinsic immunities (no overrides) Dark+Grass+Ghost preferred",
+        {0, 1, 2}.issubset(picked_set_20),
+        f"pick={format_names(r20['outIndices'], self_intrinsic)} "
+        f"def={r20['topSelfPlans'][0]['defense']} lead={r20['topSelfPlans'][0]['lead']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 21. Contextual ability priority, Body Press, Foul Play, Snow/Sand defense (NO OVERRIDES)
+    # -----------------------------------------------------------------------
+    opp_sand_exca = [
+        ("SPECIES_TYRANITAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_EXCADRILL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_STARAPTOR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FERROTHORN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GASTRODON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SCIZOR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    opp_nosand_exca = [
+        ("SPECIES_STARAPTOR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_EXCADRILL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RAMPARDOS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FERROTHORN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GASTRODON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SCIZOR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r21a_sand = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_type_comp, opp_mons=opp_sand_exca, no_overrides=True,
+    )
+    r21a_nosand = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_type_comp, opp_mons=opp_nosand_exca, no_overrides=True,
+    )
+    exca_diff = r21a_sand["oppContextThreat"][1] - r21a_nosand["oppContextThreat"][1]
+    check(
+        "21a. Sand context boosts Excadrill threat significantly (no overrides)",
+        exca_diff >= 45,
+        f"sand={r21a_sand['oppContextThreat'][1]} nosand={r21a_nosand['oppContextThreat'][1]} diff={exca_diff}",
+    )
+
+    opp_sun_whim = [
+        ("SPECIES_TORKOAL", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_WHIMSICOTT", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_CHARIZARD", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLUTTER_MANE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r21b = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_sun_whim, no_overrides=True,
+    )
+    t_whim = r21b["oppContextThreat"][1]
+    t_char = r21b["oppContextThreat"][2]
+    t_flut = r21b["oppContextThreat"][3]
+    check(
+        "21b. Torkoal+Whimsicott keeps Whimsicott below Charizard & Flutter Mane (no overrides)",
+        t_whim < t_char and t_whim < t_flut,
+        f"whimsicott={t_whim} charizard={t_char} flutter_mane={t_flut}",
+    )
+
+    opp_fighting_weak = [
+        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_BLISSEY", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_UMBREON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_TYRANITAR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    self_orthworm_bp = [
+        ("SPECIES_ORTHWORM", "ITEM_LEFTOVERS", "ABILITY_EARTH_EATER",
+         ["MOVE_BODY_PRESS", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (177, 80, 210, 60, 75, 85)),
+    ]
+    self_orthworm_ss = [
+        ("SPECIES_ORTHWORM", "ITEM_LEFTOVERS", "ABILITY_EARTH_EATER",
+         ["MOVE_SACRED_SWORD", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (177, 80, 210, 60, 75, 85)),
+    ]
+    r21c_bp = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_orthworm_bp, opp_mons=opp_fighting_weak, no_overrides=True,
+    )
+    r21c_ss = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_orthworm_ss, opp_mons=opp_fighting_weak, no_overrides=True,
+    )
+    bp_lead = r21c_bp["topSelfPlans"][0]["lead"]
+    ss_lead = r21c_ss["topSelfPlans"][0]["lead"]
+    bp_off = r21c_bp["topSelfPlans"][0]["offense"]
+    ss_off = r21c_ss["topSelfPlans"][0]["offense"]
+    check(
+        "21c. Body Press Orthworm outperforms higher-BP Atk fighting move via Def",
+        bp_lead > ss_lead + 50 and bp_off > ss_off,
+        f"bp_lead={bp_lead} ss_lead={ss_lead} bp_off={bp_off} ss_off={ss_off}",
+    )
+
+    opp_high_atk = [
+        ("SPECIES_RAMPARDOS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_METAGROSS", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    self_foul_play = [
+        ("SPECIES_UMBREON", "ITEM_LEFTOVERS", "ABILITY_SYNCHRONIZE",
+         ["MOVE_FOUL_PLAY", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (202, 76, 178, 72, 151, 85)),
+    ]
+    self_dark_atk = [
+        ("SPECIES_UMBREON", "ITEM_LEFTOVERS", "ABILITY_SYNCHRONIZE",
+         ["MOVE_NIGHT_SLASH", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (202, 76, 178, 72, 151, 85)),
+    ]
+    r21d_fp = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_foul_play, opp_mons=opp_high_atk, no_overrides=True,
+    )
+    r21d_ns = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_dark_atk, opp_mons=opp_high_atk, no_overrides=True,
+    )
+    fp_lead = r21d_fp["topSelfPlans"][0]["lead"]
+    ns_lead = r21d_ns["topSelfPlans"][0]["lead"]
+    check(
+        "21d. Foul Play Umbreon uses opponent Attack instead of own low Attack",
+        fp_lead > ns_lead + 50,
+        f"fp_lead={fp_lead} ns_lead={ns_lead}",
+    )
+
+    # Hidden-type Arceus under Snow + Sand setters must never leak type defense bonuses.
+    self_weather_arceus_check = [
+        ("SPECIES_NINETALES_ALOLA", "ITEM_LIGHT_CLAY", "ABILITY_SNOW_WARNING",
+         ["MOVE_BLIZZARD", "MOVE_MOONBLAST", "MOVE_PROTECT", "MOVE_AURORA_VEIL"], (149, 78, 95, 133, 120, 177)),
+        ("SPECIES_TYRANITAR", "ITEM_ASSAULT_VEST", "ABILITY_SAND_STREAM",
+         ["MOVE_ROCK_SLIDE", "MOVE_CRUNCH", "MOVE_LOW_KICK", "MOVE_PROTECT"], (207, 186, 130, 103, 120, 81)),
+        ("SPECIES_BAXCALIBUR", "ITEM_LOADED_DICE", "ABILITY_THERMAL_EXCHANGE",
+         ["MOVE_ICICLE_SPEAR", "MOVE_GLAIVE_RUSH", "MOVE_EARTHQUAKE", "MOVE_PROTECT"], (191, 197, 112, 85, 106, 152)),
+        ("SPECIES_FLUTTER_MANE", "ITEM_FOCUS_SASH", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_MOONBLAST", "MOVE_SHADOW_BALL", "MOVE_PROTECT", "MOVE_DAZZLING_GLEAM"], (131, 67, 75, 187, 155, 205)),
+    ]
+    opp_arceus_ice = [("SPECIES_ARCEUS", "TYPE_ICE", "TYPE_ICE", 2), ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0)]
+    opp_arceus_rock = [("SPECIES_ARCEUS", "TYPE_ROCK", "TYPE_ROCK", 2), ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0)]
+    r21e_ice = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_weather_arceus_check, opp_mons=opp_arceus_ice)
+    r21e_rock = run_scenario(cli_bin, assets_dir, env, fmt="doubles", pick=4, self_mons=self_weather_arceus_check, opp_mons=opp_arceus_rock)
+    check(
+        "21e. Hidden-type Arceus under Snow/Sand never leaks type defenses",
+        r21e_ice["outIndices"] == r21e_rock["outIndices"]
+        and r21e_ice["topSelfPlans"][0]["final"] == r21e_rock["topSelfPlans"][0]["final"],
+        f"ice={r21e_ice['topSelfPlans'][0]['final']} rock={r21e_rock['topSelfPlans'][0]['final']}",
+    )
+
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
     return 0 if failed == 0 else 1
 

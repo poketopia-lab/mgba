@@ -113,6 +113,8 @@ extern "C" {
 #define POKE_AI_MFLAG_EXPANDING_FORCE    (1ULL << 39)
 #define POKE_AI_MFLAG_HITS_ALLY          (1ULL << 40)
 #define POKE_AI_MFLAG_STORED_POWER       (1ULL << 41)
+#define POKE_AI_MFLAG_BODY_PRESS         (1ULL << 42)
+#define POKE_AI_MFLAG_FOUL_PLAY          (1ULL << 43)
 
 /* Ability flags (uint64_t) */
 #define POKE_AI_AFLAG_INTIMIDATE          (1ULL << 0)
