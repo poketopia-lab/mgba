@@ -42,6 +42,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_BOX_UI_MAGIC        0x44545048u /* "HPTD" */
 #define POKE_EXT_QUEST_UI_MAGIC      0x45545048u /* "HPTE" */
 #define POKE_EXT_QUEST_TOAST_MAGIC   0x46545048u /* "HPTF" */
+#define POKE_EXT_BATTLE_MSG_MAGIC    0x47545048u /* "HPTG" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -58,6 +59,9 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_AI_SELECT_V1     0x000Bu
 #define POKE_EXT_CMD_HOME_V1          0x000Cu
 #define POKE_EXT_CMD_BOX_UI_V1        0x000Du
+#define POKE_EXT_CMD_QUEST_UI_V1      0x000Eu
+#define POKE_EXT_CMD_QUEST_TOAST_V1   0x000Fu
+#define POKE_EXT_CMD_BATTLE_MSG_V1    0x0010u
 #define POKE_EXT_CMD_QUEST_UI_V1      0x000Eu
 #define POKE_EXT_CMD_QUEST_TOAST_V1   0x000Fu
 
@@ -1637,11 +1641,111 @@ struct PoketopiaQuestToastItem {
 	uint16_t totalActiveQuests;
 };
 
+/* -------------------------------------------------------------------------
+ * HPTG v1 (0x0010, 464 B): Non-modal 720x480 HD Japanese Battle Message Box
+ * ------------------------------------------------------------------------- */
+
+#define POKE_BMSG_FLAG_IS_DOUBLES     (1u << 0)
+#define POKE_BMSG_FLAG_IS_WILD        (1u << 1)
+#define POKE_BMSG_FLAG_IS_COLOSSEUM   (1u << 2)
+#define POKE_BMSG_FLAG_WAITING_KEY    (1u << 3)
+#define POKE_BMSG_FLAG_INSTANT_SPEED  (1u << 4)
+#define POKE_BMSG_FLAG_IS_LINK        (1u << 5)
+#define POKE_BMSG_FLAG_FALLBACK_ONLY  (1u << 6)
+
+#define POKE_BMSG_MON_PRESENT         (1u << 0)
+#define POKE_BMSG_MON_IS_OPPONENT     (1u << 1)
+#define POKE_BMSG_MON_IS_WILD         (1u << 2)
+#define POKE_BMSG_MON_HAS_CUSTOM_NICK (1u << 3)
+
+#define POKE_BMSG_EFF_NONE            0u
+#define POKE_BMSG_EFF_SUPER_2X        1u
+#define POKE_BMSG_EFF_SUPER_4X        2u
+#define POKE_BMSG_EFF_NVE_HALF        3u
+#define POKE_BMSG_EFF_NVE_QUARTER     4u
+
+#define POKE_BMSG_BUFF_NONE           0u
+#define POKE_BMSG_BUFF_STRING         1u
+#define POKE_BMSG_BUFF_NUMBER         2u
+#define POKE_BMSG_BUFF_MOVE           3u
+#define POKE_BMSG_BUFF_TYPE           4u
+#define POKE_BMSG_BUFF_MON_PREFIX     5u
+#define POKE_BMSG_BUFF_MON_PLAIN      6u
+#define POKE_BMSG_BUFF_STAT           7u
+#define POKE_BMSG_BUFF_SPECIES        8u
+#define POKE_BMSG_BUFF_FLAVOR         9u
+#define POKE_BMSG_BUFF_ABILITY        10u
+#define POKE_BMSG_BUFF_ITEM           11u
+#define POKE_BMSG_BUFF_STATUS         12u
+#define POKE_BMSG_BUFF_RAW_TEXT       13u
+
+#define POKE_BATTLE_LOG_CAP           32u
+
+struct PoketopiaBattleMsgMon {
+	uint16_t species;
+	uint8_t sideFlags;
+	uint8_t reserved;
+	uint8_t nickUtf8[20];
+};
+
+struct PoketopiaBattleMsgBuff {
+	uint8_t kind;
+	uint8_t flags;
+	uint16_t val0;
+	int32_t numVal;
+	uint8_t textUtf8[24];
+};
+
+struct PoketopiaBattleMsgPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint8_t visible;
+	uint8_t flags;
+	uint8_t textSpeed;
+	uint8_t effTier;
+	uint16_t stringId;
+	uint16_t subVariant;
+	uint8_t atkSlot;
+	uint8_t defSlot;
+	uint8_t effSlot;
+	uint8_t scrSlot;
+	uint8_t msgSlot;
+	uint8_t moveType;
+	uint16_t currentMove;
+	uint16_t lastMove;
+	uint16_t lastItem;
+
+	uint16_t lastAbility;
+	uint16_t battlerAbilities[4];
+	uint16_t trainer1Class;
+	uint16_t trainer2Class;
+	uint16_t partnerClass;
+
+	struct PoketopiaBattleMsgMon battlers[4];
+	struct PoketopiaBattleMsgBuff buffs[3];
+
+	uint8_t trainer1Utf8[32];
+	uint8_t trainer2Utf8[24];
+	uint8_t playerUtf8[20];
+	uint8_t fallbackAscii[136];
+	uint8_t pageIndex;
+	uint8_t totalPages;
+	uint8_t reserved[10];
+};
+
+static_assert(sizeof(struct PoketopiaBattleMsgMon) == 24, "PoketopiaBattleMsgMon ABI size must be 24 B");
+static_assert(sizeof(struct PoketopiaBattleMsgBuff) == 32, "PoketopiaBattleMsgBuff ABI size must be 32 B");
+static_assert(sizeof(struct PoketopiaBattleMsgPacket) == 464, "PoketopiaBattleMsgPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
 	bool liveHudActive;
 	bool battleUiActive;
+	bool battleMsgActive;
 	bool dirty;
 	bool fontChecked;
 	bool aiSelectDbChecked;
@@ -1667,6 +1771,13 @@ struct GBAPoketopiaExt {
 	struct PoketopiaBoxUiPacket boxUiPacket;
 	struct PoketopiaQuestUiPacket questUiPacket;
 	struct PoketopiaQuestToastPacket questToastPacket;
+	struct PoketopiaBattleMsgPacket battleMsgPacket;
+	char battleMsgRenderedUtf8[256];
+	uint16_t battleMsgRevealChars;
+	uint8_t battleMsgFrameTick;
+	uint8_t battleLogHead;
+	uint8_t battleLogCount;
+	char battleLog[POKE_BATTLE_LOG_CAP][160];
 	struct PoketopiaQuestToastItem questToastQueue[POKE_QUEST_TOAST_QUEUE_CAP];
 	uint8_t questToastHead;
 	uint8_t questToastTail;

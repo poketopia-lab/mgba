@@ -226,6 +226,17 @@ struct PoketopiaSpriteCacheEntry {
 	struct mImage* image;
 };
 
+#define POKE_BSTR_TABLE_CAP    768u
+#define POKE_BSTR_VARIANT_CAP  128u
+#define POKE_BSTR_CLASS_CAP    128u
+
+struct PoketopiaBattleStringsTable {
+	char* table[POKE_BSTR_TABLE_CAP];
+	char* variants[POKE_BSTR_VARIANT_CAP];
+	char* trainerClasses[POKE_BSTR_CLASS_CAP];
+	bool loaded;
+};
+
 struct PoketopiaAssetStore {
 	bool initialized;
 	char assetsDir[512];
@@ -236,6 +247,7 @@ struct PoketopiaAssetStore {
 	struct PoketopiaMoveMeta moveMeta[POKE_MOVE_META_CAPACITY];
 	struct PoketopiaMoveDetailTable moveDetails;
 	struct PoketopiaQuestMeta questMeta[POKE_QUEST_META_CAPACITY];
+	struct PoketopiaBattleStringsTable battleStrings;
 	struct PoketopiaSpriteCacheEntry cache[POKE_SPRITE_CACHE_SIZE];
 	struct PoketopiaUiSpriteSlot uiSprites[POKE_UI_ASSET_COUNT];
 	uint64_t cacheTick;
@@ -801,6 +813,69 @@ static const struct PoketopiaQuestMeta* LookupQuestMeta(const struct PoketopiaAs
 	return &store->questMeta[questId];
 }
 
+static void FreeBattleStringsTable(struct PoketopiaAssetStore* store) {
+	if (!store) {
+		return;
+	}
+	struct PoketopiaBattleStringsTable* bt = &store->battleStrings;
+	for (unsigned i = 0; i < POKE_BSTR_TABLE_CAP; ++i) {
+		free(bt->table[i]);
+		bt->table[i] = NULL;
+	}
+	for (unsigned i = 0; i < POKE_BSTR_VARIANT_CAP; ++i) {
+		free(bt->variants[i]);
+		bt->variants[i] = NULL;
+	}
+	for (unsigned i = 0; i < POKE_BSTR_CLASS_CAP; ++i) {
+		free(bt->trainerClasses[i]);
+		bt->trainerClasses[i] = NULL;
+	}
+	bt->loaded = false;
+}
+
+static void LoadBattleStringsTsv(struct PoketopiaAssetStore* store) {
+	if (!store || !store->assetsDir[0]) {
+		return;
+	}
+	char path[640];
+	snprintf(path, sizeof(path), "%s/battle_strings_ja.tsv", store->assetsDir);
+	FILE* f = fopen(path, "rb");
+	if (!f) {
+		return;
+	}
+	char line[512];
+	while (fgets(line, sizeof(line), f)) {
+		size_t len = strlen(line);
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+			line[--len] = '\0';
+		}
+		if (len < 2 || strcmp(line, "key\ttext") == 0) {
+			continue;
+		}
+		char* tab = strchr(line, '\t');
+		if (!tab) {
+			continue;
+		}
+		*tab = '\0';
+		const char* key = line;
+		const char* text = tab + 1;
+		char prefix = key[0];
+		unsigned long idx = strtoul(key + 1, NULL, 10);
+		if (prefix == 'S' && idx < POKE_BSTR_TABLE_CAP) {
+			free(store->battleStrings.table[idx]);
+			store->battleStrings.table[idx] = DupStringLen(text, strlen(text));
+		} else if (prefix == 'V' && idx < POKE_BSTR_VARIANT_CAP) {
+			free(store->battleStrings.variants[idx]);
+			store->battleStrings.variants[idx] = DupStringLen(text, strlen(text));
+		} else if (prefix == 'C' && idx < POKE_BSTR_CLASS_CAP) {
+			free(store->battleStrings.trainerClasses[idx]);
+			store->battleStrings.trainerClasses[idx] = DupStringLen(text, strlen(text));
+		}
+	}
+	store->battleStrings.loaded = true;
+	fclose(f);
+}
+
 static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 	if (!ext->assets) {
 		ext->assets = calloc(1, sizeof(*ext->assets));
@@ -822,6 +897,7 @@ static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 		LoadMoveMetaTsv(store);
 		LoadMoveDetailTsv(store);
 		LoadQuestMetaTsv(store);
+		LoadBattleStringsTsv(store);
 	}
 }
 
@@ -836,6 +912,7 @@ static void DestroyAssets(struct GBAPoketopiaExt* ext) {
 	FreeNameTable(&store->moveNames);
 	FreeMoveDetailTable(&store->moveDetails);
 	FreeQuestMetaTable(store);
+	FreeBattleStringsTable(store);
 	for (size_t i = 0; i < POKE_SPRITE_CACHE_SIZE; ++i) {
 		if (store->cache[i].image) {
 			mImageDestroy(store->cache[i].image);
@@ -2516,6 +2593,433 @@ static bool SnapshotQuestToastPacketFromEwram(struct GBA* gba, struct GBAPoketop
 	return true;
 }
 
+static void AppendUtf8Str(char* dst, size_t dstCap, size_t* ioPos, const char* src) {
+	if (!dst || !ioPos || !src || *ioPos >= dstCap - 1u) {
+		return;
+	}
+	while (*src && *ioPos + 1u < dstCap) {
+		dst[(*ioPos)++] = *src++;
+	}
+	dst[*ioPos] = '\0';
+}
+
+static void FormatBattleMsgMon(
+	const struct PoketopiaAssetStore* store,
+	uint16_t species,
+	uint8_t sideFlags,
+	const uint8_t* nickUtf8,
+	bool includePrefix,
+	char* outBuf,
+	size_t outCap) {
+	size_t pos = 0;
+	outBuf[0] = '\0';
+	if (includePrefix && (sideFlags & POKE_BMSG_MON_IS_OPPONENT)) {
+		if (sideFlags & POKE_BMSG_MON_IS_WILD) {
+			AppendUtf8Str(outBuf, outCap, &pos, "野生の ");
+		} else {
+			AppendUtf8Str(outBuf, outCap, &pos, "相手の ");
+		}
+	}
+	if ((sideFlags & POKE_BMSG_MON_HAS_CUSTOM_NICK) && nickUtf8 && nickUtf8[0]) {
+		AppendUtf8Str(outBuf, outCap, &pos, (const char*) nickUtf8);
+		return;
+	}
+	if (species > 0) {
+		char fb[32];
+		const char* name = LookupName(
+			store ? &store->speciesNames : NULL,
+			sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			species, fb, sizeof(fb), "ポケモン");
+		AppendUtf8Str(outBuf, outCap, &pos, name);
+	} else {
+		AppendUtf8Str(outBuf, outCap, &pos, "ポケモン");
+	}
+}
+
+static void FormatBattleMsgBuff(
+	const struct PoketopiaAssetStore* store,
+	const struct PoketopiaBattleMsgBuff* b,
+	char* outBuf,
+	size_t outCap) {
+	static const char* const sStatJa[8] = {
+		"HP", "攻撃", "防御", "素早さ", "特攻", "特防", "命中率", "回避率"
+	};
+	static const char* const sFlavorJa[5] = {
+		"からい", "しぶい", "あまい", "にがい", "すっぱい"
+	};
+	static const char* const sStatusJa[7] = {
+		"", "毒", "まひ", "眠り", "やけど", "氷", "しもやけ"
+	};
+
+	outBuf[0] = '\0';
+	if (!b) {
+		return;
+	}
+	char fb[32];
+	switch (b->kind) {
+	case POKE_BMSG_BUFF_STRING:
+		if (store && b->val0 < POKE_BSTR_TABLE_CAP && store->battleStrings.table[b->val0]) {
+			snprintf(outBuf, outCap, "%s", store->battleStrings.table[b->val0]);
+		}
+		break;
+	case POKE_BMSG_BUFF_NUMBER:
+		snprintf(outBuf, outCap, "%d", (int) b->numVal);
+		break;
+	case POKE_BMSG_BUFF_MOVE: {
+		const char* mv = LookupName(store ? &store->moveNames : NULL, NULL, 0, b->val0, fb, sizeof(fb), "技");
+		snprintf(outBuf, outCap, "%s", mv);
+		break;
+	}
+	case POKE_BMSG_BUFF_TYPE: {
+		const char* tp = (b->val0 < 21u) ? sTypes[b->val0].name : "ノーマル";
+		snprintf(outBuf, outCap, "%s", tp);
+		break;
+	}
+	case POKE_BMSG_BUFF_MON_PREFIX:
+		FormatBattleMsgMon(store, b->val0, b->flags, b->textUtf8, true, outBuf, outCap);
+		break;
+	case POKE_BMSG_BUFF_MON_PLAIN:
+		FormatBattleMsgMon(store, b->val0, b->flags, b->textUtf8, false, outBuf, outCap);
+		break;
+	case POKE_BMSG_BUFF_STAT:
+		snprintf(outBuf, outCap, "%s", (b->val0 < 8u) ? sStatJa[b->val0] : "能力");
+		break;
+	case POKE_BMSG_BUFF_SPECIES: {
+		const char* sp = LookupName(
+			store ? &store->speciesNames : NULL,
+			sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			b->val0, fb, sizeof(fb), "ポケモン");
+		snprintf(outBuf, outCap, "%s", sp);
+		break;
+	}
+	case POKE_BMSG_BUFF_FLAVOR:
+		snprintf(outBuf, outCap, "%s", (b->val0 < 5u) ? sFlavorJa[b->val0] : "味");
+		break;
+	case POKE_BMSG_BUFF_ABILITY: {
+		const char* ab = LookupName(
+			store ? &store->abilityNames : NULL,
+			sAbilityNamesFallback,
+			sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+			b->val0, fb, sizeof(fb), "特性");
+		snprintf(outBuf, outCap, "%s", ab);
+		break;
+	}
+	case POKE_BMSG_BUFF_ITEM: {
+		const char* it = LookupName(store ? &store->itemNames : NULL, NULL, 0, b->val0, fb, sizeof(fb), "道具");
+		snprintf(outBuf, outCap, "%s", it);
+		break;
+	}
+	case POKE_BMSG_BUFF_STATUS:
+		snprintf(outBuf, outCap, "%s", (b->val0 < 7u) ? sStatusJa[b->val0] : "状態異常");
+		break;
+	case POKE_BMSG_BUFF_RAW_TEXT:
+		if (b->textUtf8[0]) {
+			snprintf(outBuf, outCap, "%s", (const char*) b->textUtf8);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+static void FormatBattleMsgTrainer(
+	const struct PoketopiaAssetStore* store,
+	uint16_t classId,
+	const uint8_t* nameUtf8,
+	bool isColosseum,
+	char* outBuf,
+	size_t outCap) {
+	outBuf[0] = '\0';
+	const char* name = (nameUtf8 && nameUtf8[0]) ? (const char*) nameUtf8 : "トレーナー";
+	if (isColosseum) {
+		snprintf(outBuf, outCap, "%s", name);
+		return;
+	}
+	const char* cls = (store && classId < POKE_BSTR_CLASS_CAP) ? store->battleStrings.trainerClasses[classId] : NULL;
+	if (cls && cls[0]) {
+		snprintf(outBuf, outCap, "%s %s", cls, name);
+	} else {
+		snprintf(outBuf, outCap, "%s", name);
+	}
+}
+
+static void ExpandBattleMsgUtf8(
+	const struct PoketopiaAssetStore* store,
+	const struct PoketopiaBattleMsgPacket* pkt,
+	char* outBuf,
+	size_t outCap) {
+	outBuf[0] = '\0';
+	if (!pkt || outCap == 0) {
+		return;
+	}
+	const char* tmpl = NULL;
+	const struct PoketopiaBattleStringsTable* bt = (store && store->battleStrings.loaded) ? &store->battleStrings : NULL;
+
+	if ((pkt->flags & POKE_BMSG_FLAG_FALLBACK_ONLY) != 0u || !bt) {
+		snprintf(outBuf, outCap, "%s", (const char*) pkt->fallbackAscii);
+		return;
+	}
+
+	if (pkt->stringId == 8u && (pkt->flags & POKE_BMSG_FLAG_IS_COLOSSEUM) != 0u) {
+		snprintf(outBuf, outCap, "良い 勝負だった！ また 戦おう！");
+		return;
+	}
+
+	if (pkt->subVariant > 0u && pkt->subVariant < POKE_BSTR_VARIANT_CAP && bt->variants[pkt->subVariant]) {
+		tmpl = bt->variants[pkt->subVariant];
+	} else if (pkt->effTier == POKE_BMSG_EFF_SUPER_4X) {
+		if (pkt->stringId == 204u && bt->variants[101]) tmpl = bt->variants[101];
+		else if (pkt->stringId == 714u && bt->variants[102]) tmpl = bt->variants[102];
+		else if (pkt->stringId == 669u && bt->variants[103]) tmpl = bt->variants[103];
+	} else if (pkt->effTier == POKE_BMSG_EFF_NVE_QUARTER) {
+		if (pkt->stringId == 203u && bt->variants[104]) tmpl = bt->variants[104];
+		else if (pkt->stringId == 713u && bt->variants[105]) tmpl = bt->variants[105];
+		else if (pkt->stringId == 670u && bt->variants[106]) tmpl = bt->variants[106];
+	}
+
+	if (!tmpl && pkt->stringId < POKE_BSTR_TABLE_CAP && bt->table[pkt->stringId]) {
+		tmpl = bt->table[pkt->stringId];
+	}
+	if (!tmpl || tmpl[0] == '\0') {
+		snprintf(outBuf, outCap, "%s", (const char*) pkt->fallbackAscii);
+		return;
+	}
+
+	size_t pos = 0;
+	const char* p = tmpl;
+	while (*p && pos + 1u < outCap) {
+		if (*p == '{') {
+			const char* end = strchr(p + 1, '}');
+			if (end) {
+				char tok[32];
+				size_t tlen = (size_t) (end - (p + 1));
+				if (tlen >= sizeof(tok)) {
+					tlen = sizeof(tok) - 1u;
+				}
+				memcpy(tok, p + 1, tlen);
+				tok[tlen] = '\0';
+
+				char rep[160];
+				rep[0] = '\0';
+				char fb[32];
+
+				if (strcmp(tok, "atk") == 0 && pkt->atkSlot < 4u) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[pkt->atkSlot];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, true, rep, sizeof(rep));
+				} else if (strcmp(tok, "def") == 0 && pkt->defSlot < 4u) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[pkt->defSlot];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, true, rep, sizeof(rep));
+				} else if (strcmp(tok, "defPlain") == 0 && pkt->defSlot < 4u) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[pkt->defSlot];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, false, rep, sizeof(rep));
+				} else if (strcmp(tok, "eff") == 0 && pkt->effSlot < 4u) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[pkt->effSlot];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, true, rep, sizeof(rep));
+				} else if (strcmp(tok, "scr") == 0 && pkt->scrSlot < 4u) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[pkt->scrSlot];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, true, rep, sizeof(rep));
+				} else if (strcmp(tok, "atkPartner") == 0 && pkt->atkSlot < 4u) {
+					uint8_t pSlot = pkt->atkSlot ^ 1u;
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[pSlot];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, false, rep, sizeof(rep));
+				} else if (strcmp(tok, "scrPartner") == 0 && pkt->scrSlot < 4u) {
+					uint8_t pSlot = pkt->scrSlot ^ 1u;
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[pSlot];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, false, rep, sizeof(rep));
+				} else if (strcmp(tok, "pMon1") == 0) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[0];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, false, rep, sizeof(rep));
+				} else if (strcmp(tok, "pMon2") == 0) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[1];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, false, rep, sizeof(rep));
+				} else if (strcmp(tok, "oMon1") == 0) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[2];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, false, rep, sizeof(rep));
+				} else if (strcmp(tok, "oMon2") == 0) {
+					const struct PoketopiaBattleMsgMon* m = &pkt->battlers[3];
+					FormatBattleMsgMon(store, m->species, m->sideFlags, m->nickUtf8, false, rep, sizeof(rep));
+				} else if (strcmp(tok, "buff1") == 0) {
+					FormatBattleMsgBuff(store, &pkt->buffs[0], rep, sizeof(rep));
+				} else if (strcmp(tok, "buff2") == 0) {
+					FormatBattleMsgBuff(store, &pkt->buffs[1], rep, sizeof(rep));
+				} else if (strcmp(tok, "buff3") == 0) {
+					FormatBattleMsgBuff(store, &pkt->buffs[2], rep, sizeof(rep));
+				} else if (strcmp(tok, "move") == 0) {
+					const char* mv = LookupName(&store->moveNames, NULL, 0, pkt->currentMove, fb, sizeof(fb), "技");
+					snprintf(rep, sizeof(rep), "%s", mv);
+				} else if (strcmp(tok, "lastMove") == 0) {
+					const char* mv = LookupName(&store->moveNames, NULL, 0, pkt->lastMove, fb, sizeof(fb), "技");
+					snprintf(rep, sizeof(rep), "%s", mv);
+				} else if (strcmp(tok, "item") == 0) {
+					const char* it = LookupName(&store->itemNames, NULL, 0, pkt->lastItem, fb, sizeof(fb), "道具");
+					snprintf(rep, sizeof(rep), "%s", it);
+				} else if (strcmp(tok, "lastAbility") == 0) {
+					const char* ab = LookupName(&store->abilityNames, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), pkt->lastAbility, fb, sizeof(fb), "特性");
+					snprintf(rep, sizeof(rep), "%s", ab);
+				} else if (strcmp(tok, "atkAbility") == 0 && pkt->atkSlot < 4u) {
+					const char* ab = LookupName(&store->abilityNames, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), pkt->battlerAbilities[pkt->atkSlot], fb, sizeof(fb), "特性");
+					snprintf(rep, sizeof(rep), "%s", ab);
+				} else if (strcmp(tok, "defAbility") == 0 && pkt->defSlot < 4u) {
+					const char* ab = LookupName(&store->abilityNames, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), pkt->battlerAbilities[pkt->defSlot], fb, sizeof(fb), "特性");
+					snprintf(rep, sizeof(rep), "%s", ab);
+				} else if (strcmp(tok, "effAbility") == 0 && pkt->effSlot < 4u) {
+					const char* ab = LookupName(&store->abilityNames, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), pkt->battlerAbilities[pkt->effSlot], fb, sizeof(fb), "特性");
+					snprintf(rep, sizeof(rep), "%s", ab);
+				} else if (strcmp(tok, "scrAbility") == 0 && pkt->scrSlot < 4u) {
+					const char* ab = LookupName(&store->abilityNames, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), pkt->battlerAbilities[pkt->scrSlot], fb, sizeof(fb), "特性");
+					snprintf(rep, sizeof(rep), "%s", ab);
+				} else if (strcmp(tok, "moveType") == 0) {
+					snprintf(rep, sizeof(rep), "%s", (pkt->moveType < 21u) ? sTypes[pkt->moveType].name : "ノーマル");
+				} else if (strcmp(tok, "trainer1") == 0) {
+					FormatBattleMsgTrainer(store, pkt->trainer1Class, pkt->trainer1Utf8, (pkt->flags & POKE_BMSG_FLAG_IS_COLOSSEUM) != 0u, rep, sizeof(rep));
+				} else if (strcmp(tok, "trainer2") == 0) {
+					FormatBattleMsgTrainer(store, pkt->trainer2Class, pkt->trainer2Utf8, false, rep, sizeof(rep));
+				} else if (strcmp(tok, "partner") == 0) {
+					snprintf(rep, sizeof(rep), "%s", pkt->trainer2Utf8[0] ? (const char*) pkt->trainer2Utf8 : "味方");
+				} else if (strcmp(tok, "player") == 0) {
+					snprintf(rep, sizeof(rep), "%s", pkt->playerUtf8[0] ? (const char*) pkt->playerUtf8 : "プレイヤー");
+				} else if (strcmp(tok, "atkTeam") == 0) {
+					snprintf(rep, sizeof(rep), "%s", (pkt->atkSlot >= 2u && pkt->atkSlot < 4u) ? "相手" : "味方");
+				} else if (strcmp(tok, "defTeam") == 0) {
+					snprintf(rep, sizeof(rep), "%s", (pkt->defSlot >= 2u && pkt->defSlot < 4u) ? "相手" : "味方");
+				} else if (strcmp(tok, "effTeam") == 0) {
+					snprintf(rep, sizeof(rep), "%s", (pkt->effSlot >= 2u && pkt->effSlot < 4u) ? "相手" : "味方");
+				} else if (strcmp(tok, "fallback") == 0) {
+					snprintf(rep, sizeof(rep), "%s", (const char*) pkt->fallbackAscii);
+				}
+
+				AppendUtf8Str(outBuf, outCap, &pos, rep);
+				p = end + 1;
+				continue;
+			}
+		}
+		outBuf[pos++] = *p++;
+		outBuf[pos] = '\0';
+	}
+}
+
+/*
+ * Snapshots a 464-byte HPTG non-modal battle message packet from EWRAM, expands
+ * its Japanese template (with Champions 4x/0.25x overrides), and appends new
+ * lines to the 32-entry battleLog ring buffer without altering activeScreen.
+ */
+static bool SnapshotBattleMsgPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	uint32_t ptr = ext->packetPtr;
+	if (ptr < GBA_BASE_EWRAM) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+	uint32_t offset = ptr - GBA_BASE_EWRAM;
+	if (offset > GBA_SIZE_EWRAM - sizeof(struct PoketopiaBattleMsgPacket)) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	const uint8_t* raw = (const uint8_t*) gba->memory.wram + offset;
+	uint32_t magic = ReadLE32(raw + 0x000u);
+	uint16_t version = ReadLE16(raw + 0x004u);
+	uint16_t screenId = ReadLE16(raw + 0x006u);
+	if (magic != POKE_EXT_BATTLE_MSG_MAGIC || version != POKE_EXT_ABI_VERSION
+	 || screenId != POKE_EXT_CMD_BATTLE_MSG_V1) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	struct PoketopiaBattleMsgPacket prev = ext->battleMsgPacket;
+	bool wasActive = ext->battleMsgActive;
+
+	struct PoketopiaBattleMsgPacket* pkt = &ext->battleMsgPacket;
+	memset(pkt, 0, sizeof(*pkt));
+	pkt->magic = magic;
+	pkt->version = version;
+	pkt->screenId = screenId;
+	pkt->sequence = ReadLE32(raw + 0x008u);
+	pkt->visible = raw[0x00Cu];
+	pkt->flags = raw[0x00Du];
+	pkt->textSpeed = raw[0x00Eu];
+	pkt->effTier = raw[0x00Fu];
+	pkt->stringId = ReadLE16(raw + 0x010u);
+	pkt->subVariant = ReadLE16(raw + 0x012u);
+	pkt->atkSlot = raw[0x014u];
+	pkt->defSlot = raw[0x015u];
+	pkt->effSlot = raw[0x016u];
+	pkt->scrSlot = raw[0x017u];
+	pkt->msgSlot = raw[0x018u];
+	pkt->moveType = raw[0x019u];
+	pkt->currentMove = ReadLE16(raw + 0x01Au);
+	pkt->lastMove = ReadLE16(raw + 0x01Cu);
+	pkt->lastItem = ReadLE16(raw + 0x01Eu);
+	pkt->lastAbility = ReadLE16(raw + 0x020u);
+	for (unsigned i = 0; i < 4u; ++i) {
+		pkt->battlerAbilities[i] = ReadLE16(raw + 0x022u + i * 2u);
+	}
+	pkt->trainer1Class = ReadLE16(raw + 0x02Au);
+	pkt->trainer2Class = ReadLE16(raw + 0x02Cu);
+	pkt->partnerClass = ReadLE16(raw + 0x02Eu);
+
+	for (unsigned i = 0; i < 4u; ++i) {
+		const uint8_t* m = raw + 0x030u + i * 24u;
+		pkt->battlers[i].species = ReadLE16(m + 0u);
+		pkt->battlers[i].sideFlags = m[2u];
+		memcpy(pkt->battlers[i].nickUtf8, m + 4u, 20u);
+		pkt->battlers[i].nickUtf8[19u] = '\0';
+	}
+	for (unsigned i = 0; i < 3u; ++i) {
+		const uint8_t* b = raw + 0x090u + i * 32u;
+		pkt->buffs[i].kind = b[0u];
+		pkt->buffs[i].flags = b[1u];
+		pkt->buffs[i].val0 = ReadLE16(b + 2u);
+		pkt->buffs[i].numVal = (int32_t) ReadLE32(b + 4u);
+		memcpy(pkt->buffs[i].textUtf8, b + 8u, 24u);
+		pkt->buffs[i].textUtf8[23u] = '\0';
+	}
+
+	memcpy(pkt->trainer1Utf8, raw + 0x0F0u, 32u);
+	pkt->trainer1Utf8[31u] = '\0';
+	memcpy(pkt->trainer2Utf8, raw + 0x110u, 24u);
+	pkt->trainer2Utf8[23u] = '\0';
+	memcpy(pkt->playerUtf8, raw + 0x128u, 20u);
+	pkt->playerUtf8[19u] = '\0';
+	memcpy(pkt->fallbackAscii, raw + 0x13Cu, 136u);
+	pkt->fallbackAscii[135u] = '\0';
+	pkt->pageIndex = raw[0x1C4u];
+	pkt->totalPages = raw[0x1C5u];
+
+	ext->battleMsgActive = (pkt->visible != 0u);
+	if (ext->battleMsgActive) {
+		EnsureAssetsLoaded(ext);
+		char nextRendered[sizeof(ext->battleMsgRenderedUtf8)];
+		ExpandBattleMsgUtf8(ext->assets, pkt, nextRendered, sizeof(nextRendered));
+
+		/* Distinguish a genuinely new narration line from a WAITING_KEY status tick. */
+		bool isWaitTickOnly = wasActive
+			&& prev.visible != 0u
+			&& prev.stringId == pkt->stringId
+			&& prev.subVariant == pkt->subVariant
+			&& strcmp(ext->battleMsgRenderedUtf8, nextRendered) == 0;
+
+		if (!isWaitTickOnly) {
+			snprintf(ext->battleMsgRenderedUtf8, sizeof(ext->battleMsgRenderedUtf8), "%s", nextRendered);
+			ext->battleMsgRevealChars = ((pkt->flags & POKE_BMSG_FLAG_INSTANT_SPEED) != 0u) ? 0xFFFFu : 0u;
+			ext->battleMsgFrameTick = 0u;
+
+			if (nextRendered[0] != '\0') {
+				uint8_t slot = ext->battleLogHead;
+				snprintf(ext->battleLog[slot], sizeof(ext->battleLog[slot]), "%s", nextRendered);
+				ext->battleLogHead = (uint8_t) ((slot + 1u) % POKE_BATTLE_LOG_CAP);
+				if (ext->battleLogCount < POKE_BATTLE_LOG_CAP) {
+					ext->battleLogCount++;
+				}
+			}
+		}
+	}
+
+	ext->validPacketsReceived++;
+	return true;
+}
+
 /*
  * Snapshots and validates a 464-byte HPTD v1 HD Pokemon Box & Party Organizer
  * packet from GBA EWRAM.
@@ -2641,6 +3145,13 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	ext->overlayActive = false;
 	ext->liveHudActive = false;
 	ext->battleUiActive = false;
+	ext->battleMsgActive = false;
+	ext->battleMsgRevealChars = 0;
+	ext->battleMsgFrameTick = 0;
+	ext->battleLogHead = 0;
+	ext->battleLogCount = 0;
+	ext->battleMsgRenderedUtf8[0] = '\0';
+	memset(&ext->battleMsgPacket, 0, sizeof(ext->battleMsgPacket));
 	ext->dirty = true;
 	ext->lastCmd = POKE_EXT_CMD_HIDE;
 	ext->activeScreen = POKE_EXT_CMD_HIDE;
@@ -3074,6 +3585,9 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 		} else if (value == POKE_EXT_CMD_QUEST_TOAST_V1) {
 			/* Non-blocking top-right notification queue: never alters overlayActive/activeScreen. */
 			SnapshotQuestToastPacketFromEwram(gba, ext);
+		} else if (value == POKE_EXT_CMD_BATTLE_MSG_V1) {
+			/* Non-modal bottom battle narration overlay: never alters overlayActive/activeScreen. */
+			SnapshotBattleMsgPacketFromEwram(gba, ext);
 		} else {
 			ext->lastCmd = value;
 		}
@@ -15579,8 +16093,213 @@ static void GBAPoketopiaRenderBaseFrame(struct GBA* gba, const mColor* native240
 	DrawBattleLiveBadges(ext, out720x480, outStride, 0);
 }
 
+static size_t Utf8PrefixBytes(const char* s, uint16_t maxChars) {
+	if (!s) {
+		return 0;
+	}
+	if (maxChars == 0xFFFFu) {
+		return strlen(s);
+	}
+	size_t i = 0;
+	uint16_t count = 0;
+	while (s[i] && count < maxChars) {
+		unsigned char c = (unsigned char) s[i];
+		size_t step = 1;
+		if ((c & 0xE0u) == 0xC0u) step = 2;
+		else if ((c & 0xF0u) == 0xE0u) step = 3;
+		else if ((c & 0xF8u) == 0xF0u) step = 4;
+		if (s[i + step - 1] == '\0') {
+			break;
+		}
+		i += step;
+		count++;
+	}
+	return i;
+}
+
+/*
+ * Draws the non-modal 720x480 Stadium Dark Japanese battle message box over the
+ * bottom GBA message tray (y=336..479) during intro, live turns, and outro.
+ * Automatically yields to modal screens (HPT5/HPT7/HPT9/HPTC/HPTE) and HPT8
+ * Action/Move/Target command docks so nothing ever overlaps.
+ */
+static void DrawBattleMsgOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
+	if (!ext || !ext->battleMsgActive || !ext->battleMsgPacket.visible) {
+		return;
+	}
+	if (ext->overlayActive) {
+		return;
+	}
+	if (ext->battleUiActive && ext->battleUiPacket.phase != POKE_BATTLE_UI_PHASE_LIVE) {
+		return;
+	}
+	if (ext->battleMsgRenderedUtf8[0] == '\0') {
+		return;
+	}
+
+	EnsureFontLoaded(ext);
+	if (!ext->font) {
+		return;
+	}
+
+	const struct PoketopiaBattleMsgPacket* pkt = &ext->battleMsgPacket;
+	ext->battleMsgFrameTick++;
+
+	/* Advance smooth typewriter synced to GBA text speed (INSTANT or WAITING_KEY -> full). */
+	if ((pkt->flags & (POKE_BMSG_FLAG_INSTANT_SPEED | POKE_BMSG_FLAG_WAITING_KEY)) != 0u) {
+		ext->battleMsgRevealChars = 0xFFFFu;
+	} else if (ext->battleMsgRevealChars < 0xFFFFu) {
+		uint16_t step = (pkt->textSpeed >= 2u) ? 4u : ((pkt->textSpeed == 1u) ? 2u : 1u);
+		if (ext->battleMsgRevealChars + step < 256u) {
+			ext->battleMsgRevealChars = (uint16_t) (ext->battleMsgRevealChars + step);
+		} else {
+			ext->battleMsgRevealChars = 0xFFFFu;
+		}
+	}
+
+	struct mImage frameImg = {
+		.data = out720x480,
+		.palette = NULL,
+		.width = POKE_EXT_WIDTH,
+		.height = POKE_EXT_HEIGHT,
+		.stride = (unsigned) outStride,
+		.depth = BYTES_PER_PIXEL,
+		.palSize = 0,
+		.format = mCOLOR_NATIVE,
+	};
+	struct mPainter painter;
+	mPainterInit(&painter, &frameImg);
+	painter.blend = true;
+	painter.font = ext->font;
+
+	/* Solid Stadium bottom tray completely covers 3x GBA teal message frame (y=336..479). */
+	DrawBox(&painter, 0, 336, POKE_EXT_WIDTH, 144, 0xFF0E131Du, 0, 0);
+	/* Stadium crimson / emerald split top trim matching HPT8 visual identity. */
+	DrawBox(&painter, 0, 336, POKE_EXT_WIDTH / 2, 2, 0xFF1E9E76u, 0, 0);
+	DrawBox(&painter, POKE_EXT_WIDTH / 2, 336, POKE_EXT_WIDTH / 2, 2, 0xFFE62845u, 0, 0);
+
+	/* Accent palette per Champions effectiveness tier (CVD-safe via shape + badge text). */
+	uint32_t accentBar = 0xFF1E9E76u;
+	uint32_t cardBorder = 0xFF334155u;
+	uint32_t textColor = 0xFFF8FAFCu;
+	const char* badgeText = NULL;
+	uint32_t badgeBg = 0;
+	uint32_t badgeFg = 0;
+
+	if (pkt->effTier == POKE_BMSG_EFF_SUPER_4X) {
+		accentBar = 0xFFE62845u;
+		cardBorder = 0xFFF6C038u;
+		textColor = 0xFFFFF3C4u;
+		badgeText = "★ 4× 超ばつぐん！";
+		badgeBg = 0xFFF6C038u;
+		badgeFg = 0xFF141A26u;
+	} else if (pkt->effTier == POKE_BMSG_EFF_SUPER_2X) {
+		accentBar = 0xFFF6C038u;
+		cardBorder = 0xFFD97706u;
+		textColor = 0xFFFFFBEBu;
+		badgeText = "効果ばつぐん";
+		badgeBg = 0xFF78350Fu;
+		badgeFg = 0xFFFFE57Au;
+	} else if (pkt->effTier == POKE_BMSG_EFF_NVE_QUARTER) {
+		accentBar = 0xFF64748Bu;
+		cardBorder = 0xFF475569u;
+		textColor = 0xFFE2E8F0u;
+		badgeText = "1/4× かなりいまひとつ";
+		badgeBg = 0xFF334155u;
+		badgeFg = 0xFFE2E8F0u;
+	} else if (pkt->effTier == POKE_BMSG_EFF_NVE_HALF) {
+		accentBar = 0xFF64748Bu;
+		cardBorder = 0xFF475569u;
+		textColor = 0xFFE2E8F0u;
+	}
+
+	const int bx = 14;
+	const int by = 346;
+	const int bw = 692;
+	const int bh = 122;
+	DrawRoundedRectFill(&painter, bx, by, bw, bh, 8, 0xFF161E2Eu);
+	DrawRoundedRectBorder(&painter, bx, by, bw, bh, 8, cardBorder, (pkt->effTier == POKE_BMSG_EFF_SUPER_4X) ? 2 : 1);
+	DrawBox(&painter, bx + 2, by + 8, 6, bh - 16, accentBar, 0, 0);
+
+	int badgeReserve = 0;
+	if (badgeText) {
+		int tw = TextWidthPxBold(ext, &painter, 7, badgeText) + 18;
+		int px = bx + bw - tw - 14;
+		int py = by + 10;
+		DrawRoundedRectFill(&painter, px, py, tw, 22, 4, badgeBg);
+		DrawLabelBold(ext, &painter, 7, badgeFg, badgeText, px + tw / 2, py + 11, mALIGN_HCENTER | mALIGN_VCENTER);
+		badgeReserve = tw + 16;
+	}
+
+	/* Reveal current typewriter prefix and wrap cleanly across up to 3 lines. */
+	char visibleText[256];
+	size_t nBytes = Utf8PrefixBytes(ext->battleMsgRenderedUtf8, ext->battleMsgRevealChars);
+	if (nBytes >= sizeof(visibleText)) {
+		nBytes = sizeof(visibleText) - 1u;
+	}
+	memcpy(visibleText, ext->battleMsgRenderedUtf8, nBytes);
+	visibleText[nBytes] = '\0';
+
+	const int textX = bx + 24;
+	const int maxTextW = bw - 60;
+	const int pt = 10;
+	char lines[3][160];
+	int lineCount = 0;
+	const char* cur = visibleText;
+
+	while (*cur && lineCount < 3) {
+		char* dst = lines[lineCount];
+		size_t outLen = 0;
+		dst[0] = '\0';
+		while (*cur && outLen + 5u < sizeof(lines[0])) {
+			if (*cur == '\n' || *cur == '\f') {
+				cur++;
+				break;
+			}
+			unsigned char c = (unsigned char) *cur;
+			size_t step = 1;
+			if ((c & 0xE0u) == 0xC0u) step = 2;
+			else if ((c & 0xF0u) == 0xE0u) step = 3;
+			else if ((c & 0xF8u) == 0xF0u) step = 4;
+			if (cur[step - 1] == '\0') {
+				break;
+			}
+			char trial[160];
+			memcpy(trial, dst, outLen);
+			memcpy(trial + outLen, cur, step);
+			trial[outLen + step] = '\0';
+			int limit = (lineCount == 0 && badgeReserve > 0) ? (maxTextW - badgeReserve) : maxTextW;
+			if (outLen > 0 && TextWidthPxBold(ext, &painter, pt, trial) > limit) {
+				break;
+			}
+			memcpy(dst + outLen, cur, step);
+			outLen += step;
+			dst[outLen] = '\0';
+			cur += step;
+		}
+		if (outLen == 0) {
+			break;
+		}
+		lineCount++;
+	}
+
+	int startY = (lineCount == 1) ? (by + bh / 2) : ((lineCount == 2) ? (by + 42) : (by + 28));
+	int lineH = 34;
+	for (int li = 0; li < lineCount; ++li) {
+		DrawLabelBold(ext, &painter, pt, textColor, lines[li], textX, startY + li * lineH, mALIGN_LEFT | mALIGN_VCENTER);
+	}
+
+	/* Animated ▼ prompt when GBA B_WIN_MSG text printer finished and awaits A/B or auto-advance. */
+	if ((pkt->flags & POKE_BMSG_FLAG_WAITING_KEY) != 0u) {
+		int bob = ((ext->battleMsgFrameTick / 16u) & 1u) ? 2 : 0;
+		DrawLabelBold(ext, &painter, 8, 0xFFF6C038u, "▼", bx + bw - 22, by + bh - 18 + bob, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+}
+
 void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColor* out720x480, size_t outStride) {
 	GBAPoketopiaRenderBaseFrame(gba, native240x160, out720x480, outStride);
+	/* Composite non-modal HPTG Stadium Japanese battle message box over battle intro/live/outro. */
+	DrawBattleMsgOverlay(&gba->poketopia, out720x480, outStride);
 	/* Always composite non-blocking HPTF top-right quest cascade toast over ANY screen. */
 	DrawQuestToastOverlay(&gba->poketopia, out720x480, outStride);
 }

@@ -775,6 +775,12 @@ def main() -> int:
             [sys.executable, str(quest_gen), "--check", "--out", str(out_dir / "quests_ja.tsv")],
             check=True,
         )
+    bstr_src = Path(__file__).resolve().parent / "battle_strings_ja.tsv"
+    bstr_ver = Path(__file__).resolve().parent / "verify_battle_strings_ja.py"
+    if bstr_src.is_file():
+        if bstr_ver.is_file():
+            subprocess.run([sys.executable, str(bstr_ver), str(bstr_src)], check=True)
+        shutil.copy2(bstr_src, out_dir / "battle_strings_ja.tsv")
     ai_counts = generate_ai_metadata(emerald, out_dir, Path(__file__).resolve().parent)
 
     print(
