@@ -635,6 +635,17 @@ enum PoketopiaColosseumTab {
 #define POKE_COLOSSEUM_NEW_CASTLE   (1u << 1)
 #define POKE_COLOSSEUM_NEW_STARVIEW (1u << 2)
 
+enum PoketopiaColosseumSpecialKind {
+	POKE_COLOSSEUM_SPECIAL_NONE     = 0,
+	POKE_COLOSSEUM_SPECIAL_OPENING  = 1,
+	POKE_COLOSSEUM_SPECIAL_SPARRING = 2,
+};
+
+#define POKE_COLOSSEUM_RESFLAG_SKIPPABLE    (1u << 0)
+#define POKE_COLOSSEUM_RESFLAG_AUTO_TEAM    (1u << 1)
+#define POKE_COLOSSEUM_RESFLAG_BOX_JUMP     (1u << 2)
+#define POKE_COLOSSEUM_RESFLAG_PARTICIPATED (1u << 3)
+
 struct PoketopiaColosseumCupView {
 	uint8_t unlocked;
 	uint8_t masterUnlocked;
@@ -703,7 +714,13 @@ struct PoketopiaColosseumPacket {
 	uint8_t statusUtf8[96];
 	uint32_t moneyEarnedInRun;
 	uint32_t lastBattleMoneyAwarded;
-	uint8_t reserved[52];
+	uint16_t bonusMoneyAwarded;
+	uint16_t bonusBpAwarded;
+	uint8_t specialBattleKind;
+	uint8_t resultActionCursor;
+	uint8_t resultActionCount;
+	uint8_t resultFlags;
+	uint8_t reserved[44];
 };
 
 static_assert(sizeof(struct PoketopiaColosseumCupView) == 12, "PoketopiaColosseumCupView ABI size must be 12 B");
@@ -749,6 +766,9 @@ enum PoketopiaPartyBallState {
 #define POKE_BATTLE_MOVE_FLAG_NO_PP        (1u << 0)
 #define POKE_BATTLE_MOVE_FLAG_ZMOVE_OK     (1u << 1)
 #define POKE_BATTLE_MOVE_FLAG_STAB         (1u << 2)
+
+#define POKE_BATTLE_BANNER_OPENING         (1u << 0)
+#define POKE_BATTLE_BANNER_SPARRING        (1u << 1)
 
 struct PoketopiaBattleUiSlot {
 	uint16_t species;
@@ -851,7 +871,9 @@ struct PoketopiaBattleUiPacket {
 	int8_t statStages[4][7];
 	uint8_t playerBallState[6];
 	uint8_t oppBallState[6];
-	uint8_t reserved[136];
+	uint8_t onboardingTipId;
+	uint8_t battleBannerFlags;
+	uint8_t reserved[134];
 };
 
 static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");
@@ -1248,6 +1270,11 @@ struct PoketopiaHomeMonSlot {
 	uint8_t reserved;
 };
 
+#define POKE_HOME_ANIM_GOAL_POP       (1u << 0)
+#define POKE_HOME_ANIM_OPENING_REWARD (1u << 1)
+#define POKE_HOME_ANIM_STAGE_UNLOCK   (1u << 2)
+#define POKE_HOME_GOAL_COUNT          6u
+
 /*
  * 464-byte HPTC v1 720x480 Poketopia Home Hub dashboard packet mirrored
  * symmetrically with emerald-poketopia include/custom/mgba_ext.h.
@@ -1286,7 +1313,14 @@ struct PoketopiaHomePacket {
 	uint8_t trainerNameUtf8[16];
 	uint8_t statusUtf8[64];
 	struct PoketopiaHomeMonSlot previewMons[6];
-	uint8_t reserved[268];
+	uint16_t unlockedItemsMask;
+	uint16_t poketopiaRating;
+	uint8_t homeStage;
+	uint8_t goalCompletedMask;
+	uint8_t nextGoalId;
+	uint8_t poketopiaRankTier;
+	uint8_t animHintFlags;
+	uint8_t reserved[259];
 };
 
 static_assert(sizeof(struct PoketopiaHomeMonSlot) == 12, "PoketopiaHomeMonSlot ABI size must be 12 B");
@@ -1302,7 +1336,19 @@ enum PoketopiaBoxModal {
 	POKE_BOX_MODAL_ACTION_MENU     = 1,
 	POKE_BOX_MODAL_SORT_FILTER     = 2,
 	POKE_BOX_MODAL_RELEASE_CONFIRM = 3,
+	POKE_BOX_MODAL_ASSIST          = 4,
 };
+
+enum PoketopiaBoxAssistItem {
+	POKE_BOX_ASSIST_AUTO_BALANCED = 0,
+	POKE_BOX_ASSIST_AUTO_BST      = 1,
+	POKE_BOX_ASSIST_KANTO_RECALL  = 2,
+	POKE_BOX_ASSIST_SPARRING      = 3,
+	POKE_BOX_ASSIST_COUNT         = 4,
+};
+
+#define POKE_BOX_ASSIST_FLAG_KANTO_OK    (1u << 0)
+#define POKE_BOX_ASSIST_FLAG_SPARRING_OK (1u << 1)
 
 enum PoketopiaBoxActionItem {
 	POKE_BOX_ACT_MOVE        = 0,
@@ -1406,7 +1452,10 @@ struct PoketopiaBoxUiPacket {
 	uint16_t focusedEvTotal;
 	uint8_t focusedFlags;
 	uint8_t focusedEvMode;
-	uint8_t reserved[20];
+	uint8_t assistCursor;
+	uint8_t sparringFormat;
+	uint8_t assistFlags;
+	uint8_t reserved[17];
 };
 
 static_assert(sizeof(struct PoketopiaBoxCell) == 8, "PoketopiaBoxCell ABI size must be 8 B");
@@ -1452,6 +1501,7 @@ struct GBAPoketopiaExt {
 	uint8_t hudLastVisibleMask;
 	float hudAnimAlpha;
 	uint32_t hudFrameCounter;
+	uint8_t uiPopFrames;
 };
 
 static inline bool GBAPoketopiaIsExtAddr(uint32_t address) {
