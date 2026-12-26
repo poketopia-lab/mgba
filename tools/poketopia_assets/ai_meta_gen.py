@@ -16,7 +16,8 @@ Outputs under --out-dir:
                          <id>\t<t1>\t<t2>\t<hp>\t<atk>\t<def>\t<spa>\t<spd>\t<spe>\t
                          <ab0>\t<ab1>\t<ab2>\t<can_evo>\t<rflags_hex>\t<item_aff_hex>\t
                          <12 comma-separated 0..100 role scores>
-  meta_overrides.tsv     Resolved species/pair competitive overrides (optional layer)
+  meta_overrides.tsv     Resolved species/pair/tera/ability overrides (optional layer)
+  forms_gimmick_meta.tsv Auto-extracted Mega/Primal/Ultra/Gigantamax & G-Max move classes
   weights_config.tsv     Scoring weights for minimax + expected-value selection
 """
 
@@ -204,6 +205,61 @@ RFLAG_EXPANDING_FORCE     = 1 << 48
 RFLAG_STORED_POWER_USER   = 1 << 49
 RFLAG_ALLY_BOOST_USER     = 1 << 50
 RFLAG_WEATHER_MOVE_SETTER = 1 << 51
+
+# Form-change & G-Max constants — MUST match poketopia_ai_select.h
+FORM_MEGA_ITEM         = 1
+FORM_MEGA_MOVE         = 2
+FORM_PRIMAL            = 3
+FORM_ULTRA_BURST       = 4
+FORM_FLAG_NO_ITEM_COST = 1 << 0
+
+GMAX_AURORA_VEIL    = 1
+GMAX_RESIDUAL_DOT   = 2
+GMAX_PIERCE_PROTECT = 3
+GMAX_TEAM_HEAL_BUFF = 4
+GMAX_TRAP_STATUS    = 5
+GMAX_HAZARD_FIELD   = 6
+GMAX_OTHER          = 7
+
+# Cap must match POKE_AI_MAX_FORM_ENTRIES in poketopia_ai_select.h.
+MAX_FORM_ENTRIES = 256
+MAX_PAIR_OVERRIDES = 128
+
+FORM_CHANGE_KIND_MAP: dict[str, tuple[int, int]] = {
+    "FORM_CHANGE_BATTLE_MEGA_EVOLUTION_ITEM": (FORM_MEGA_ITEM, 0),
+    "FORM_CHANGE_BATTLE_MEGA_EVOLUTION_MOVE": (FORM_MEGA_MOVE, FORM_FLAG_NO_ITEM_COST),
+    "FORM_CHANGE_BATTLE_PRIMAL_REVERSION": (FORM_PRIMAL, 0),
+    "FORM_CHANGE_BATTLE_ULTRA_BURST": (FORM_ULTRA_BURST, 0),
+}
+
+GMAX_EFFECT_CLASS_MAP: dict[str, int] = {
+    "MOVE_G_MAX_RESONANCE": GMAX_AURORA_VEIL,
+    "MOVE_G_MAX_WILDFIRE": GMAX_RESIDUAL_DOT,
+    "MOVE_G_MAX_VINE_LASH": GMAX_RESIDUAL_DOT,
+    "MOVE_G_MAX_CANNONADE": GMAX_RESIDUAL_DOT,
+    "MOVE_G_MAX_VOLCALITH": GMAX_RESIDUAL_DOT,
+    "MOVE_G_MAX_ONE_BLOW": GMAX_PIERCE_PROTECT,
+    "MOVE_G_MAX_RAPID_FLOW": GMAX_PIERCE_PROTECT,
+    "MOVE_G_MAX_FINALE": GMAX_TEAM_HEAL_BUFF,
+    "MOVE_G_MAX_CHI_STRIKE": GMAX_TEAM_HEAL_BUFF,
+    "MOVE_G_MAX_REPLENISH": GMAX_TEAM_HEAL_BUFF,
+    "MOVE_G_MAX_TERROR": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_SNOOZE": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_SMITE": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_BEFUDDLE": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_STUN_SHOCK": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_CENTIFERNO": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_SANDBLAST": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_MALODOR": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_CUDDLE": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_FOE_TRAP": GMAX_TRAP_STATUS,
+    "MOVE_G_MAX_STONESURGE": GMAX_HAZARD_FIELD,
+    "MOVE_G_MAX_STEELSURGE": GMAX_HAZARD_FIELD,
+    "MOVE_G_MAX_WIND_RAGE": GMAX_HAZARD_FIELD,
+    "MOVE_G_MAX_GRAVITAS": GMAX_HAZARD_FIELD,
+    "MOVE_G_MAX_FOAM_BURST": GMAX_HAZARD_FIELD,
+    "MOVE_G_MAX_MELTDOWN": GMAX_HAZARD_FIELD,
+}
 
 # Punctuation/accent normalization matching emerald-poketopia gen_learnables.py.
 KEY_NORMALIZATION_MAP: dict[str, str] = {
@@ -565,46 +621,226 @@ def parse_enum_values(preprocessed: str, prefix: str) -> dict[str, int]:
     return {k: v for k, v in values.items() if k.startswith(prefix)}
 
 
+def extract_c_brace_body(text: str, brace_start: int) -> tuple[str, int] | None:
+    """Return (inner_body, index_after_closing_brace) for a C '{ ... }' block.
+
+    Respects double-quoted string literals and backslash escapes. Returns None
+    if no matching closing brace is found before EOF.
+    """
+    n = len(text)
+    if brace_start < 0 or brace_start >= n or text[brace_start] != "{":
+        return None
+    depth = 0
+    i = brace_start
+    in_str = False
+    esc = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[brace_start + 1:i], i + 1
+        i += 1
+    return None
+
+
 def extract_designated_entries(text: str, key_prefix: str) -> list[tuple[str, str]]:
     """Extract top-level [KEY_PREFIX...] = { ... } C designated initializer blocks."""
     results: list[tuple[str, str]] = []
     pat = re.compile(rf"\[\s*({re.escape(key_prefix)}[A-Z0-9_]+)\s*\]\s*=\s*\{{")
     pos = 0
-    n = len(text)
     while True:
         m = pat.search(text, pos)
         if not m:
             break
-        key = m.group(1)
-        brace_start = m.end() - 1
-        depth = 0
-        i = brace_start
-        in_str = False
-        esc = False
-        while i < n:
-            ch = text[i]
-            if in_str:
-                if esc:
-                    esc = False
-                elif ch == "\\":
-                    esc = True
-                elif ch == '"':
-                    in_str = False
-            else:
-                if ch == '"':
-                    in_str = True
-                elif ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        results.append((key, text[brace_start + 1:i]))
-                        pos = i + 1
-                        break
-            i += 1
-        else:
+        parsed = extract_c_brace_body(text, m.end() - 1)
+        if parsed is None:
             break
+        body, pos = parsed
+        results.append((m.group(1), body))
     return results
+
+
+def parse_gmax_move_table(battle_dynamax_path: Path) -> dict[str, tuple[str, str]]:
+    """Parse sGMaxMoveTable from src/battle_dynamax.c into species -> (type, move).
+
+    Raises:
+      ValueError: If battle_dynamax.c or sGMaxMoveTable cannot be parsed.
+    """
+    if not battle_dynamax_path.is_file():
+        raise ValueError(f"Missing {battle_dynamax_path} required for G-Max move extraction")
+    text = battle_dynamax_path.read_text(encoding="utf-8")
+    hm = re.search(r"static\s+const\s+struct\s+GMaxMove\s+sGMaxMoveTable\s*\[\s*\]\s*=\s*\{", text)
+    if not hm:
+        raise ValueError(f"Could not locate sGMaxMoveTable in {battle_dynamax_path}")
+    parsed = extract_c_brace_body(text, hm.end() - 1)
+    if parsed is None:
+        raise ValueError(f"Unclosed sGMaxMoveTable initializer in {battle_dynamax_path}")
+    body, _ = parsed
+    table: dict[str, tuple[str, str]] = {}
+    for em in re.finditer(
+        r"\{\s*(SPECIES_[A-Z0-9_]+)\s*,\s*(TYPE_[A-Z0-9_]+)\s*,\s*(MOVE_[A-Z0-9_]+)\s*\}",
+        body,
+    ):
+        sp_sym, type_sym, move_sym = em.group(1), em.group(2), em.group(3)
+        table[sp_sym] = (type_sym, move_sym)
+    if not table:
+        raise ValueError(f"Parsed empty sGMaxMoveTable from {battle_dynamax_path}")
+    return table
+
+
+def extract_forms_gimmick_meta(
+    cpp: str,
+    emerald_root: Path,
+    species_entries: list[tuple[str, str]],
+    species_ids: dict[str, int],
+    item_ids: dict[str, int],
+    move_ids: dict[str, int],
+    type_ids: dict[str, int],
+    extra_defs: list[str],
+) -> tuple[list[tuple[int, int, int, int, int]], list[tuple[int, int, int, int, int]]]:
+    """Auto-extract Mega, Z-A Mega, Primal, Ultra Burst, and Gigantamax metadata.
+
+    Preconditions:
+      species_entries comes from preprocessed species_info.h so FORM_CHANGE_TABLE_PTR
+      macros are already expanded to '.formChangeTable = s...FormChangeTable'.
+    Returns:
+      (form_rows, gmax_rows) sorted and deduplicated:
+        form_rows: (baseId, kind, targetId, triggerId, extraFlags)
+        gmax_rows: (baseId, gmaxId, gmaxMoveId, gmaxTypeId, effectClass)
+    Raises:
+      ValueError: On unresolved symbols, conflicting G-Max mappings, or FORM cap overflow.
+    """
+    # Map .formChangeTable symbols -> referencing SPECIES_* and mark gimmick target forms
+    # so reverse/cross links (e.g. Mega <-> Mega-Z, G-Max -> Mega) are excluded cleanly.
+    tbl_to_species: dict[str, list[str]] = {}
+    gimmick_target_species: set[str] = set()
+    for sp_sym, block in species_entries:
+        if re.search(
+            r"\.(?:isMegaEvolution|isPrimalReversion|isUltraBurst|isGigantamax)\s*=\s*(?:1|TRUE)\b",
+            block,
+        ):
+            gimmick_target_species.add(sp_sym)
+        fm = re.search(r"\.formChangeTable\s*=\s*([A-Za-z0-9_]+)", block)
+        if fm:
+            tbl_to_species.setdefault(fm.group(1), []).append(sp_sym)
+
+    gmax_move_table = parse_gmax_move_table(emerald_root / "src" / "battle_dynamax.c")
+
+    fct_pp = run_cpp(cpp, emerald_root, """
+    #include "config/general.h"
+    #include "config/pokemon.h"
+    #include "config/battle.h"
+    #include "config/item.h"
+    #include "constants/global.h"
+    #include "constants/pokemon.h"
+    #include "constants/species.h"
+    #include "constants/items.h"
+    #include "constants/moves.h"
+    #include "constants/form_change_types.h"
+    #include "data/pokemon/form_change_tables.h"
+    """, extra_defs=extra_defs)
+
+    interesting_kinds = set(FORM_CHANGE_KIND_MAP) | {"FORM_CHANGE_BATTLE_GIGANTAMAX"}
+    table_hits: dict[str, list[list[str]]] = {}
+    hdr_pat = re.compile(r"\b(s[A-Za-z0-9_]+FormChangeTable)\s*\[\s*\]\s*=\s*\{")
+    pos = 0
+    while True:
+        m = hdr_pat.search(fct_pp, pos)
+        if not m:
+            break
+        parsed = extract_c_brace_body(fct_pp, m.end() - 1)
+        if parsed is None:
+            raise ValueError(f"Unclosed form change table {m.group(1)}")
+        body, pos = parsed
+        hits: list[list[str]] = []
+        for em in re.finditer(r"\{([^{}]+)\}", body):
+            toks = [t.strip() for t in em.group(1).split(",") if t.strip()]
+            if toks and toks[0] in interesting_kinds:
+                hits.append(toks)
+                if len(toks) >= 2:
+                    gimmick_target_species.add(toks[1])
+        if hits:
+            table_hits[m.group(1)] = hits
+
+    # Resolve every base -> target transition excluding gimmick target forms as bases.
+    form_set: set[tuple[int, int, int, int, int]] = set()
+    gmax_by_base: dict[int, tuple[int, int, int, int]] = {}
+    errors: list[str] = []
+
+    for tbl_name, hits in sorted(table_hits.items()):
+        base_list = tbl_to_species.get(tbl_name, [])
+        for base_sym in base_list:
+            if base_sym in gimmick_target_species:
+                continue
+            base_id = species_ids.get(base_sym)
+            if base_id is None or base_id <= 0:
+                errors.append(f"{tbl_name}: unknown base species {base_sym}")
+                continue
+            for toks in hits:
+                kind_sym = toks[0]
+                if len(toks) < 2:
+                    errors.append(f"{tbl_name}: malformed entry {toks}")
+                    continue
+                target_sym = toks[1]
+                target_id = species_ids.get(target_sym)
+                if target_id is None or target_id <= 0:
+                    errors.append(f"{tbl_name}: unknown target species {target_sym}")
+                    continue
+                if kind_sym == "FORM_CHANGE_BATTLE_GIGANTAMAX":
+                    gm = gmax_move_table.get(target_sym)
+                    if gm is None:
+                        errors.append(f"{tbl_name}: missing sGMaxMoveTable entry for {target_sym}")
+                        continue
+                    type_sym, move_sym = gm
+                    type_id = type_ids.get(type_sym)
+                    move_id = move_ids.get(move_sym)
+                    if type_id is None or type_id <= 0:
+                        errors.append(f"{tbl_name}: unknown G-Max move type {type_sym} for {target_sym}")
+                        continue
+                    if move_id is None or move_id <= 0:
+                        errors.append(f"{tbl_name}: unknown G-Max move {move_sym} for {target_sym}")
+                        continue
+                    eff_class = GMAX_EFFECT_CLASS_MAP.get(move_sym, GMAX_OTHER)
+                    entry = (target_id, move_id, type_id, eff_class)
+                    prev = gmax_by_base.get(base_id)
+                    if prev is not None and prev != entry:
+                        errors.append(f"{tbl_name}: conflicting G-Max for {base_sym} (id={base_id}): {prev} vs {entry}")
+                        continue
+                    gmax_by_base[base_id] = entry
+                else:
+                    if len(toks) < 3:
+                        errors.append(f"{tbl_name}: missing trigger for {kind_sym} -> {target_sym}")
+                        continue
+                    kind_val, extra_flags = FORM_CHANGE_KIND_MAP[kind_sym]
+                    trigger_sym = toks[2]
+                    trigger_env = move_ids if kind_val == FORM_MEGA_MOVE else item_ids
+                    trigger_id = trigger_env.get(trigger_sym)
+                    if trigger_id is None or trigger_id <= 0:
+                        errors.append(f"{tbl_name}: unknown trigger {trigger_sym} for {kind_sym} -> {target_sym}")
+                        continue
+                    form_set.add((base_id, kind_val, target_id, trigger_id, extra_flags))
+
+    if len(form_set) > MAX_FORM_ENTRIES:
+        errors.append(f"Extracted FORM count {len(form_set)} exceeds POKE_AI_MAX_FORM_ENTRIES ({MAX_FORM_ENTRIES})")
+    if errors:
+        raise ValueError("forms_gimmick_meta extraction failed:\n  " + "\n  ".join(errors))
+
+    form_rows = sorted(form_set, key=lambda r: (r[0], r[1], r[2], r[3]))
+    gmax_rows = [(bid, val[0], val[1], val[2], val[3]) for bid, val in sorted(gmax_by_base.items())]
+    return form_rows, gmax_rows
 
 
 def parse_species_aliases(species_h_path: Path) -> tuple[set[str], dict[str, str]]:
@@ -1355,6 +1591,16 @@ def generate_ai_metadata(emerald_root: Path, out_dir: Path, assets_src_dir: Path
         for line in species_rows:
             f.write(line + "\n")
 
+    # Step 5b: Auto-extract Mega, Z-A Mega, Primal, Ultra Burst, and Gigantamax metadata.
+    form_rows, gmax_rows = extract_forms_gimmick_meta(
+        cpp, emerald_root, species_entries, species_ids, item_ids, move_ids, type_ids, str_defs
+    )
+    with (out_dir / "forms_gimmick_meta.tsv").open("w", encoding="utf-8", newline="\n") as f:
+        for base_id, kind_val, target_id, trigger_id, extra_flags in form_rows:
+            f.write(f"FORM\t{base_id}\t{kind_val}\t{target_id}\t{trigger_id}\t{extra_flags:x}\n")
+        for base_id, gmax_id, gmax_move_id, gmax_type_id, eff_class in gmax_rows:
+            f.write(f"GMAX\t{base_id}\t{gmax_id}\t{gmax_move_id}\t{gmax_type_id}\t{eff_class}\n")
+
     # Step 6: Resolve optional competitive overrides (meta_overrides_src.tsv -> meta_overrides.tsv).
     overrides_count = 0
     pair_count = 0
@@ -1364,6 +1610,8 @@ def generate_ai_metadata(emerald_root: Path, out_dir: Path, assets_src_dir: Path
         resolved_lines: list[str] = []
         seen_mon_sids: set[int] = set()
         seen_pairs: set[tuple[int, int]] = set()
+        seen_tera_sids: set[int] = set()
+        seen_ab_pref_sids: set[int] = set()
         unresolved_errors: list[str] = []
         for lineno, raw_line in enumerate(src_ov.read_text(encoding="utf-8").splitlines(), 1):
             line = raw_line.strip()
@@ -1415,10 +1663,70 @@ def generate_ai_metadata(emerald_root: Path, out_dir: Path, assets_src_dir: Path
                 resolved_lines.append(f"PAIR\t{s1}\t{s2}\t{pair_bonus}\t{tag}")
                 overrides_count += 1
                 pair_count += 1
+            elif kind == "TERA" and len(parts) == 4:
+                sp_sym = parts[1].strip()
+                sid = species_ids.get(sp_sym)
+                if sid is None or sid <= 0:
+                    unresolved_errors.append(f"line {lineno}: unknown TERA species {sp_sym}")
+                    continue
+                if sid in seen_tera_sids:
+                    unresolved_errors.append(f"line {lineno}: duplicate TERA species {sp_sym} (id={sid})")
+                    continue
+                t_syms = [t.strip() for t in parts[2].split(",") if t.strip()]
+                if not (1 <= len(t_syms) <= 2):
+                    unresolved_errors.append(f"line {lineno}: TERA expects 1..2 types on {sp_sym}, got {parts[2]!r}")
+                    continue
+                t_ids: list[str] = []
+                bad_type = False
+                for t_sym in t_syms:
+                    tid = type_ids.get(t_sym)
+                    if tid is None or tid <= 0:
+                        unresolved_errors.append(f"line {lineno}: unknown TERA type {t_sym} on {sp_sym}")
+                        bad_type = True
+                        break
+                    t_ids.append(str(tid))
+                if bad_type:
+                    continue
+                try:
+                    bonus = int(parts[3])
+                except ValueError:
+                    unresolved_errors.append(f"line {lineno}: invalid TERA bonus {parts[3]!r} on {sp_sym}")
+                    continue
+                if not (-20 <= bonus <= 30):
+                    unresolved_errors.append(f"line {lineno}: TERA bonus {bonus} out of range [-20, 30] on {sp_sym}")
+                    continue
+                seen_tera_sids.add(sid)
+                resolved_lines.append(f"TERA\t{sid}\t{','.join(t_ids)}\t{bonus}")
+                overrides_count += 1
+            elif kind == "AB_PREF" and len(parts) == 4:
+                sp_sym = parts[1].strip()
+                ab_sym = parts[2].strip()
+                sid = species_ids.get(sp_sym)
+                ab_id = ability_ids.get(ab_sym)
+                if sid is None or sid <= 0:
+                    unresolved_errors.append(f"line {lineno}: unknown AB_PREF species {sp_sym}")
+                    continue
+                if ab_id is None or ab_id <= 0:
+                    unresolved_errors.append(f"line {lineno}: unknown AB_PREF ability {ab_sym} on {sp_sym}")
+                    continue
+                if sid in seen_ab_pref_sids:
+                    unresolved_errors.append(f"line {lineno}: duplicate AB_PREF species {sp_sym} (id={sid})")
+                    continue
+                try:
+                    bonus = int(parts[3])
+                except ValueError:
+                    unresolved_errors.append(f"line {lineno}: invalid AB_PREF bonus {parts[3]!r} on {sp_sym}")
+                    continue
+                if not (0 <= bonus <= 40):
+                    unresolved_errors.append(f"line {lineno}: AB_PREF bonus {bonus} out of range [0, 40] on {sp_sym}")
+                    continue
+                seen_ab_pref_sids.add(sid)
+                resolved_lines.append(f"AB_PREF\t{sid}\t{ab_id}\t{bonus}")
+                overrides_count += 1
             else:
                 unresolved_errors.append(f"line {lineno}: malformed override row: {line}")
-        if pair_count > 128:
-            unresolved_errors.append(f"PAIR override count {pair_count} exceeds POKE_AI_MAX_PAIR_OVERRIDES (128)")
+        if pair_count > MAX_PAIR_OVERRIDES:
+            unresolved_errors.append(f"PAIR override count {pair_count} exceeds POKE_AI_MAX_PAIR_OVERRIDES ({MAX_PAIR_OVERRIDES})")
         if unresolved_errors:
             raise ValueError("meta_overrides_src.tsv validation failed:\n  " + "\n  ".join(unresolved_errors))
         dst_ov.write_text("\n".join(resolved_lines) + ("\n" if resolved_lines else ""), encoding="utf-8")
@@ -1433,6 +1741,8 @@ def generate_ai_metadata(emerald_root: Path, out_dir: Path, assets_src_dir: Path
         "abilities_ai": len(abilities_rows),
         "items_ai": len(items_rows),
         "species_ai": len(species_rows),
+        "forms_ai": len(form_rows),
+        "gmax_ai": len(gmax_rows),
         "meta_overrides": overrides_count,
     }
 
@@ -1475,6 +1785,7 @@ def main() -> int:
         "AI META DONE -> "
         f"species={counts['species_ai']} moves={counts['moves_ai']} "
         f"abilities={counts['abilities_ai']} items={counts['items_ai']} "
+        f"forms={counts['forms_ai']} gmax={counts['gmax_ai']} "
         f"overrides={counts['meta_overrides']}",
         flush=True,
     )

@@ -322,6 +322,101 @@ static void LoadMetaOverrides(struct PoketopiaAiDatabase* db, const char* path) 
 				po->bonus = (int16_t) ClampI32(bonus, -60, 100);
 				snprintf(po->tag, sizeof(po->tag), "%s", tag);
 			}
+		} else if (strncmp(line, "TERA\t", 5) == 0) {
+			unsigned sid = 0;
+			int bonus = 0;
+			char typesBuf[64];
+			typesBuf[0] = '\0';
+			if (sscanf(line + 5, "%u\t%63s\t%d", &sid, typesBuf, &bonus) == 3
+					&& sid < POKE_AI_MAX_SPECIES_CAP && db->species[sid].valid) {
+				struct PoketopiaAiSpeciesMeta* sp = &db->species[sid];
+				uint8_t tCount = 0;
+				uint8_t parsedTypes[2] = { 0, 0 };
+				char* p = typesBuf;
+				while (p && *p && tCount < 2) {
+					char* endp = NULL;
+					unsigned long tid = strtoul(p, &endp, 10);
+					if (tid > 0 && tid < POKE_AI_NUM_TYPES) {
+						parsedTypes[tCount++] = (uint8_t) tid;
+					}
+					if (endp && *endp == ',') {
+						p = endp + 1;
+					} else {
+						break;
+					}
+				}
+				if (tCount > 0) {
+					sp->metaTeraTypes[0] = parsedTypes[0];
+					sp->metaTeraTypes[1] = parsedTypes[1];
+					sp->metaTeraBonus = (int8_t) ClampI32(bonus, -20, 30);
+				}
+			}
+		} else if (strncmp(line, "AB_PREF\t", 8) == 0) {
+			unsigned sid = 0, abId = 0;
+			int bonus = 0;
+			if (sscanf(line + 8, "%u\t%u\t%d", &sid, &abId, &bonus) == 3
+					&& sid < POKE_AI_MAX_SPECIES_CAP && db->species[sid].valid
+					&& abId > 0 && abId < POKE_AI_MAX_ABILITIES_CAP) {
+				struct PoketopiaAiSpeciesMeta* sp = &db->species[sid];
+				sp->metaPrefAbility = (uint16_t) abId;
+				sp->metaPrefAbilityBonus = (int8_t) ClampI32(bonus, 0, 40);
+			}
+		}
+	}
+	fclose(fp);
+}
+
+/*
+ * Loads auto-extracted form-change (Mega/Primal/Ultra Burst) and Gigantamax
+ * tables into db->forms[] and db->gmax[]. Missing file is tolerated so callers
+ * running against older asset bundles keep formCount == 0 cleanly.
+ * Precondition: db->gmax != NULL.
+ */
+static void LoadFormsGimmickMeta(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return;
+	}
+	char line[256];
+	while (fgets(line, sizeof(line), fp)) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#') {
+			continue;
+		}
+		if (strncmp(line, "FORM\t", 5) == 0) {
+			/* Silently stop inserting past POKE_AI_MAX_FORM_ENTRIES; generator enforces the same cap. */
+			if (db->formCount >= POKE_AI_MAX_FORM_ENTRIES) {
+				continue;
+			}
+			unsigned baseId = 0, kind = 0, targetId = 0, triggerId = 0, flags = 0;
+			if (sscanf(line + 5, "%u\t%u\t%u\t%u\t%x",
+					&baseId, &kind, &targetId, &triggerId, &flags) == 5
+					&& baseId > 0 && baseId < POKE_AI_MAX_SPECIES_CAP
+					&& targetId > 0 && targetId < POKE_AI_MAX_SPECIES_CAP
+					&& kind >= POKE_AI_FORM_MEGA_ITEM && kind <= POKE_AI_FORM_ULTRA_BURST) {
+				struct PoketopiaAiFormMeta* fm = &db->forms[db->formCount++];
+				fm->baseSpecies = (uint16_t) baseId;
+				fm->targetSpecies = (uint16_t) targetId;
+				fm->triggerId = (uint16_t) triggerId;
+				fm->kind = (uint8_t) kind;
+				fm->flags = (uint8_t) (flags & 0xFFu);
+			}
+		} else if (strncmp(line, "GMAX\t", 5) == 0) {
+			unsigned baseId = 0, gmaxId = 0, gmaxMoveId = 0, gmaxTypeId = 0, effClass = 0;
+			if (sscanf(line + 5, "%u\t%u\t%u\t%u\t%u",
+					&baseId, &gmaxId, &gmaxMoveId, &gmaxTypeId, &effClass) == 5
+					&& baseId > 0 && baseId < POKE_AI_MAX_SPECIES_CAP
+					&& gmaxId > 0 && gmaxId < POKE_AI_MAX_SPECIES_CAP
+					&& gmaxMoveId > 0 && gmaxMoveId < POKE_AI_MAX_MOVES_CAP
+					&& gmaxTypeId < POKE_AI_NUM_TYPES
+					&& effClass <= POKE_AI_GMAX_OTHER) {
+				struct PoketopiaAiGmaxMeta* gm = &db->gmax[baseId];
+				gm->valid = 1u;
+				gm->moveType = (uint8_t) gmaxTypeId;
+				gm->effectClass = (uint8_t) effClass;
+				gm->gmaxSpecies = (uint16_t) gmaxId;
+				gm->gmaxMoveId = (uint16_t) gmaxMoveId;
+			}
 		}
 	}
 	fclose(fp);
@@ -379,12 +474,13 @@ bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bo
 	memset(db, 0, sizeof(*db));
 	PoketopiaAiSetDefaultWeights(&db->weights);
 
-	/* Allocate dense lookup tables on host heap (roughly ~220 KB total). */
+	/* Allocate dense lookup tables on host heap (roughly ~240 KB total). */
 	db->moves = calloc(POKE_AI_MAX_MOVES_CAP, sizeof(*db->moves));
 	db->abilities = calloc(POKE_AI_MAX_ABILITIES_CAP, sizeof(*db->abilities));
 	db->items = calloc(POKE_AI_MAX_ITEMS_CAP, sizeof(*db->items));
 	db->species = calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(*db->species));
-	if (!db->moves || !db->abilities || !db->items || !db->species) {
+	db->gmax = calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(*db->gmax));
+	if (!db->moves || !db->abilities || !db->items || !db->species || !db->gmax) {
 		PoketopiaAiDbDeinit(db);
 		return false;
 	}
@@ -403,6 +499,10 @@ bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bo
 		PoketopiaAiDbDeinit(db);
 		return false;
 	}
+
+	/* Load structural form/G-Max metadata even when competitive overrides are disabled. */
+	snprintf(path, sizeof(path), "%s/forms_gimmick_meta.tsv", assetsDir);
+	LoadFormsGimmickMeta(db, path);
 
 	if (loadOverrides) {
 		snprintf(path, sizeof(path), "%s/meta_overrides.tsv", assetsDir);
@@ -423,6 +523,7 @@ void PoketopiaAiDbDeinit(struct PoketopiaAiDatabase* db) {
 	free(db->abilities);
 	free(db->items);
 	free(db->species);
+	free(db->gmax);
 	memset(db, 0, sizeof(*db));
 }
 

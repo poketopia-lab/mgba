@@ -291,6 +291,40 @@ struct PoketopiaAiItemMeta {
 	uint32_t flags;
 };
 
+#define POKE_AI_MAX_FORM_ENTRIES    256u
+#define POKE_AI_FORM_MEGA_ITEM      1u
+#define POKE_AI_FORM_MEGA_MOVE      2u
+#define POKE_AI_FORM_PRIMAL         3u
+#define POKE_AI_FORM_ULTRA_BURST    4u
+#define POKE_AI_FORM_FLAG_NO_ITEM_COST (1u << 0)
+
+#define POKE_AI_GMAX_NONE           0u
+#define POKE_AI_GMAX_AURORA_VEIL    1u
+#define POKE_AI_GMAX_RESIDUAL_DOT   2u
+#define POKE_AI_GMAX_PIERCE_PROTECT 3u
+#define POKE_AI_GMAX_TEAM_HEAL_BUFF 4u
+#define POKE_AI_GMAX_TRAP_STATUS    5u
+#define POKE_AI_GMAX_HAZARD_FIELD   6u
+#define POKE_AI_GMAX_OTHER          7u
+
+/* Auto-extracted in-battle form-change metadata (Mega/Primal/Ultra Burst). */
+struct PoketopiaAiFormMeta {
+	uint16_t baseSpecies;
+	uint16_t targetSpecies;
+	uint16_t triggerId; /* Item ID for MEGA_ITEM/PRIMAL/ULTRA_BURST; Move ID for MEGA_MOVE */
+	uint8_t kind;       /* POKE_AI_FORM_* */
+	uint8_t flags;      /* POKE_AI_FORM_FLAG_* */
+};
+
+/* Auto-extracted Gigantamax signature move metadata indexed by base species ID. */
+struct PoketopiaAiGmaxMeta {
+	uint8_t valid;
+	uint8_t moveType;
+	uint8_t effectClass; /* POKE_AI_GMAX_* */
+	uint16_t gmaxSpecies;
+	uint16_t gmaxMoveId;
+};
+
 struct PoketopiaAiSpeciesMeta {
 	uint8_t valid;
 	uint8_t type1;
@@ -307,6 +341,10 @@ struct PoketopiaAiSpeciesMeta {
 	uint64_t metaExtraRoleFlags;
 	uint16_t metaMoves[POKE_AI_MAX_MOVES];
 	uint8_t metaMoveCount;
+	uint8_t metaTeraTypes[2];
+	int8_t metaTeraBonus;
+	uint16_t metaPrefAbility;
+	int8_t metaPrefAbilityBonus;
 };
 
 struct PoketopiaAiPairOverride {
@@ -356,6 +394,9 @@ struct PoketopiaAiDatabase {
 	struct PoketopiaAiSpeciesMeta* species;
 	struct PoketopiaAiPairOverride pairOverrides[POKE_AI_MAX_PAIR_OVERRIDES];
 	uint16_t pairOverrideCount;
+	struct PoketopiaAiFormMeta forms[POKE_AI_MAX_FORM_ENTRIES];
+	uint16_t formCount;
+	struct PoketopiaAiGmaxMeta* gmax; /* calloc(POKE_AI_MAX_SPECIES_CAP) */
 	struct PoketopiaAiWeights weights;
 };
 
@@ -474,7 +515,7 @@ void PoketopiaAiSetDefaultWeights(struct PoketopiaAiWeights* outWeights);
 
 /*
  * Loads AI metadata TSVs (moves, abilities, items, species, weights, and
- * optionally meta_overrides) from assetsDir into db.
+ * optionally forms_gimmick_meta.tsv and meta_overrides.tsv) from assetsDir into db.
  *
  * Args:
  *   db: Target database struct owned by caller; must be released via PoketopiaAiDbDeinit.

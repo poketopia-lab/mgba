@@ -594,6 +594,47 @@ def main() -> int:
         f"src={len(src_ov_lines)} resolved={len(gen_ov_lines)} pairs={len(pair_lines)}/128",
     )
 
+    # -----------------------------------------------------------------------
+    # 19. Auto-extracted forms_gimmick_meta.tsv integrity (Mega, Primal, Ultra, G-Max)
+    # -----------------------------------------------------------------------
+    forms_tsv = assets_dir / "forms_gimmick_meta.tsv"
+    form_rows: set[tuple[int, int, int, int, int]] = set()
+    gmax_rows: dict[int, tuple[int, int, int, int]] = {}
+    if forms_tsv.is_file():
+        for ln in forms_tsv.read_text(encoding="utf-8").splitlines():
+            p = ln.split("\t")
+            if len(p) == 6 and p[0] == "FORM":
+                form_rows.add((int(p[1]), int(p[2]), int(p[3]), int(p[4]), int(p[5], 16)))
+            elif len(p) == 6 and p[0] == "GMAX":
+                gmax_rows[int(p[1])] = (int(p[2]), int(p[3]), int(p[4]), int(p[5]))
+
+    expected_forms = {
+        (env["SPECIES_GENGAR"], 1, env["SPECIES_GENGAR_MEGA"], env["ITEM_GENGARITE"], 0),
+        (env["SPECIES_RAYQUAZA"], 2, env["SPECIES_RAYQUAZA_MEGA"], env["MOVE_DRAGON_ASCENT"], 1),
+        (env["SPECIES_KYOGRE"], 3, env["SPECIES_KYOGRE_PRIMAL"], env["ITEM_BLUE_ORB"], 0),
+        (env["SPECIES_NECROZMA_DUSK_MANE"], 4, env["SPECIES_NECROZMA_ULTRA"], env["ITEM_ULTRANECROZIUM_Z"], 0),
+        (env["SPECIES_NECROZMA_DAWN_WINGS"], 4, env["SPECIES_NECROZMA_ULTRA"], env["ITEM_ULTRANECROZIUM_Z"], 0),
+    }
+    lapras_gm = gmax_rows.get(env["SPECIES_LAPRAS"])
+    charizard_gm = gmax_rows.get(env["SPECIES_CHARIZARD"])
+    urshifu_gm = gmax_rows.get(env["SPECIES_URSHIFU_SINGLE_STRIKE"])
+    forms_ok = (
+        forms_tsv.is_file()
+        and len(form_rows) >= 50
+        and len(gmax_rows) >= 30
+        and expected_forms.issubset(form_rows)
+        and lapras_gm == (env["SPECIES_LAPRAS_GMAX"], env["MOVE_G_MAX_RESONANCE"], env["TYPE_ICE"], 1)
+        and charizard_gm == (env["SPECIES_CHARIZARD_GMAX"], env["MOVE_G_MAX_WILDFIRE"], env["TYPE_FIRE"], 2)
+        and urshifu_gm == (env["SPECIES_URSHIFU_SINGLE_STRIKE_GMAX"], env["MOVE_G_MAX_ONE_BLOW"], env["TYPE_DARK"], 3)
+    )
+    check(
+        "19. forms_gimmick_meta.tsv auto-extraction (Mega/Primal/Ultra/G-Max)",
+        forms_ok,
+        f"exists={forms_tsv.is_file()} forms={len(form_rows)} gmax={len(gmax_rows)} "
+        f"missing_forms={len(expected_forms - form_rows)} "
+        f"lapras={lapras_gm} charizard={charizard_gm} urshifu_ss={urshifu_gm}",
+    )
+
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
     return 0 if failed == 0 else 1
 
