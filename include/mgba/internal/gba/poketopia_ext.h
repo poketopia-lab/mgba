@@ -814,6 +814,26 @@ enum PoketopiaPartyBallState {
 #define POKE_BATTLE_BANNER_NEON            (1u << 4)
 #define POKE_BATTLE_BANNER_CAULDRON        (1u << 5)
 
+#define POKE_BATTLE_POPUP_NONE             0u
+#define POKE_BATTLE_POPUP_ABILITY          1u
+#define POKE_BATTLE_POPUP_ITEM             2u
+
+#define POKE_BATTLE_POPUP_STATE_HIDDEN     0u
+#define POKE_BATTLE_POPUP_STATE_SLIDE_IN   1u
+#define POKE_BATTLE_POPUP_STATE_IDLE       2u
+#define POKE_BATTLE_POPUP_STATE_SLIDE_OUT  3u
+
+#define POKE_BATTLE_POPUP_FLAG_UPDATED     (1u << 0)
+
+struct PoketopiaBattlePopupSlot {
+	uint16_t entryId;
+	uint8_t kind;
+	uint8_t state;
+	uint8_t progress;
+	uint8_t flags;
+	uint8_t reserved[2];
+};
+
 struct PoketopiaBattleUiSlot {
 	uint16_t species;
 	uint16_t hp;
@@ -918,11 +938,14 @@ struct PoketopiaBattleUiPacket {
 	uint8_t onboardingTipId;
 	uint8_t battleBannerFlags;
 	uint8_t cauldronLevel;
-	uint8_t reserved[133];
+	uint8_t moveDetailOpen;
+	struct PoketopiaBattlePopupSlot popups[4];
+	uint8_t reserved[100];
 };
 
 static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");
 static_assert(sizeof(struct PoketopiaBattleUiMove) == 16, "PoketopiaBattleUiMove ABI size must be 16 B");
+static_assert(sizeof(struct PoketopiaBattlePopupSlot) == 8, "PoketopiaBattlePopupSlot ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaBattleUiPacket) == 464, "PoketopiaBattleUiPacket ABI size must be 464 B");
 
 /* -------------------------------------------------------------------------
@@ -1658,6 +1681,7 @@ struct PoketopiaQuestToastItem {
 #define POKE_BMSG_FLAG_INSTANT_SPEED  (1u << 4)
 #define POKE_BMSG_FLAG_IS_LINK        (1u << 5)
 #define POKE_BMSG_FLAG_FALLBACK_ONLY  (1u << 6)
+#define POKE_BMSG_FLAG_IN_BATTLE      (1u << 7)
 
 #define POKE_BMSG_MON_PRESENT         (1u << 0)
 #define POKE_BMSG_MON_IS_OPPONENT     (1u << 1)
@@ -1752,6 +1776,7 @@ struct GBAPoketopiaExt {
 	bool liveHudActive;
 	bool battleUiActive;
 	bool battleMsgActive;
+	bool battleMsgInBattle;
 	bool dirty;
 	bool fontChecked;
 	bool aiSelectDbChecked;
