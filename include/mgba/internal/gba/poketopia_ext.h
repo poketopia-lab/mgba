@@ -43,6 +43,8 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_QUEST_UI_MAGIC      0x45545048u /* "HPTE" */
 #define POKE_EXT_QUEST_TOAST_MAGIC   0x46545048u /* "HPTF" */
 #define POKE_EXT_BATTLE_MSG_MAGIC    0x47545048u /* "HPTG" */
+#define POKE_EXT_OPTION_MAGIC        0x48545048u /* "HPTH" */
+#define POKE_EXT_SUMMARY_MAGIC       0x49545048u /* "HPTI" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -62,8 +64,8 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_QUEST_UI_V1      0x000Eu
 #define POKE_EXT_CMD_QUEST_TOAST_V1   0x000Fu
 #define POKE_EXT_CMD_BATTLE_MSG_V1    0x0010u
-#define POKE_EXT_CMD_QUEST_UI_V1      0x000Eu
-#define POKE_EXT_CMD_QUEST_TOAST_V1   0x000Fu
+#define POKE_EXT_CMD_OPTION_MENU_V1   0x0011u
+#define POKE_EXT_CMD_SUMMARY_UI_V1    0x0012u
 
 #define POKE_AI_SELECT_STATUS_PENDING     0u
 #define POKE_AI_SELECT_STATUS_OK          1u
@@ -1770,6 +1772,118 @@ static_assert(sizeof(struct PoketopiaBattleMsgMon) == 24, "PoketopiaBattleMsgMon
 static_assert(sizeof(struct PoketopiaBattleMsgBuff) == 32, "PoketopiaBattleMsgBuff ABI size must be 32 B");
 static_assert(sizeof(struct PoketopiaBattleMsgPacket) == 464, "PoketopiaBattleMsgPacket ABI size must be 464 B");
 
+#define POKE_OPTION_MAX_ITEMS        32u
+#define POKE_OPTION_HD_VISIBLE_ROWS  8u
+#define POKE_OPTION_FLAG_DIRTY       (1u << 0)
+
+struct PoketopiaOptionPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint8_t category;
+	uint8_t cursor;
+	uint8_t scrollOffset;
+	uint8_t itemCount;
+	uint8_t visibleRows;
+	uint8_t windowFrameType;
+	uint8_t flags;
+	uint8_t pad0;
+
+	uint8_t entryIds[POKE_OPTION_MAX_ITEMS];
+	uint8_t choices[POKE_OPTION_MAX_ITEMS];
+	uint8_t choiceCounts[POKE_OPTION_MAX_ITEMS];
+	uint8_t categories[POKE_OPTION_MAX_ITEMS];
+
+	uint8_t reserved[316];
+};
+
+static_assert(sizeof(struct PoketopiaOptionPacket) == 464, "PoketopiaOptionPacket ABI size must be 464 B");
+
+#define POKE_SUMMARY_PAGE_INFO        0u
+#define POKE_SUMMARY_PAGE_MOVES       1u
+#define POKE_SUMMARY_FLAG_IS_BOX_MON   (1u << 0)
+#define POKE_SUMMARY_FLAG_IS_EGG       (1u << 1)
+#define POKE_SUMMARY_FLAG_IS_SHINY     (1u << 2)
+#define POKE_SUMMARY_FLAG_CAN_REORDER  (1u << 3)
+#define POKE_SUMMARY_FLAG_CHAMPIONS_EV (1u << 4)
+#define POKE_SUMMARY_FLAG_IV_LOCKED    (1u << 5)
+#define POKE_SUMMARY_FLAG_LV_LOCKED    (1u << 6)
+#define POKE_SUMMARY_FLAG_GMAX_FACTOR  (1u << 7)
+
+struct PoketopiaSummaryMove {
+	uint16_t moveId;
+	uint8_t pp;
+	uint8_t maxPp;
+	uint8_t moveType;
+	uint8_t category;
+	uint8_t power;
+	uint8_t accuracy;
+};
+
+struct PoketopiaSummaryPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint8_t mode;
+	uint8_t page;
+	uint8_t monIndex;
+	uint8_t monCount;
+	uint8_t monOrdinal;
+	uint8_t moveCursor;
+	uint8_t swapSrcSlot;
+	uint8_t flags;
+
+	uint16_t species;
+	uint16_t heldItem;
+	uint16_t abilityId;
+	uint16_t hp;
+	uint16_t maxHp;
+	uint16_t dexNum;
+
+	uint32_t personality;
+	uint32_t otId;
+	uint32_t experience;
+	uint32_t expToNextLevel;
+
+	uint8_t level;
+	uint8_t gender;
+	uint8_t pokeball;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t teraType;
+	uint8_t effectiveNature;
+	uint8_t birthNature;
+	uint8_t abilitySlot;
+	uint8_t friendship;
+	uint8_t dynamaxLevel;
+	uint8_t statusAilment;
+	uint8_t metLevel;
+	uint8_t metLocation;
+	uint8_t moveCount;
+	uint8_t speciesRankTier;
+
+	uint16_t stats[6];
+	uint8_t evs[6];
+	uint8_t ivs[6];
+	uint8_t baseStats[6];
+	uint16_t evTotal;
+
+	struct PoketopiaSummaryMove moves[4];
+	uint8_t nicknameUtf8[24];
+	uint8_t otNameUtf8[16];
+	uint8_t statusUtf8[64];
+	uint8_t speciesCostQuarter;
+	uint8_t pad1[3];
+	uint8_t reserved[228];
+};
+
+static_assert(sizeof(struct PoketopiaSummaryMove) == 8, "PoketopiaSummaryMove ABI size must be 8 B");
+static_assert(sizeof(struct PoketopiaSummaryPacket) == 464, "PoketopiaSummaryPacket ABI size must be 464 B");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -1803,6 +1917,8 @@ struct GBAPoketopiaExt {
 	struct PoketopiaQuestUiPacket questUiPacket;
 	struct PoketopiaQuestToastPacket questToastPacket;
 	struct PoketopiaBattleMsgPacket battleMsgPacket;
+	struct PoketopiaOptionPacket optionPacket;
+	struct PoketopiaSummaryPacket summaryPacket;
 	char battleMsgRenderedUtf8[256];
 	uint16_t battleMsgRevealChars;
 	uint8_t battleMsgFrameTick;

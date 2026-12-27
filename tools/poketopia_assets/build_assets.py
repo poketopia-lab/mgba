@@ -805,6 +805,9 @@ def main() -> int:
         if bstr_ver.is_file():
             subprocess.run([sys.executable, str(bstr_ver), str(bstr_src)], check=True)
         shutil.copy2(bstr_src, out_dir / "battle_strings_ja.tsv")
+    abdesc_src = Path(__file__).resolve().parent / "abilities_desc_ja.tsv"
+    if abdesc_src.is_file():
+        shutil.copy2(abdesc_src, out_dir / "abilities_desc_ja.tsv")
     ai_counts = generate_ai_metadata(emerald, out_dir, Path(__file__).resolve().parent)
 
     print(
