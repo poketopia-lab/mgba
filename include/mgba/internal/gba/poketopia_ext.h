@@ -1365,6 +1365,38 @@ enum PoketopiaHomeItem {
 	POKE_HOME_ITEM_COUNT     = 10,
 };
 
+enum PoketopiaHomePageMode {
+	POKE_HOME_PAGE_TOP   = 0,
+	POKE_HOME_PAGE_PREP  = 1,
+	POKE_HOME_PAGE_OTHER = 2,
+	POKE_HOME_PAGE_COUNT = 3,
+};
+
+enum PoketopiaHomeTopSlot {
+	POKE_HOME_TOP_COLOSSEUM = 0,
+	POKE_HOME_TOP_PREP      = 1,
+	POKE_HOME_TOP_QUEST     = 2,
+	POKE_HOME_TOP_OTHER     = 3,
+	POKE_HOME_TOP_COUNT     = 4,
+};
+
+enum PoketopiaHomePrepSlot {
+	POKE_HOME_PREP_SCOUT    = 0,
+	POKE_HOME_PREP_TRAINING = 1,
+	POKE_HOME_PREP_TEAMS    = 2,
+	POKE_HOME_PREP_ORGANIZE = 3,
+	POKE_HOME_PREP_SHOP     = 4,
+	POKE_HOME_PREP_COUNT    = 5,
+};
+
+enum PoketopiaHomeOtherSlot {
+	POKE_HOME_OTHER_RECORDS = 0,
+	POKE_HOME_OTHER_OPTIONS = 1,
+	POKE_HOME_OTHER_SAVE    = 2,
+	POKE_HOME_OTHER_FIELD   = 3,
+	POKE_HOME_OTHER_COUNT   = 4,
+};
+
 enum PoketopiaHomeModal {
 	POKE_HOME_MODAL_NONE          = 0,
 	POKE_HOME_MODAL_SAVE_CONFIRM  = 1,
@@ -1447,11 +1479,15 @@ struct PoketopiaHomePacket {
 	uint8_t questCompletionPercent;
 	uint8_t questFeaturedId;
 	uint8_t questFeaturedState;
-	uint8_t reserved[253];
+	uint8_t pageMode;
+	uint8_t subCursor;
+	uint8_t reserved[251];
 };
 
 static_assert(sizeof(struct PoketopiaHomeMonSlot) == 12, "PoketopiaHomeMonSlot ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaHomePacket) == 464, "PoketopiaHomePacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaHomePacket, pageMode) == 0x0D3, "HPTC pageMode offset must match ROM (0x0D3)");
+static_assert(offsetof(struct PoketopiaHomePacket, subCursor) == 0x0D4, "HPTC subCursor offset must match ROM (0x0D4)");
 
 enum PoketopiaBoxPane {
 	POKE_BOX_PANE_BOX   = 0,
