@@ -9325,29 +9325,31 @@ static void DrawBattleHudOverlayOnFrame(struct GBAPoketopiaExt* ext, mColor* out
 	DrawBox(&painter, mx + 2, my + 40, (mw - 4) / 2, 2, 0xFF1E9E76u, 0, 0);
 	DrawBox(&painter, mx + 2 + (mw - 4) / 2, my + 40, (mw - 4) / 2, 2, 0xFFE62845u, 0, 0);
 
-	struct mImage* hudEmblem = LoadUiSprite(ext, POKE_UI_EMBLEM_BATTLE_HUD);
-	if (hudEmblem) {
-		mImageComposite(&frameImg, hudEmblem, 18, 17);
-		DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu, "バトル状況", 50, 31, mALIGN_LEFT | mALIGN_VCENTER);
-	} else {
-		DrawLabelBold(ext, &painter, 11, 0xFFFFFFFFu, "バトル状況", 22, 31, mALIGN_LEFT | mALIGN_VCENTER);
-	}
-
 	bool hasBalPills = ((pkt->balanceModeMask & (POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES)) != 0u);
 	char fmtBuf[48];
 	snprintf(fmtBuf, sizeof(fmtBuf), "%s T%u",
 		pkt->isDoubles ? "ダブル" : "シングル",
 		(unsigned) (pkt->turnNumber > 0 ? pkt->turnNumber : 1u));
-	int fmtX = hasBalPills ? 122 : 134;
+	int fmtX = hasBalPills ? 125 : 134;
 	int fmtW = hasBalPills ? 68 : 86;
-	int pBallSlabX = hasBalPills ? 194 : 224;
-	int vsX = hasBalPills ? 303 : 333;
-	int oBallSlabX = hasBalPills ? 312 : 342;
+	int pBallSlabX = hasBalPills ? 197 : 224;
+	int vsX = hasBalPills ? 306 : 333;
+	int oBallSlabX = hasBalPills ? 315 : 342;
 	int lBtnX = hasBalPills ? 502 : 456;
 	int tab0X = hasBalPills ? 528 : 482;
 	int tab0W = hasBalPills ? 66 : 94;
 	int tab1X = hasBalPills ? 598 : 580;
 	int tab1W = hasBalPills ? 78 : 96;
+
+	struct mImage* hudEmblem = LoadUiSprite(ext, POKE_UI_EMBLEM_BATTLE_HUD);
+	int titleX = hudEmblem ? 50 : 22;
+	int titleMaxPt = hudEmblem ? 10 : 11;
+	/* Keep >= 5 px clearance from the slanted turn slab's bottom-left edge (fmtX - 5). */
+	int titleMaxW = (fmtX - 10) - titleX;
+	if (hudEmblem) {
+		mImageComposite(&frameImg, hudEmblem, 18, 17);
+	}
+	DrawLabelBoldFit(ext, &painter, titleMaxPt, 7, titleMaxW, 0xFFFFFFFFu, "バトル状況", titleX, 31, mALIGN_LEFT | mALIGN_VCENTER);
 
 	DrawSlantedSlab(&painter, fmtX, 18, fmtW, 24, -5, -5, 0xFF222A38u, 0xFF4B5C78u, 0);
 	DrawLabelBoldFit(ext, &painter, 7, 5, fmtW - 8, 0xFFE5ECF4u, fmtBuf, fmtX + fmtW / 2, 30, mALIGN_HCENTER | mALIGN_VCENTER);
@@ -9369,7 +9371,8 @@ static void DrawBattleHudOverlayOnFrame(struct GBAPoketopiaExt* ext, mColor* out
 	DrawPartyBallRow(ext, &painter, &frameImg, oBalls, oBallSlabX + 6, 23, 1.0f);
 
 	if (hasBalPills) {
-		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 498, 21, 18, 82, true, 1.0f);
+		/* maxW=80 keeps >= 3 px clearance from oBallSlab top-right (415) and 4 px to lBtn (502). */
+		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 498, 21, 18, 80, true, 1.0f);
 	}
 
 	/* Interactive Page Tabs: [L] [ 場の状態 ] [ ポケモン詳細 ] [R] */
