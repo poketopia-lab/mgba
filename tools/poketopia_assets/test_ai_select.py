@@ -1870,6 +1870,341 @@ def main() -> int:
         f"20_pick={r43_20['outIndices']}/{r43_20['topSelfPlans'][0]['final']}",
     )
 
+    # -----------------------------------------------------------------------
+    # 44. Custom Ability Tempest Veil (Altaria): defensive trait + Ground immunity
+    # -----------------------------------------------------------------------
+    self_altaria_solo = [
+        ("SPECIES_ALTARIA", "ITEM_SITRUS_BERRY", "ABILITY_NATURAL_CURE",
+         ["MOVE_DRAGON_PULSE", "MOVE_MOONBLAST", "MOVE_FLAMETHROWER", "MOVE_PROTECT"], (182, 90, 110, 122, 125, 100)),
+    ]
+    opp_altaria_neutral = [
+        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_STARAPTOR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r44a_alt_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_altaria_solo, opp_mons=opp_altaria_neutral, no_overrides=True, balance_mask=0x00,
+    )
+    r44a_alt_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_altaria_solo, opp_mons=opp_altaria_neutral, no_overrides=True, balance_mask=0x20,
+    )
+    # Verify Tempest Veil's TYPE_GROUND immunity independently of Altaria's Flying typing via SpreadImmune + Ground foe.
+    self_tv_static = [
+        ("SPECIES_RAICHU", "ITEM_SITRUS_BERRY", "ABILITY_STATIC",
+         ["MOVE_THUNDERBOLT", "MOVE_FAKE_OUT", "MOVE_GRASS_KNOT", "MOVE_PROTECT"], (135, 110, 75, 142, 100, 178)),
+        ("SPECIES_KROOKODILE", "ITEM_ASSAULT_VEST", "ABILITY_INTIMIDATE",
+         ["MOVE_EARTHQUAKE", "MOVE_KNOCK_OFF", "MOVE_ROCK_SLIDE", "MOVE_CLOSE_COMBAT"], (170, 169, 100, 76, 90, 158)),
+    ]
+    self_tv_active = [
+        ("SPECIES_RAICHU", "ITEM_SITRUS_BERRY", "ABILITY_CUSTOM_TEMPEST_VEIL",
+         ["MOVE_THUNDERBOLT", "MOVE_FAKE_OUT", "MOVE_GRASS_KNOT", "MOVE_PROTECT"], (135, 110, 75, 142, 100, 178)),
+        ("SPECIES_KROOKODILE", "ITEM_ASSAULT_VEST", "ABILITY_INTIMIDATE",
+         ["MOVE_EARTHQUAKE", "MOVE_KNOCK_OFF", "MOVE_ROCK_SLIDE", "MOVE_CLOSE_COMBAT"], (170, 169, 100, 76, 90, 158)),
+    ]
+    opp_ground_foe = [
+        ("SPECIES_HIPPOWDON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MUDSDALE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r44a_tv_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_tv_static, opp_mons=opp_ground_foe, no_overrides=True, balance_mask=0x00,
+    )
+    r44a_tv_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_tv_active, opp_mons=opp_ground_foe, no_overrides=True, balance_mask=0x00,
+    )
+    # Opponent Altaria: natural Flying gains defensive threat under 0x20, and non-Flying displayed type isolates passive Ground immunity pivot.
+    opp_altaria_nat = [("SPECIES_ALTARIA", "TYPE_NONE", "TYPE_NONE", 0)]
+    opp_altaria_grounded = [("SPECIES_ALTARIA", "TYPE_ELECTRIC", "TYPE_ELECTRIC", 0)]
+    r44b_nat_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_vs_raichu, opp_mons=opp_altaria_nat, no_overrides=True, balance_mask=0x00,
+    )
+    r44b_nat_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_vs_raichu, opp_mons=opp_altaria_nat, no_overrides=True, balance_mask=0x20,
+    )
+    r44b_gnd_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_vs_raichu, opp_mons=opp_altaria_grounded, no_overrides=True, balance_mask=0x00,
+    )
+    r44b_gnd_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_vs_raichu, opp_mons=opp_altaria_grounded, no_overrides=True, balance_mask=0x20,
+    )
+    r44b_eq_only_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=[self_vs_raichu[0]], opp_mons=opp_altaria_grounded, no_overrides=True, balance_mask=0x00,
+    )
+    r44b_eq_only_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=[self_vs_raichu[0]], opp_mons=opp_altaria_grounded, no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "44. Custom Tempest Veil (Altaria): defensive boost, SpreadImmune Ground immunity & opp Ground-locked pivot under 0x20",
+        r44a_alt_20["topSelfPlans"][0]["lead"] > r44a_alt_00["topSelfPlans"][0]["lead"]
+        and r44a_alt_20["topSelfPlans"][0]["final"] > r44a_alt_00["topSelfPlans"][0]["final"]
+        and "SpreadImmune" not in r44a_tv_off["detectedSelfCombo"]
+        and "SpreadImmune" in r44a_tv_on["detectedSelfCombo"]
+        and r44a_tv_on["topSelfPlans"][0]["defense"] > r44a_tv_off["topSelfPlans"][0]["defense"]
+        and r44b_nat_20["oppContextThreat"][0] > r44b_nat_00["oppContextThreat"][0]
+        and r44b_gnd_00["outIndices"] == [0]
+        and r44b_gnd_20["outIndices"] == [1]
+        and r44b_eq_only_00["topSelfPlans"][0]["offense"] >= 0
+        and r44b_eq_only_20["topSelfPlans"][0]["offense"] < 0,
+        f"self_alt(00->20)={r44a_alt_00['topSelfPlans'][0]['final']}->{r44a_alt_20['topSelfPlans'][0]['final']} "
+        f"tv_combo={r44a_tv_off['detectedSelfCombo']}->{r44a_tv_on['detectedSelfCombo']} "
+        f"opp_threat={r44b_nat_00['oppContextThreat'][0]}->{r44b_nat_20['oppContextThreat'][0]} "
+        f"pivot={r44b_gnd_00['outIndices']}->{r44b_gnd_20['outIndices']} "
+        f"eq_off={r44b_eq_only_00['topSelfPlans'][0]['offense']}->{r44b_eq_only_20['topSelfPlans'][0]['offense']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 45. Custom Ability Venom Cloak (Swalot): Poison immunity + defensive trait
+    # -----------------------------------------------------------------------
+    self_swalot_solo = [
+        ("SPECIES_SWALOT", "ITEM_SITRUS_BERRY", "ABILITY_LIQUID_OOZE",
+         ["MOVE_SLUDGE_BOMB", "MOVE_ICE_BEAM", "MOVE_EARTHQUAKE", "MOVE_PROTECT"], (207, 93, 103, 125, 103, 75)),
+    ]
+    self_swalot_spread = [
+        self_swalot_solo[0],
+        ("SPECIES_GENGAR", "ITEM_FOCUS_SASH", "ABILITY_CURSED_BODY",
+         ["MOVE_SLUDGE_WAVE", "MOVE_SHADOW_BALL", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (135, 76, 80, 182, 95, 178)),
+    ]
+    opp_poison_foes = [
+        ("SPECIES_MUK", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SEVIPER", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r45a_solo_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_swalot_solo, opp_mons=opp_poison_foes, no_overrides=True, balance_mask=0x00,
+    )
+    r45a_solo_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_swalot_solo, opp_mons=opp_poison_foes, no_overrides=True, balance_mask=0x20,
+    )
+    r45a_spr_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_swalot_spread, opp_mons=opp_poison_foes, no_overrides=True, balance_mask=0x00,
+    )
+    r45a_spr_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_swalot_spread, opp_mons=opp_poison_foes, no_overrides=True, balance_mask=0x20,
+    )
+    self_vs_swalot = [
+        ("SPECIES_ROSERADE", "ITEM_CHOICE_SPECS", "ABILITY_NATURAL_CURE",
+         ["MOVE_SLUDGE_WAVE", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (135, 72, 85, 194, 125, 156)),
+        ("SPECIES_STARAPTOR", "ITEM_SITRUS_BERRY", "ABILITY_KEEN_EYE",
+         ["MOVE_DOUBLE_EDGE", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (160, 152, 90, 63, 80, 130)),
+    ]
+    opp_swalot_only = [("SPECIES_SWALOT", "TYPE_NONE", "TYPE_NONE", 0)]
+    r45b_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_vs_swalot, opp_mons=opp_swalot_only, no_overrides=True, balance_mask=0x00,
+    )
+    r45b_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_vs_swalot, opp_mons=opp_swalot_only, no_overrides=True, balance_mask=0x20,
+    )
+    r45b_psn_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=[self_vs_swalot[0]], opp_mons=opp_swalot_only, no_overrides=True, balance_mask=0x00,
+    )
+    r45b_psn_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=[self_vs_swalot[0]], opp_mons=opp_swalot_only, no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "45. Custom Venom Cloak (Swalot): Sludge Wave SpreadImmune, Poison walling & opp Poison-locked pivot under 0x20",
+        "SpreadImmune" not in r45a_spr_00["detectedSelfCombo"]
+        and "SpreadImmune" in r45a_spr_20["detectedSelfCombo"]
+        and r45a_solo_20["topSelfPlans"][0]["defense"] >= r45a_solo_00["topSelfPlans"][0]["defense"]
+        and r45a_solo_20["topSelfPlans"][0]["lead"] > r45a_solo_00["topSelfPlans"][0]["lead"]
+        and r45a_solo_20["topSelfPlans"][0]["final"] > r45a_solo_00["topSelfPlans"][0]["final"]
+        and r45b_20["oppContextThreat"][0] > r45b_00["oppContextThreat"][0]
+        and r45b_00["outIndices"] == [0]
+        and r45b_20["outIndices"] == [1]
+        and r45b_psn_00["topSelfPlans"][0]["offense"] >= 0
+        and r45b_psn_20["topSelfPlans"][0]["offense"] < 0,
+        f"spr_combo={r45a_spr_00['detectedSelfCombo']}->{r45a_spr_20['detectedSelfCombo']} "
+        f"self_def/lead/final={r45a_solo_00['topSelfPlans'][0]['defense']}/{r45a_solo_00['topSelfPlans'][0]['lead']}/{r45a_solo_00['topSelfPlans'][0]['final']}->"
+        f"{r45a_solo_20['topSelfPlans'][0]['defense']}/{r45a_solo_20['topSelfPlans'][0]['lead']}/{r45a_solo_20['topSelfPlans'][0]['final']} "
+        f"opp_threat={r45b_00['oppContextThreat'][0]}->{r45b_20['oppContextThreat'][0]} "
+        f"pivot={r45b_00['outIndices']}->{r45b_20['outIndices']} "
+        f"psn_off={r45b_psn_00['topSelfPlans'][0]['offense']}->{r45b_psn_20['topSelfPlans'][0]['offense']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 46. Custom Ability Solar Bloom (Bellossom): Sun abuser Weather synergy
+    # -----------------------------------------------------------------------
+    self_solar_bloom = [
+        ("SPECIES_TORKOAL", "ITEM_CHARCOAL", "ABILITY_DROUGHT",
+         ["MOVE_HEAT_WAVE", "MOVE_EARTH_POWER", "MOVE_SOLAR_BEAM", "MOVE_PROTECT"], (177, 94, 160, 150, 90, 22)),
+        ("SPECIES_BELLOSSOM", "ITEM_LIFE_ORB", "ABILITY_HEALER",
+         ["MOVE_ENERGY_BALL", "MOVE_WEATHER_BALL", "MOVE_MOONBLAST", "MOVE_PROTECT"], (150, 90, 115, 156, 120, 70)),
+        ("SPECIES_FLORGES", "ITEM_LEFTOVERS", "ABILITY_FLOWER_VEIL",
+         ["MOVE_MOONBLAST", "MOVE_DAZZLING_GLEAM", "MOVE_ENERGY_BALL", "MOVE_PROTECT"], (165, 76, 88, 125, 155, 90)),
+        ("SPECIES_MILTANK", "ITEM_SITRUS_BERRY", "ABILITY_SCRAPPY",
+         ["MOVE_BODY_SLAM", "MOVE_ROCK_SLIDE", "MOVE_IRON_HEAD", "MOVE_PROTECT"], (170, 95, 105, 55, 85, 105)),
+        ("SPECIES_FURRET", "ITEM_SITRUS_BERRY", "ABILITY_KEEN_EYE",
+         ["MOVE_HYPER_VOICE", "MOVE_SHADOW_BALL", "MOVE_ICE_BEAM", "MOVE_PROTECT"], (160, 85, 80, 70, 75, 105)),
+        ("SPECIES_MILOTIC", "ITEM_LEFTOVERS", "ABILITY_COMPETITIVE",
+         ["MOVE_SCALD", "MOVE_ICE_BEAM", "MOVE_RECOVER", "MOVE_PROTECT"], (202, 72, 110, 120, 145, 101)),
+    ]
+    r46_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_solar_bloom, opp_mons=opp_standard, no_overrides=True, balance_mask=0x00,
+    )
+    r46_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_solar_bloom, opp_mons=opp_standard, no_overrides=True, balance_mask=0x20,
+    )
+    # Also verify double-passive Sun pair: Sunkern (passive Drought) + Bellossom (Healer + passive Solar Bloom).
+    self_sunkern_bellossom = [
+        self_passive_sun[0],
+        self_solar_bloom[1],
+    ]
+    r46_dp_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_sunkern_bellossom, opp_mons=opp_standard[:2], no_overrides=True, balance_mask=0x00,
+    )
+    r46_dp_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_sunkern_bellossom, opp_mons=opp_standard[:2], no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "46. Custom Solar Bloom (Bellossom): activates Sun abuser Weather combo with Drought/Sunkern under 0x20 (not 0x00)",
+        "Weather" not in r46_00["detectedSelfCombo"]
+        and "Weather" in r46_20["detectedSelfCombo"]
+        and "Weather" in r46_20["topSelfPlans"][0]["comboTags"]
+        and {0, 1}.issubset(set(r46_20["outIndices"]))
+        and r46_20["topSelfPlans"][0]["combo"] > r46_00["topSelfPlans"][0]["combo"]
+        and r46_20["topSelfPlans"][0]["final"] > r46_00["topSelfPlans"][0]["final"]
+        and "Weather" not in r46_dp_00["detectedSelfCombo"]
+        and "Weather" in r46_dp_20["detectedSelfCombo"]
+        and r46_dp_20["topSelfPlans"][0]["final"] > r46_dp_00["topSelfPlans"][0]["final"],
+        f"torkoal_combo={r46_00['detectedSelfCombo']}->{r46_20['topSelfPlans'][0]['comboTags']} "
+        f"pick={r46_20['outIndices']} final={r46_00['topSelfPlans'][0]['final']}->{r46_20['topSelfPlans'][0]['final']} "
+        f"sunkern_combo={r46_dp_00['detectedSelfCombo']}->{r46_dp_20['detectedSelfCombo']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 47. Offensive/Defensive/Anti-Flinch custom abilities under 0x20:
+    #     Glaceon (Frost Aura), Delphox (Arcane Lens), Umbreon (Lunar Guard),
+    #     Klinklang (Chrono Step), Bastiodon (Iron Will)
+    # -----------------------------------------------------------------------
+    opp_c47_neutral = [
+        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MILOTIC", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    self_c47_specs = [
+        ("Glaceon", ("SPECIES_GLACEON", "ITEM_SITRUS_BERRY", "ABILITY_SNOW_CLOAK",
+                     ["MOVE_ICE_BEAM", "MOVE_SHADOW_BALL", "MOVE_FREEZE_DRY", "MOVE_PROTECT"], (140, 72, 130, 182, 115, 85))),
+        ("Delphox", ("SPECIES_DELPHOX", "ITEM_SITRUS_BERRY", "ABILITY_BLAZE",
+                     ["MOVE_FLAMETHROWER", "MOVE_PSYCHIC", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (150, 81, 92, 166, 120, 156))),
+        ("Umbreon", ("SPECIES_UMBREON", "ITEM_LEFTOVERS", "ABILITY_SYNCHRONIZE",
+                     ["MOVE_DARK_PULSE", "MOVE_FOUL_PLAY", "MOVE_SNARL", "MOVE_PROTECT"], (202, 76, 140, 80, 178, 85))),
+        ("Klinklang", ("SPECIES_KLINKLANG", "ITEM_SITRUS_BERRY", "ABILITY_PLUS",
+                       ["MOVE_GEAR_GRIND", "MOVE_WILD_CHARGE", "MOVE_FACADE", "MOVE_PROTECT"], (135, 152, 135, 81, 105, 142))),
+    ]
+    c47_self_ok = True
+    c47_self_details = []
+    for label, mon in self_c47_specs:
+        r_off = run_scenario(
+            cli_bin, assets_dir, env, fmt="singles", pick=1,
+            self_mons=[mon], opp_mons=opp_c47_neutral, no_overrides=True, balance_mask=0x00,
+        )
+        r_on = run_scenario(
+            cli_bin, assets_dir, env, fmt="singles", pick=1,
+            self_mons=[mon], opp_mons=opp_c47_neutral, no_overrides=True, balance_mask=0x20,
+        )
+        ok_one = (
+            r_on["topSelfPlans"][0]["lead"] > r_off["topSelfPlans"][0]["lead"]
+            and r_on["topSelfPlans"][0]["final"] > r_off["topSelfPlans"][0]["final"]
+        )
+        if not ok_one:
+            c47_self_ok = False
+        c47_self_details.append(
+            f"{label}:{r_off['topSelfPlans'][0]['lead']}/{r_off['topSelfPlans'][0]['final']}->"
+            f"{r_on['topSelfPlans'][0]['lead']}/{r_on['topSelfPlans'][0]['final']}"
+        )
+
+    # Bastiodon (Iron Will): verify passive 0x20 boost AND isolate anti-flinch (SelfWP vs Fake Out) + anti-Intimidate vs pure-offense control.
+    self_bast_wp_pair = [
+        ("SPECIES_BASTIODON", "ITEM_WEAKNESS_POLICY", "ABILITY_STURDY",
+         ["MOVE_IRON_HEAD", "MOVE_ROCK_SLIDE", "MOVE_BODY_PRESS", "MOVE_PROTECT"], (167, 114, 188, 60, 158, 35)),
+        ("SPECIES_MEW", "ITEM_SITRUS_BERRY", "ABILITY_SYNCHRONIZE",
+         ["MOVE_VACUUM_WAVE", "MOVE_PSYCHIC", "MOVE_PROTECT", "MOVE_HELPING_HAND"], (175, 120, 120, 120, 120, 152)),
+    ]
+    self_bast_ctrl_off_only = [
+        ("SPECIES_BASTIODON", "ITEM_WEAKNESS_POLICY", "ABILITY_CUSTOM_FROST_AURA",
+         ["MOVE_IRON_HEAD", "MOVE_ROCK_SLIDE", "MOVE_BODY_PRESS", "MOVE_PROTECT"], (167, 114, 188, 60, 158, 35)),
+        self_bast_wp_pair[1],
+    ]
+    self_bast_ctrl_iron_will = [
+        ("SPECIES_BASTIODON", "ITEM_WEAKNESS_POLICY", "ABILITY_CUSTOM_IRON_WILL",
+         ["MOVE_IRON_HEAD", "MOVE_ROCK_SLIDE", "MOVE_BODY_PRESS", "MOVE_PROTECT"], (167, 114, 188, 60, 158, 35)),
+        self_bast_wp_pair[1],
+    ]
+    opp_intim_fakeout = [
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r47_bast_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_bast_wp_pair, opp_mons=opp_intim_fakeout, no_overrides=True, balance_mask=0x00,
+    )
+    r47_bast_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_bast_wp_pair, opp_mons=opp_intim_fakeout, no_overrides=True, balance_mask=0x20,
+    )
+    r47_bast_fa = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_bast_ctrl_off_only, opp_mons=opp_intim_fakeout, no_overrides=True, balance_mask=0x00,
+    )
+    r47_bast_iw = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_bast_ctrl_iron_will, opp_mons=opp_intim_fakeout, no_overrides=True, balance_mask=0x00,
+    )
+
+    # Opponent scoring impact for all 5 remaining custom-ability species under 0x20 vs 0x00.
+    opp_c47_five = [
+        ("SPECIES_GLACEON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_DELPHOX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_UMBREON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_BASTIODON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_KLINKLANG", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r47_opp_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_c47_five, no_overrides=True, balance_mask=0x00,
+    )
+    r47_opp_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_c47_five, no_overrides=True, balance_mask=0x20,
+    )
+    opp_threat_all_up = all(
+        r47_opp_20["oppContextThreat"][i] > r47_opp_00["oppContextThreat"][i]
+        for i in range(5)
+    )
+    check(
+        "47. Custom Frost Aura/Arcane Lens/Lunar Guard/Chrono Step/Iron Will boost self & opp scoring + Iron Will anti-flinch/Intimidate",
+        c47_self_ok
+        and opp_threat_all_up
+        and r47_bast_20["topSelfPlans"][0]["lead"] > r47_bast_00["topSelfPlans"][0]["lead"]
+        and r47_bast_20["topSelfPlans"][0]["combo"] > r47_bast_00["topSelfPlans"][0]["combo"]
+        and r47_bast_20["topSelfPlans"][0]["final"] > r47_bast_00["topSelfPlans"][0]["final"]
+        and r47_bast_iw["topSelfPlans"][0]["lead"] > r47_bast_fa["topSelfPlans"][0]["lead"]
+        and r47_bast_iw["topSelfPlans"][0]["combo"] > r47_bast_fa["topSelfPlans"][0]["combo"],
+        f"{' '.join(c47_self_details)} | "
+        f"bast_pas(00->20) lead={r47_bast_00['topSelfPlans'][0]['lead']}->{r47_bast_20['topSelfPlans'][0]['lead']} "
+        f"combo={r47_bast_00['topSelfPlans'][0]['combo']}->{r47_bast_20['topSelfPlans'][0]['combo']} "
+        f"iw_vs_fa lead={r47_bast_fa['topSelfPlans'][0]['lead']}->{r47_bast_iw['topSelfPlans'][0]['lead']} "
+        f"combo={r47_bast_fa['topSelfPlans'][0]['combo']}->{r47_bast_iw['topSelfPlans'][0]['combo']} | "
+        f"opp_threats={r47_opp_00['oppContextThreat'][:5]}->{r47_opp_20['oppContextThreat'][:5]}",
+    )
+
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
     return 0 if failed == 0 else 1
 

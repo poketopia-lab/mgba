@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from PIL import Image
 
+import ai_meta_gen as amg
 import build_assets as ba
 
 
@@ -119,10 +120,15 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
           Skips cleanly only if no checkout with tools/custom_balance/gen_balance.py exists.
         """
         parent_dir = Path(__file__).resolve().parents[3]
-        candidates = (
+        candidates: list[Path] = []
+        env_repo = os.environ.get("EMERALD_REPO")
+        if env_repo:
+            candidates.append(Path(env_repo))
+        candidates.extend([
+            parent_dir / "emerald-poketopia-wt-custom-abilities",
             parent_dir / "emerald-poketopia-wt-balance-mode-hd-ai",
             parent_dir / "emerald-poketopia",
-        )
+        ])
         emerald_root = next(
             (p for p in candidates if (p / "tools" / "custom_balance" / "gen_balance.py").is_file()),
             None,
@@ -191,7 +197,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             self.assertTrue(all(mv.startswith("MOVE_") and mv != "MOVE_NONE" for mv in ledian_bonus[3:7]))
 
     def test_write_ability_symbols_tsv_writes_all_abilities(self) -> None:
-        """Verify write_ability_symbols_tsv exports sorted id-to-symbol mappings.
+        """Verify write_ability_symbols_tsv exports sorted id-to-symbol mappings without sentinels.
 
         Args:
           None.
@@ -200,29 +206,218 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         Preconditions:
           None.
         Postconditions:
-          Output contains sorted <id>\\t<ABILITY_*> lines excluding non-ABILITY_ keys.
+          Output contains sorted <id>\\t<ABILITY_*> lines excluding non-ABILITY_ keys
+          and the ABILITY_CUSTOM_FIRST boundary sentinel alias.
         Edge cases:
-          Includes ABILITY_NONE (0) and excludes sentinel/count symbols not prefixed ABILITY_.
+          Includes ABILITY_NONE (0) and ABILITY_CUSTOM_FROST_AURA (320) while excluding
+          ABILITIES_COUNT* and ABILITY_CUSTOM_FIRST (320).
         """
         with tempfile.TemporaryDirectory() as tmp_dir:
             dst = Path(tmp_dir) / "abilities_symbols.tsv"
-            ba.write_ability_symbols_tsv(
+            written = ba.write_ability_symbols_tsv(
                 dst,
                 {
                     "ABILITY_DROUGHT": 70,
                     "ABILITY_NONE": 0,
                     "ABILITY_DRIZZLE": 2,
-                    "ABILITIES_COUNT": 320,
+                    "ABILITIES_COUNT": 328,
+                    "ABILITIES_COUNT_CUSTOM": 328,
+                    "ABILITY_CUSTOM_FIRST": 320,
+                    "ABILITY_CUSTOM_FROST_AURA": 320,
                 },
             )
+            self.assertEqual(written, 4)
             self.assertEqual(
                 dst.read_text(encoding="utf-8").splitlines(),
                 [
                     "0\tABILITY_NONE",
                     "2\tABILITY_DRIZZLE",
                     "70\tABILITY_DROUGHT",
+                    "320\tABILITY_CUSTOM_FROST_AURA",
                 ],
             )
+
+    def test_write_ability_descs_ja_tsv_merges_custom_symbols_by_compiled_id(self) -> None:
+        """Verify custom Japanese ability descriptions resolve dynamically from compiled enum IDs.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          ba.CUSTOM_ABILITY_DESC_JA_OVERRIDES defines all 8 ABILITY_CUSTOM_* descriptions.
+        Postconditions:
+          Confirms (a) standard 320..327 merge, (b) upstream-shifted 350..357 relocation
+          without hardcoded IDs, and (c) clean vanilla-only output when CUSTOM_ABILITIES == 0.
+        Edge cases:
+          Blank lines in source TSV are ignored and source file remains unmodified.
+        """
+        custom_syms = tuple(ba.CUSTOM_ABILITY_DESC_JA_OVERRIDES.keys())
+        self.assertEqual(len(custom_syms), 8)
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            src = Path(tmp_dir) / "abilities_desc_ja.tsv"
+            src_content = (
+                "0\t特性なし。\n"
+                "\n"
+                "2\t場に出たとき、5ターンのあいだ天候を「あめ」にする。\n"
+                "319\t直接攻撃で受けるダメージを半減する。\n"
+            )
+            src.write_text(src_content, encoding="utf-8", newline="\n")
+
+            # (a) Standard compiled IDs 320..327 merge onto vanilla base rows.
+            std_ids = {"ABILITY_NONE": 0, "ABILITY_DRIZZLE": 2, "ABILITY_CUSTOM_FIRST": 320}
+            for offset, sym in enumerate(custom_syms):
+                std_ids[sym] = 320 + offset
+            dst_std = Path(tmp_dir) / "out_std.tsv"
+            std_count = ba.write_ability_descs_ja_tsv(src, dst_std, std_ids)
+            self.assertEqual(std_count, 3 + len(custom_syms))
+            std_rows = dict(ln.split("\t", 1) for ln in dst_std.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(std_rows["0"], "特性なし。")
+            self.assertEqual(std_rows["319"], "直接攻撃で受けるダメージを半減する。")
+            for offset, sym in enumerate(custom_syms):
+                self.assertEqual(std_rows[str(320 + offset)], ba.CUSTOM_ABILITY_DESC_JA_OVERRIDES[sym])
+
+            # (b) Upstream-shifted IDs 350..357 relocate descriptions without hardcoded numbers.
+            shifted_ids = {"ABILITY_NONE": 0, "ABILITY_CUSTOM_FIRST": 350}
+            for offset, sym in enumerate(custom_syms):
+                shifted_ids[sym] = 350 + offset
+            dst_shift = Path(tmp_dir) / "out_shift.tsv"
+            shift_count = ba.write_ability_descs_ja_tsv(src, dst_shift, shifted_ids)
+            self.assertEqual(shift_count, 3 + len(custom_syms))
+            shift_rows = dict(ln.split("\t", 1) for ln in dst_shift.read_text(encoding="utf-8").splitlines())
+            for offset, sym in enumerate(custom_syms):
+                self.assertNotIn(str(320 + offset), shift_rows)
+                self.assertEqual(shift_rows[str(350 + offset)], ba.CUSTOM_ABILITY_DESC_JA_OVERRIDES[sym])
+
+            # (c) Compile-out (CUSTOM_ABILITIES == 0): emit strictly base vanilla rows.
+            dst_off = Path(tmp_dir) / "out_off.tsv"
+            off_count = ba.write_ability_descs_ja_tsv(src, dst_off, {"ABILITY_NONE": 0, "ABILITY_DRIZZLE": 2})
+            self.assertEqual(off_count, 3)
+            self.assertEqual(
+                dst_off.read_text(encoding="utf-8").splitlines(),
+                [
+                    "0\t特性なし。",
+                    "2\t場に出たとき、5ターンのあいだ天候を「あめ」にする。",
+                    "319\t直接攻撃で受けるダメージを半減する。",
+                ],
+            )
+            # Confirm the source vanilla file was never mutated.
+            self.assertEqual(src.read_text(encoding="utf-8"), src_content)
+
+    def test_generated_custom_abilities_assets_complete(self) -> None:
+        """Verify generated custom ability names, descriptions, symbols, AI meta, and passives.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          build/poketopia_assets has been generated from a ROM checkout with CUSTOM_ABILITIES enabled.
+        Postconditions:
+          Asserts all 8 ABILITY_CUSTOM_* entries resolve dynamically with matching Japanese
+          names/descriptions, exact AI metadata flags/immune types, no duplicate IDs or
+          ABILITY_CUSTOM_FIRST sentinel rows, and all 8 curated passive_abilities.tsv mappings.
+        Edge cases:
+          Skips cleanly only when build/poketopia_assets does not exist yet.
+        """
+        repo_root = Path(__file__).resolve().parents[2]
+        assets_dir = repo_root / "build" / "poketopia_assets"
+        # Skip cleanly before the first asset build, matching sibling generated-asset tests.
+        if not assets_dir.is_dir():
+            self.skipTest("build/poketopia_assets not generated yet")
+
+        # Parse abilities_symbols.tsv and confirm ABILITY_CUSTOM_FIRST sentinel is excluded.
+        sym_to_id: dict[str, int] = {}
+        id_to_syms: dict[int, list[str]] = {}
+        for raw_line in (assets_dir / "abilities_symbols.tsv").read_text(encoding="utf-8").splitlines():
+            if not raw_line.strip():
+                continue
+            aid_s, sym = raw_line.split("\t", 1)
+            aid = int(aid_s)
+            sym_to_id[sym] = aid
+            id_to_syms.setdefault(aid, []).append(sym)
+        self.assertNotIn("ABILITY_CUSTOM_FIRST", sym_to_id)
+
+        expected_ai_meta: dict[str, tuple[int, int]] = {
+            "ABILITY_CUSTOM_FROST_AURA": (amg.AFLAG_OFFENSIVE_BOOST, 0),
+            "ABILITY_CUSTOM_TEMPEST_VEIL": (amg.AFLAG_DEFENSIVE_TRAIT | amg.AFLAG_TYPE_IMMUNE, 5),
+            "ABILITY_CUSTOM_LUNAR_GUARD": (amg.AFLAG_DEFENSIVE_TRAIT, 0),
+            "ABILITY_CUSTOM_CHRONO_STEP": (amg.AFLAG_OFFENSIVE_BOOST, 0),
+            "ABILITY_CUSTOM_IRON_WILL": (
+                amg.AFLAG_OFFENSIVE_BOOST | amg.AFLAG_ANTI_FLINCH | amg.AFLAG_CLEAR_BODY_LIKE,
+                0,
+            ),
+            "ABILITY_CUSTOM_SOLAR_BLOOM": (amg.AFLAG_SUN_ABUSER, 0),
+            "ABILITY_CUSTOM_ARCANE_LENS": (amg.AFLAG_OFFENSIVE_BOOST, 0),
+            "ABILITY_CUSTOM_VENOM_CLOAK": (amg.AFLAG_DEFENSIVE_TRAIT | amg.AFLAG_TYPE_IMMUNE, 4),
+        }
+
+        names_by_id = {
+            int(ln.split("\t", 1)[0]): ln.split("\t", 1)[1]
+            for ln in (assets_dir / "names_abilities.tsv").read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        }
+        descs_by_id = {
+            int(ln.split("\t", 1)[0]): ln.split("\t", 1)[1]
+            for ln in (assets_dir / "abilities_desc_ja.tsv").read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        }
+
+        # Verify source abilities_desc_ja.tsv stays strictly vanilla without hardcoded custom IDs.
+        src_descs_ids = [
+            int(ln.split("\t", 1)[0])
+            for ln in (repo_root / "tools" / "poketopia_assets" / "abilities_desc_ja.tsv")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if ln.strip()
+        ]
+        self.assertEqual(max(src_descs_ids), 319)
+
+        # Parse abilities_ai_meta.tsv and guarantee zero duplicate ability ID rows.
+        ai_meta_by_id: dict[int, tuple[int, int]] = {}
+        for raw_line in (assets_dir / "abilities_ai_meta.tsv").read_text(encoding="utf-8").splitlines():
+            if not raw_line.strip():
+                continue
+            cols = raw_line.split("\t")
+            self.assertEqual(len(cols), 3, raw_line)
+            aid = int(cols[0])
+            self.assertNotIn(aid, ai_meta_by_id, f"Duplicate ability ID in abilities_ai_meta.tsv: {aid}")
+            ai_meta_by_id[aid] = (int(cols[1], 16), int(cols[2]))
+
+        # Validate all 8 custom abilities across names, descriptions, symbols, and AI metadata.
+        seen_custom_ids: set[int] = set()
+        for sym, expected_meta in expected_ai_meta.items():
+            self.assertIn(sym, sym_to_id, f"Missing symbol in abilities_symbols.tsv: {sym}")
+            aid = sym_to_id[sym]
+            self.assertNotIn(aid, seen_custom_ids)
+            seen_custom_ids.add(aid)
+            self.assertEqual(id_to_syms[aid], [sym])
+            self.assertEqual(names_by_id.get(aid), ba.CUSTOM_ABILITY_JA_OVERRIDES[sym], sym)
+            self.assertEqual(descs_by_id.get(aid), ba.CUSTOM_ABILITY_DESC_JA_OVERRIDES[sym], sym)
+            self.assertEqual(ai_meta_by_id.get(aid), expected_meta, sym)
+
+        # Confirm all 8 curated species map to the 8 custom abilities in passive_abilities.tsv.
+        passive_by_species: dict[str, tuple[int, str]] = {}
+        for raw_line in (assets_dir / "passive_abilities.tsv").read_text(encoding="utf-8").splitlines()[1:]:
+            if not raw_line.strip():
+                continue
+            cols = raw_line.split("\t")
+            passive_by_species[cols[1]] = (int(cols[2]), cols[3])
+
+        expected_passives = {
+            "SPECIES_GLACEON": "ABILITY_CUSTOM_FROST_AURA",
+            "SPECIES_ALTARIA": "ABILITY_CUSTOM_TEMPEST_VEIL",
+            "SPECIES_UMBREON": "ABILITY_CUSTOM_LUNAR_GUARD",
+            "SPECIES_KLINKLANG": "ABILITY_CUSTOM_CHRONO_STEP",
+            "SPECIES_BASTIODON": "ABILITY_CUSTOM_IRON_WILL",
+            "SPECIES_BELLOSSOM": "ABILITY_CUSTOM_SOLAR_BLOOM",
+            "SPECIES_DELPHOX": "ABILITY_CUSTOM_ARCANE_LENS",
+            "SPECIES_SWALOT": "ABILITY_CUSTOM_VENOM_CLOAK",
+        }
+        for sp_sym, ab_sym in expected_passives.items():
+            self.assertIn(sp_sym, passive_by_species, sp_sym)
+            self.assertEqual(passive_by_species[sp_sym], (sym_to_id[ab_sym], ab_sym), sp_sym)
 
     def test_sync_passive_tsv_exports_all_species_without_touching_rom(self) -> None:
         """Verify sync_passive_tsv exports passive_abilities.tsv without mutating the ROM repo.
@@ -233,7 +428,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
           None.
         Preconditions:
           An emerald-poketopia checkout containing tools/custom_passive/gen_passive.py
-          exists via EMERALD_REPO or as a sibling directory (preferring the passive-ability worktree).
+          exists via EMERALD_REPO or as a sibling directory.
         Postconditions:
           Asserts exact 6-column TSV schema, >= 1500 active species rows, valid column formats,
           unchanged ROM generated_passive.h, and graceful 0 return when gen_passive.py is absent.
@@ -246,6 +441,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         if env_repo:
             candidates.append(Path(env_repo))
         candidates.extend([
+            parent_dir / "emerald-poketopia-wt-custom-abilities",
             parent_dir / "emerald-poketopia-wt-passive-ability-ui",
             parent_dir / "emerald-poketopia",
         ])

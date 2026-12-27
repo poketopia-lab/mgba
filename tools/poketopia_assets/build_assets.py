@@ -17,6 +17,7 @@ Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   names_species.tsv           <id>\t<utf8 name>
   names_items.tsv             <id>\t<utf8 name>
   names_abilities.tsv         <id>\t<utf8 name>
+  abilities_desc_ja.tsv       <id>\t<utf8 description> (vanilla + compiled custom abilities)
   names_moves.tsv             <id>\t<utf8 name>
   moves_meta.tsv              <id>\t<type>\t<category>\t<power>  (compiled enum values)
   moves_detail.tsv            <id>\t<target_ja>\t<contact>\t<tags>\t<effect_ja>
@@ -123,6 +124,25 @@ CUSTOM_MOVE_JA_OVERRIDES: dict[str, str] = {
 
 CUSTOM_ABILITY_JA_OVERRIDES: dict[str, str] = {
     "ABILITY_NONE": "---",
+    "ABILITY_CUSTOM_FROST_AURA": "こおりのオーラ",
+    "ABILITY_CUSTOM_TEMPEST_VEIL": "あらしのベール",
+    "ABILITY_CUSTOM_LUNAR_GUARD": "ルナガード",
+    "ABILITY_CUSTOM_CHRONO_STEP": "クロノステップ",
+    "ABILITY_CUSTOM_IRON_WILL": "はがねのいし",
+    "ABILITY_CUSTOM_SOLAR_BLOOM": "ソーラーブルーム",
+    "ABILITY_CUSTOM_ARCANE_LENS": "アルカナレンズ",
+    "ABILITY_CUSTOM_VENOM_CLOAK": "ベノムクローク",
+}
+
+CUSTOM_ABILITY_DESC_JA_OVERRIDES: dict[str, str] = {
+    "ABILITY_CUSTOM_FROST_AURA": "こおり技の威力が1.3倍になり、こおり・しもやけ状態にならない。",
+    "ABILITY_CUSTOM_TEMPEST_VEIL": "じめん技を受けず、受けるひこう技のダメージを半減する。",
+    "ABILITY_CUSTOM_LUNAR_GUARD": "受けるあく・ゴースト技のダメージを0.65倍にし、急所に当たらない。",
+    "ABILITY_CUSTOM_CHRONO_STEP": "HPが半分以下のとき、素早さが1.5倍になる。",
+    "ABILITY_CUSTOM_IRON_WILL": "ひるまずいかくを受けない。はがね技の威力が1.3倍になる。",
+    "ABILITY_CUSTOM_SOLAR_BLOOM": "晴れのときくさ・ほのお技の威力が1.25倍になり、毎ターンHPを1/16回復。",
+    "ABILITY_CUSTOM_ARCANE_LENS": "技の命中率が1.2倍、特攻が1.15倍になる。",
+    "ABILITY_CUSTOM_VENOM_CLOAK": "どく技を無効化して最大HPの1/4回復し、どく・もうどく状態にならない。",
 }
 
 
@@ -539,13 +559,13 @@ def write_ability_symbols_tsv(path: Path, ability_ids: dict[str, int]) -> int:
     Postconditions:
       Writes UTF-8 LF-terminated `<id>\\t<ABILITY_SYMBOL>` lines sorted by (id, symbol).
     Edge cases:
-      Excludes non-`ABILITY_` entries (such as `ABILITIES_COUNT*`) and preserves aliases
-      if multiple `ABILITY_` symbols share the same numeric ID.
+      Excludes non-`ABILITY_` entries (such as `ABILITIES_COUNT*`) and the
+      `ABILITY_CUSTOM_FIRST` boundary sentinel alias so real ability IDs emit cleanly.
     """
     rows = sorted(
         (aid, sym)
         for sym, aid in ability_ids.items()
-        if sym.startswith("ABILITY_") and aid >= 0
+        if sym.startswith("ABILITY_") and sym != "ABILITY_CUSTOM_FIRST" and aid >= 0
     )
     # Create parent directory before streaming sorted rows.
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -554,6 +574,56 @@ def write_ability_symbols_tsv(path: Path, ability_ids: dict[str, int]) -> int:
             f.write(f"{aid}\t{sym}\n")
     # Return exact emitted line count for summary logging.
     return len(rows)
+
+
+def write_ability_descs_ja_tsv(src_path: Path, dst_path: Path, ability_ids: dict[str, int]) -> int:
+    """Merge base vanilla Japanese ability descriptions with compiled custom ability overrides.
+
+    Args:
+      src_path: Source TSV path containing vanilla `<id>\\t<utf8 desc>` rows.
+      dst_path: Destination TSV path inside the generated assets directory.
+      ability_ids: Mapping of compiled C enum symbol names -> numeric ability IDs.
+    Returns:
+      Total number of ability description rows written to `dst_path`.
+    Preconditions:
+      `src_path` exists and is UTF-8 encoded; `ability_ids` was parsed from `constants/abilities.h`.
+    Postconditions:
+      Writes UTF-8 LF-terminated `<id>\\t<utf8 desc>` lines sorted by integer ID via `write_tsv`
+      without mutating `src_path`.
+    Edge cases:
+      Blank lines in `src_path` are skipped. Custom symbols absent from `ability_ids`
+      (e.g. when `CUSTOM_ABILITIES == 0`) or with negative IDs are omitted automatically.
+    """
+    descs: dict[int, str] = {}
+    # Load vanilla ID-keyed Japanese descriptions from the checked-in source TSV.
+    for raw_line in src_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        # Skip blank lines.
+        if not line:
+            continue
+        id_str, sep, desc = line.partition("\t")
+        # Ignore malformed rows missing a tab delimiter.
+        if not sep:
+            continue
+        try:
+            aid = int(id_str)
+        except ValueError:
+            # Skip non-numeric lines if any appear.
+            continue
+        if aid >= 0 and desc.strip():
+            descs[aid] = desc.strip()
+
+    # Merge symbol-keyed custom descriptions using compiled IDs so upstream enum shifts stay safe.
+    for sym, desc in CUSTOM_ABILITY_DESC_JA_OVERRIDES.items():
+        aid = ability_ids.get(sym)
+        # Omit custom entries compiled out of the target ROM headers.
+        if aid is None or aid < 0:
+            continue
+        descs[aid] = desc
+
+    # Emit sorted UTF-8 LF-terminated TSV and return exact row count.
+    write_tsv(dst_path, descs)
+    return len(descs)
 
 
 def sync_balance_tsvs(emerald: Path, out_dir: Path) -> dict[str, int]:
@@ -951,9 +1021,10 @@ def main() -> int:
         if bstr_ver.is_file():
             subprocess.run([sys.executable, str(bstr_ver), str(bstr_src)], check=True)
         shutil.copy2(bstr_src, out_dir / "battle_strings_ja.tsv")
+    abdesc_rows = 0
     abdesc_src = Path(__file__).resolve().parent / "abilities_desc_ja.tsv"
     if abdesc_src.is_file():
-        shutil.copy2(abdesc_src, out_dir / "abilities_desc_ja.tsv")
+        abdesc_rows = write_ability_descs_ja_tsv(abdesc_src, out_dir / "abilities_desc_ja.tsv", ability_ids)
     ai_counts = generate_ai_metadata(emerald, out_dir, Path(__file__).resolve().parent)
 
     print(
@@ -961,7 +1032,7 @@ def main() -> int:
         f"  species:   {len(species_names_out)} names, {icons_ok} icons (32x32), {fronts_ok} fronts (64x64)\n"
         f"  items:     {len(item_names_out)} names, {items_ok} icons (24x24)\n"
         f"  balls:     {balls_ok} sprites (16x16)\n"
-        f"  abilities: {len(ability_names_out)} names, {ability_sym_rows} symbols\n"
+        f"  abilities: {len(ability_names_out)} names, {abdesc_rows} descs, {ability_sym_rows} symbols\n"
         f"  moves:     {len(move_names_out)} names\n"
         f"  species_rank: {species_rank_rows} rows\n"
         f"  balance:   species={balance_counts['species']} items={balance_counts['items']} "
