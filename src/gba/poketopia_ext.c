@@ -278,6 +278,7 @@ struct PoketopiaAssetStore {
 	struct PoketopiaNameTable abilityDescs;
 	struct PoketopiaNameTable moveNames;
 	struct PoketopiaMoveMeta moveMeta[POKE_MOVE_META_CAPACITY];
+	struct PoketopiaMoveMeta balanceMoveMeta[POKE_MOVE_META_CAPACITY];
 	struct PoketopiaMoveDetailTable moveDetails;
 	struct PoketopiaQuestMeta questMeta[POKE_QUEST_META_CAPACITY];
 	struct PoketopiaSpeciesRank speciesRank[POKE_SPECIES_RANK_CAPACITY];
@@ -641,6 +642,205 @@ static void LoadMoveMetaTsv(struct PoketopiaAssetStore* store) {
 		store->moveMeta[id].power = (uint8_t) (power > 255u ? 255u : power);
 	}
 	fclose(f);
+}
+
+/* Balance move override bit flags matching gen_balance.py CUSTOM_BALANCE_MOVE_FLAG_*. */
+#define POKE_BALANCE_MOVE_FLAG_POWER (1u << 0)
+#define POKE_BALANCE_MOVE_FLAG_TYPE  (1u << 3)
+
+/*
+ * Maps a pokeemerald TYPE_* symbol string to its sTypes[] index for balance_moves.tsv.
+ *
+ * Params:
+ *   sym     - NUL-terminated type symbol (e.g. "TYPE_GRASS").
+ *   outType - Destination receiving the resolved sTypes[] index on success.
+ * Returns:
+ *   true when sym matches a valid elemental type in TYPE_NORMAL..TYPE_FAIRY (or TYPE_STELLAR);
+ *   false when sym or outType is NULL, empty, TYPE_NONE, TYPE_MYSTERY, or unrecognized.
+ * Preconditions:
+ *   sTypes[] indices mirror emerald-poketopia include/constants/pokemon.h (1..9, 11..20).
+ * Postconditions:
+ *   *outType is modified only when returning true, and never receives TYPE_NONE (0) or TYPE_MYSTERY (10).
+ */
+static bool ParseBalanceMoveTypeSymbol(const char* sym, uint8_t* outType) {
+	static const struct {
+		const char* name;
+		uint8_t id;
+	} kTypeSymbols[] = {
+		{ "TYPE_NORMAL",   1u },
+		{ "TYPE_FIGHTING", 2u },
+		{ "TYPE_FLYING",   3u },
+		{ "TYPE_POISON",   4u },
+		{ "TYPE_GROUND",   5u },
+		{ "TYPE_ROCK",     6u },
+		{ "TYPE_BUG",      7u },
+		{ "TYPE_GHOST",    8u },
+		{ "TYPE_STEEL",    9u },
+		/* Index 10 is TYPE_MYSTERY ("？？？"); intentionally excluded from balance move type overrides. */
+		{ "TYPE_FIRE",     11u },
+		{ "TYPE_WATER",    12u },
+		{ "TYPE_GRASS",    13u },
+		{ "TYPE_ELECTRIC", 14u },
+		{ "TYPE_PSYCHIC",  15u },
+		{ "TYPE_ICE",      16u },
+		{ "TYPE_DRAGON",   17u },
+		{ "TYPE_DARK",     18u },
+		{ "TYPE_FAIRY",    19u },
+		{ "TYPE_STELLAR",  20u },
+	};
+	/* Reject NULL pointers or empty tokens cleanly. */
+	if (!sym || !sym[0] || !outType) {
+		return false;
+	}
+	/* Match exact uppercase pokeemerald TYPE_* macro names emitted by gen_balance.py. */
+	for (size_t i = 0u; i < sizeof(kTypeSymbols) / sizeof(kTypeSymbols[0]); ++i) {
+		if (strcmp(sym, kTypeSymbols[i].name) == 0) {
+			*outType = kTypeSymbols[i].id;
+			return true;
+		}
+	}
+	/* Unknown, TYPE_NONE, or TYPE_MYSTERY tokens keep vanilla move typing. */
+	return false;
+}
+
+/*
+ * Loads optional balance_moves.tsv ("move_id\tmove\tpower\taccuracy\tpp\ttype\tpriority\tflags")
+ * into store->balanceMoveMeta while preserving vanilla category from store->moveMeta.
+ *
+ * Params:
+ *   store - Asset store already populated by LoadMoveMetaTsv().
+ * Preconditions:
+ *   LoadMoveMetaTsv(store) has run so base vanilla moveMeta entries are populated.
+ * Postconditions:
+ *   Populates store->balanceMoveMeta[id] for rows overriding type (flag bit 3) or
+ *   power (flag bit 0). When balance_moves.tsv is absent, leaves balanceMoveMeta zeroed
+ *   so rendering degrades silently to exact vanilla store->moveMeta.
+ */
+static void LoadBalanceMoveMetaTsv(struct PoketopiaAssetStore* store) {
+	/* Guard against uninitialized store or empty asset directory. */
+	if (!store || !store->assetsDir[0]) {
+		return;
+	}
+	char path[640];
+	snprintf(path, sizeof(path), "%s/balance_moves.tsv", store->assetsDir);
+	FILE* f = fopen(path, "r");
+	/* Absent balance_moves.tsv is valid for vanilla asset packs; fall back silently. */
+	if (!f) {
+		return;
+	}
+
+	char line[256];
+	while (fgets(line, sizeof(line), f)) {
+		/* Strip trailing CR/LF before header and tab-column checks. */
+		size_t len = strlen(line);
+		while (len > 0u && (line[len - 1u] == '\n' || line[len - 1u] == '\r')) {
+			line[--len] = '\0';
+		}
+		/* Skip blank lines, comments, and the header row. */
+		if (len == 0u || line[0] == '#' || strncmp(line, "move_id\t", 8) == 0) {
+			continue;
+		}
+
+		/* Split strictly on 7 tab delimiters to preserve empty optional columns. */
+		char* cols[8];
+		size_t colCount = 0u;
+		char* cursor = line;
+		while (colCount < 8u) {
+			cols[colCount++] = cursor;
+			char* tab = strchr(cursor, '\t');
+			if (!tab) {
+				break;
+			}
+			*tab = '\0';
+			cursor = tab + 1;
+		}
+		if (colCount != 8u) {
+			continue;
+		}
+
+		/* Parse decimal move_id and decimal override bitmask strictly. */
+		char* idEnd = NULL;
+		unsigned long id = strtoul(cols[0], &idEnd, 10);
+		if (idEnd == cols[0] || *idEnd != '\0' || id == 0u || id >= POKE_MOVE_META_CAPACITY) {
+			continue;
+		}
+		/* Require valid vanilla base metadata so damage category is preserved accurately. */
+		if (!store->moveMeta[id].valid) {
+			continue;
+		}
+		char* flagEnd = NULL;
+		unsigned long flags = strtoul(cols[7], &flagEnd, 10);
+		if (flagEnd == cols[7] || *flagEnd != '\0') {
+			continue;
+		}
+
+		/* Merge flagged UI-relevant overrides (power and type) onto vanilla moveMeta. */
+		struct PoketopiaMoveMeta eff = store->moveMeta[id];
+		bool hasUiOverride = false;
+		if ((flags & POKE_BALANCE_MOVE_FLAG_POWER) != 0u) {
+			char* powEnd = NULL;
+			unsigned long power = strtoul(cols[2], &powEnd, 10);
+			if (powEnd != cols[2] && *powEnd == '\0') {
+				eff.power = (uint8_t) (power > 255u ? 255u : power);
+				hasUiOverride = true;
+			}
+		}
+		if ((flags & POKE_BALANCE_MOVE_FLAG_TYPE) != 0u) {
+			uint8_t parsedType = 0u;
+			if (ParseBalanceMoveTypeSymbol(cols[5], &parsedType)) {
+				eff.type = parsedType;
+				hasUiOverride = true;
+			}
+		}
+		if (hasUiOverride) {
+			eff.valid = 1u;
+			store->balanceMoveMeta[id] = eff;
+		}
+	}
+	fclose(f);
+}
+
+/*
+ * Resolves effective move metadata (type, category, power) for HD UI rendering,
+ * applying optional balance_moves.tsv overrides only when POKE_BALANCE_MASK_MOVES is set.
+ *
+ * Params:
+ *   ext             - Active Poketopia extension context owning the asset store.
+ *   moveId          - Compiled ROM move ID.
+ *   balanceModeMask - Active balance mode bitmask (bits 0..5).
+ *   outMeta         - Destination receiving resolved move metadata on success.
+ * Returns:
+ *   true when valid move metadata exists for moveId; false if ext/assets/outMeta are NULL,
+ *   moveId is out of range, or vanilla moveMeta[moveId] is invalid.
+ * Preconditions:
+ *   EnsureAssetsLoaded(ext) has been invoked before rendering.
+ * Postconditions:
+ *   On true, *outMeta holds exact vanilla moveMeta whenever POKE_BALANCE_MASK_MOVES is clear
+ *   or balance_moves.tsv has no override for moveId, guaranteeing 100% vanilla OFF parity.
+ */
+static bool ResolveEffectiveMoveMeta(
+	const struct GBAPoketopiaExt* ext,
+	uint16_t moveId,
+	uint8_t balanceModeMask,
+	struct PoketopiaMoveMeta* outMeta) {
+	/* Reject missing pointers or out-of-range move IDs before indexing tables. */
+	if (!ext || !ext->assets || !outMeta || moveId >= POKE_MOVE_META_CAPACITY) {
+		return false;
+	}
+	const struct PoketopiaAssetStore* store = ext->assets;
+	/* Require valid vanilla base metadata before exposing a move card entry. */
+	if (!store->moveMeta[moveId].valid) {
+		return false;
+	}
+	/* Always begin from exact vanilla metadata; apply overrides only when Moves bit is ON. */
+	struct PoketopiaMoveMeta resolved = store->moveMeta[moveId];
+	if ((balanceModeMask & POKE_BALANCE_MASK_MOVES) != 0u && store->balanceMoveMeta[moveId].valid) {
+		resolved.type = store->balanceMoveMeta[moveId].type;
+		resolved.power = store->balanceMoveMeta[moveId].power;
+	}
+	/* Return resolved vanilla or balance-adjusted move metadata to the caller. */
+	*outMeta = resolved;
+	return true;
 }
 
 /*
@@ -1056,6 +1256,7 @@ static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 		LoadNameTableTsv(&store->abilityDescs, store->assetsDir, "abilities_desc_ja.tsv");
 		LoadNameTableTsv(&store->moveNames, store->assetsDir, "names_moves.tsv");
 		LoadMoveMetaTsv(store);
+		LoadBalanceMoveMetaTsv(store);
 		LoadMoveDetailTsv(store);
 		LoadQuestMetaTsv(store);
 		LoadBattleStringsTsv(store);
@@ -1826,6 +2027,7 @@ static bool SnapshotStatusPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	pkt->movePendingBp = raw[0x0BB];
 	pkt->dirtyScopeMask = raw[0x0BC];
 	pkt->balanceModeMask = raw[0x0C0];
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
 	pkt->passivePad = raw[0x0C1];
 	pkt->passiveAbility = ReadLE16(raw + 0x0C2);
 
@@ -1961,6 +2163,7 @@ static bool SnapshotMovePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	pkt->movePendingBp = raw[0x125];
 	pkt->dirtyScopeMask = raw[0x126];
 	pkt->balanceModeMask = raw[0x128];
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
 	pkt->disallowedBonusMask = raw[0x129];
 
 	ext->validPacketsReceived++;
@@ -2107,6 +2310,7 @@ static bool SnapshotBattleHudPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	}
 	memcpy(pkt->oppKnownMoveTypes, raw + 0x144, sizeof(pkt->oppKnownMoveTypes));
 	pkt->balanceModeMask = raw[0x14C];
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
 	pkt->passivePad = raw[0x14D];
 	for (unsigned b = 0; b < 4u; ++b) {
 		pkt->battlerPassiveAbilities[b] = ReadLE16(raw + 0x14Eu + b * 2u);
@@ -2468,6 +2672,7 @@ static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopia
 		pkt->popups[i].flags = pp[5u];
 	}
 	pkt->balanceModeMask = raw[0x16Cu];
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
 	pkt->passivePad = raw[0x16Du];
 	pkt->actingPassiveAbility = ReadLE16(raw + 0x16Eu);
 	for (unsigned i = 0; i < 4u; ++i) {
@@ -2570,12 +2775,15 @@ static bool SnapshotScoutPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt
 	memcpy(pkt->statusUtf8, raw + 0x148u, sizeof(pkt->statusUtf8));
 	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
 	pkt->directRankFilter = raw[0x188u];
+	pkt->balanceModeMask = raw[0x189u];
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
 
 	ext->validPacketsReceived++;
 	return true;
 }
 
 static_assert(offsetof(struct PoketopiaScoutPacket, directRankFilter) == 0x188u, "PoketopiaScoutPacket.directRankFilter offset must be 0x188");
+static_assert(offsetof(struct PoketopiaScoutPacket, balanceModeMask) == 0x189u, "PoketopiaScoutPacket.balanceModeMask offset must be 0x189");
 
 /*
  * Snapshots and validates a 464-byte HPTC v1 Poketopia Home Hub dashboard
@@ -3389,12 +3597,15 @@ static bool SnapshotBoxUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt
 	pkt->sparringFormat = raw[0x1BDu];
 	pkt->assistFlags = raw[0x1BEu];
 	pkt->filterRank = raw[0x1BFu];
+	pkt->balanceModeMask = raw[0x1C0u];
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
 
 	ext->validPacketsReceived++;
 	return true;
 }
 
 static_assert(offsetof(struct PoketopiaBoxUiPacket, filterRank) == 0x1BFu, "PoketopiaBoxUiPacket.filterRank offset must be 0x1BF");
+static_assert(offsetof(struct PoketopiaBoxUiPacket, balanceModeMask) == 0x1C0u, "PoketopiaBoxUiPacket.balanceModeMask offset must be 0x1C0");
 
 void GBAPoketopiaInit(struct GBAPoketopiaExt* ext) {
 	memset(ext, 0, sizeof(*ext));
@@ -3421,6 +3632,7 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	ext->packetPtr = 0;
 	ext->vkeys = 0;
 	ext->lastRenderedVkeys = 0;
+	ext->activeBalanceModeMask = 0u;
 	ext->validPacketsReceived = 0;
 	ext->invalidPacketsRejected = 0;
 	memset(&ext->packet, 0, sizeof(ext->packet));
@@ -3623,6 +3835,7 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	pkt->bannerItemId = ReadLE16(raw + 0x158u);
 	pkt->bannerSpeciesId = ReadLE16(raw + 0x15Au);
 	pkt->balanceModeMask = raw[0x15Cu];
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
 	pkt->passivePad = raw[0x15Du];
 	for (unsigned i = 0; i < 6u; ++i) {
 		pkt->partyPassiveAbilities[i] = ReadLE16(raw + 0x15Eu + i * 2u);
@@ -3935,6 +4148,7 @@ static bool SnapshotSummaryPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
 	pkt->speciesCostQuarter = raw[0x0E8u];
 	pkt->balanceModeMask = raw[0x0E9u];
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
 	pkt->passiveAbility = ReadLE16(raw + 0x0EAu);
 
 	ext->validPacketsReceived++;
@@ -4187,6 +4401,15 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 	case POKE_EXT_REG_VKEYS:
 		/* Read-only host virtual button register; ignore guest writes cleanly. */
 		break;
+	case POKE_EXT_REG_MODE: {
+		/* Sync live Balance/Bonus/Passive mode bitmask (bits 0..5) and mark canvas dirty on change. */
+		uint8_t nextMask = (uint8_t) (value & 0x3Fu);
+		if (ext->activeBalanceModeMask != nextMask) {
+			ext->activeBalanceModeMask = nextMask;
+			ext->dirty = true;
+		}
+		break;
+	}
 	default:
 		break;
 	}
@@ -4215,6 +4438,8 @@ uint16_t GBAPoketopiaIORead16(struct GBA* gba, uint32_t address) {
 		return (uint16_t) (ext->packetPtr >> 16);
 	case POKE_EXT_REG_VKEYS:
 		return ext->vkeys;
+	case POKE_EXT_REG_MODE:
+		return (uint16_t) ext->activeBalanceModeMask;
 	default:
 		return 0u;
 	}
@@ -4695,9 +4920,10 @@ static void DrawBaseOnlyTypeBadge(
 static void DrawMoveCard(
 	struct GBAPoketopiaExt* ext, struct mPainter* p, struct mImage* frameImg,
 	int x, int y, int w, int h, uint16_t moveId, const char* name, bool hidden, bool stadiumTheme) {
-	const struct PoketopiaAssetStore* store = ext ? ext->assets : NULL;
-	const struct PoketopiaMoveMeta* meta = (store && moveId < POKE_MOVE_META_CAPACITY && store->moveMeta[moveId].valid)
-		? &store->moveMeta[moveId] : NULL;
+	struct PoketopiaMoveMeta effMeta;
+	const struct PoketopiaMoveMeta* meta = ResolveEffectiveMoveMeta(
+		ext, moveId, ext ? ext->activeBalanceModeMask : 0u, &effMeta)
+		? &effMeta : NULL;
 	bool empty = (moveId == 0);
 
 	if (hidden || empty) {
@@ -18100,10 +18326,10 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 			DrawRoundedRectBorder(&painter, 502, my, 200, 19, 3, 0xFFCBD5E1u, 1);
 			if (moveId != 0) {
 				uint32_t accent = 0xFF64748Bu;
-				if (store && moveId < POKE_MOVE_META_CAPACITY && store->moveMeta[moveId].valid) {
-					uint8_t mt = store->moveMeta[moveId].type;
-					if (mt < 21u) {
-						accent = sTypes[mt].bg;
+				struct PoketopiaMoveMeta effMeta;
+				if (ResolveEffectiveMoveMeta(ext, moveId, pkt->balanceModeMask, &effMeta)) {
+					if (effMeta.type < 21u) {
+						accent = sTypes[effMeta.type].bg;
 					}
 				}
 				DrawBox(&painter, 503, my + 1, 5, 17, accent, 0, 0);

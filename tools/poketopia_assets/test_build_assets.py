@@ -125,6 +125,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         if env_repo:
             candidates.append(Path(env_repo))
         candidates.extend([
+            parent_dir / "emerald-poketopia-wt-tsv-tune-parity",
             parent_dir / "emerald-poketopia-wt-custom-abilities",
             parent_dir / "emerald-poketopia-wt-balance-mode-hd-ai",
             parent_dir / "emerald-poketopia",
@@ -172,6 +173,8 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             self.assertEqual(counts["items"], len(parsed_tables["balance_items.tsv"]))
             self.assertEqual(counts["moves"], len(parsed_tables["balance_moves.tsv"]))
             self.assertEqual(counts["bonus"], len(parsed_tables["bonus_moves.tsv"]))
+            self.assertGreaterEqual(counts["species"], 97)
+            self.assertGreaterEqual(counts["bonus"], 88)
 
             # Sample rows: Ledian (490 BST, Bug/Fighting), Flutter Mane nerf.
             ledian = parsed_tables["balance_species.tsv"]["SPECIES_LEDIAN"]
@@ -180,6 +183,47 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
 
             flutter = parsed_tables["balance_species.tsv"]["SPECIES_FLUTTER_MANE"]
             self.assertEqual((int(flutter[5]), int(flutter[6]), int(flutter[7])), (120, 120, 125))
+
+            # Newly buffed low-tier final evolutions in balance_species.tsv & bonus_moves.tsv.
+            parasect = parsed_tables["balance_species.tsv"]["SPECIES_PARASECT"]
+            self.assertEqual(sum(int(c) for c in parasect[2:8]), 510)
+            self.assertEqual((parasect[8], parasect[9]), ("TYPE_BUG", "TYPE_GHOST"))
+
+            farfetchd = parsed_tables["balance_species.tsv"]["SPECIES_FARFETCHD"]
+            self.assertEqual((farfetchd[8], farfetchd[9]), ("TYPE_FIGHTING", "TYPE_FLYING"))
+            self.assertIn("ABILITY_SHARPNESS", farfetchd[10:13])
+
+            pachirisu = parsed_tables["balance_species.tsv"]["SPECIES_PACHIRISU"]
+            self.assertEqual((pachirisu[8], pachirisu[9]), ("TYPE_ELECTRIC", "TYPE_FAIRY"))
+            self.assertIn("ABILITY_PRANKSTER", pachirisu[10:13])
+
+            spidops = parsed_tables["balance_species.tsv"]["SPECIES_SPIDOPS"]
+            self.assertEqual((spidops[8], spidops[9]), ("TYPE_BUG", "TYPE_DARK"))
+
+            delcatty = parsed_tables["balance_species.tsv"]["SPECIES_DELCATTY"]
+            self.assertEqual((delcatty[8], delcatty[9]), ("TYPE_NORMAL", "TYPE_FAIRY"))
+
+            chatot = parsed_tables["balance_species.tsv"]["SPECIES_CHATOT"]
+            self.assertIn("ABILITY_PUNK_ROCK", chatot[10:13])
+
+            wigglytuff = parsed_tables["balance_species.tsv"]["SPECIES_WIGGLYTUFF"]
+            self.assertIn("ABILITY_FUR_COAT", wigglytuff[10:13])
+
+            for sp_sym in (
+                "SPECIES_PARASECT",
+                "SPECIES_FARFETCHD",
+                "SPECIES_PACHIRISU",
+                "SPECIES_SPIDOPS",
+                "SPECIES_DELCATTY",
+                "SPECIES_CHATOT",
+                "SPECIES_WIGGLYTUFF",
+            ):
+                sp_bonus = parsed_tables["bonus_moves.tsv"][sp_sym]
+                self.assertEqual(int(sp_bonus[2]), 4, sp_sym)
+                self.assertTrue(
+                    all(mv.startswith("MOVE_") and mv != "MOVE_NONE" for mv in sp_bonus[3:7]),
+                    sp_sym,
+                )
 
             # Sample rows: Muscle Band (+15%), Rock Smash (+1 prio, 60 BP), Cut (Grass, 70 BP).
             muscle_band = parsed_tables["balance_items.tsv"]["ITEM_MUSCLE_BAND"]
@@ -441,6 +485,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         if env_repo:
             candidates.append(Path(env_repo))
         candidates.extend([
+            parent_dir / "emerald-poketopia-wt-tsv-tune-parity",
             parent_dir / "emerald-poketopia-wt-custom-abilities",
             parent_dir / "emerald-poketopia-wt-passive-ability-ui",
             parent_dir / "emerald-poketopia",

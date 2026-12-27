@@ -2205,6 +2205,111 @@ def main() -> int:
         f"opp_threats={r47_opp_00['oppContextThreat'][:5]}->{r47_opp_20['oppContextThreat'][:5]}",
     )
 
+    # -----------------------------------------------------------------------
+    # 48. Newly buffed low-tier final evolutions: Vanilla (0x00) vs Balance (0x0F)
+    #     vs Passive (0x20) vs Stacked (0x2F) on Parasect, Farfetch'd, Pachirisu
+    # -----------------------------------------------------------------------
+    opp_s48_lowtier = [
+        ("SPECIES_PARASECT", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FARFETCHD", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_PACHIRISU", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r48_opp_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_s48_lowtier, no_overrides=True, balance_mask=0x00,
+    )
+    r48_opp_0f = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_s48_lowtier, no_overrides=True, balance_mask=0x0F,
+    )
+    r48_opp_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_s48_lowtier, no_overrides=True, balance_mask=0x20,
+    )
+    r48_opp_2f = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_s48_lowtier, no_overrides=True, balance_mask=0x2F,
+    )
+
+    # Self-side scoring parity across 0x00 / 0x0F / 0x20 / 0x2F for Parasect, Farfetch'd, Pachirisu.
+    self_s48_parasect = [
+        ("SPECIES_PARASECT", "ITEM_SITRUS_BERRY", "ABILITY_DRY_SKIN",
+         ["MOVE_SPORE", "MOVE_X_SCISSOR", "MOVE_POLTERGEIST", "MOVE_PROTECT"], (160, 165, 115, 72, 125, 70)),
+    ]
+    self_s48_farfetchd = [
+        ("SPECIES_FARFETCHD", "ITEM_SITRUS_BERRY", "ABILITY_SHARPNESS",
+         ["MOVE_SACRED_SWORD", "MOVE_BRAVE_BIRD", "MOVE_LEAF_BLADE", "MOVE_PROTECT"], (147, 167, 95, 70, 97, 157)),
+    ]
+    self_s48_pachirisu = [
+        ("SPECIES_PACHIRISU", "ITEM_SITRUS_BERRY", "ABILITY_PRANKSTER",
+         ["MOVE_FOLLOW_ME", "MOVE_NUZZLE", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (160, 63, 110, 95, 125, 120)),
+    ]
+    opp_s48_neutral = [
+        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MILOTIC", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    opp_s48_dragon = [
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r48_para = {
+        m: run_scenario(
+            cli_bin, assets_dir, env, fmt="singles", pick=1,
+            self_mons=self_s48_parasect, opp_mons=opp_s48_neutral, no_overrides=True, balance_mask=m,
+        )["topSelfPlans"][0]["final"]
+        for m in (0x00, 0x0F, 0x20, 0x2F)
+    }
+    r48_farf = {
+        m: run_scenario(
+            cli_bin, assets_dir, env, fmt="singles", pick=1,
+            self_mons=self_s48_farfetchd, opp_mons=opp_s48_neutral, no_overrides=True, balance_mask=m,
+        )["topSelfPlans"][0]["final"]
+        for m in (0x00, 0x0F, 0x20, 0x2F)
+    }
+    r48_pach = {
+        m: run_scenario(
+            cli_bin, assets_dir, env, fmt="singles", pick=1,
+            self_mons=self_s48_pachirisu, opp_mons=opp_s48_dragon, no_overrides=True, balance_mask=m,
+        )["topSelfPlans"][0]["final"]
+        for m in (0x00, 0x0F, 0x20, 0x2F)
+    }
+    check(
+        "48. Low-tier buffs (Parasect/Farfetch'd/Pachirisu): 0x00 vanilla vs 0x0F Balance vs 0x20 Passive vs 0x2F stacked",
+        r48_opp_00["oppPrimaryAbility"][0] == env["ABILITY_DRY_SKIN"]
+        and r48_opp_00["oppPrimaryAbility"][1] != env["ABILITY_SHARPNESS"]
+        and r48_opp_00["oppPrimaryAbility"][2] != env["ABILITY_PRANKSTER"]
+        and r48_opp_0f["oppPrimaryAbility"][0] in (env["ABILITY_DRY_SKIN"], env["ABILITY_POISON_HEAL"])
+        and r48_opp_0f["oppPrimaryAbility"][1] == env["ABILITY_SHARPNESS"]
+        and r48_opp_0f["oppPrimaryAbility"][2] == env["ABILITY_PRANKSTER"]
+        and r48_opp_20["oppPrimaryAbility"] == r48_opp_00["oppPrimaryAbility"]
+        and r48_opp_2f["oppPrimaryAbility"] == r48_opp_0f["oppPrimaryAbility"]
+        and r48_opp_0f["oppContextThreat"][0] > r48_opp_00["oppContextThreat"][0]
+        and r48_opp_0f["oppContextThreat"][1] > r48_opp_00["oppContextThreat"][1]
+        and r48_opp_0f["oppContextThreat"][2] > r48_opp_00["oppContextThreat"][2]
+        and r48_opp_0f["oppContextThreat"][3] == r48_opp_00["oppContextThreat"][3]
+        and r48_opp_20["oppContextThreat"][0] > r48_opp_00["oppContextThreat"][0]
+        and r48_opp_20["oppContextThreat"][1] > r48_opp_00["oppContextThreat"][1]
+        and r48_opp_2f["oppContextThreat"][0] > r48_opp_0f["oppContextThreat"][0]
+        and r48_opp_2f["oppContextThreat"][0] > r48_opp_20["oppContextThreat"][0]
+        and r48_opp_2f["oppContextThreat"][1] > r48_opp_0f["oppContextThreat"][1]
+        and r48_opp_2f["oppContextThreat"][1] > r48_opp_20["oppContextThreat"][1]
+        and r48_opp_2f["oppContextThreat"][2] >= r48_opp_0f["oppContextThreat"][2]
+        and r48_opp_2f["oppContextThreat"][2] > r48_opp_20["oppContextThreat"][2]
+        and r48_para[0x2F] > r48_para[0x0F] > r48_para[0x00]
+        and r48_para[0x2F] > r48_para[0x20] > r48_para[0x00]
+        and r48_farf[0x2F] > r48_farf[0x0F] > r48_farf[0x00]
+        and r48_farf[0x2F] > r48_farf[0x20] > r48_farf[0x00]
+        and r48_pach[0x0F] > r48_pach[0x00]
+        and r48_pach[0x2F] >= r48_pach[0x0F] > r48_pach[0x20],
+        f"opp_threats(00/0F/20/2F)={r48_opp_00['oppContextThreat'][:4]}/{r48_opp_0f['oppContextThreat'][:4]}/"
+        f"{r48_opp_20['oppContextThreat'][:4]}/{r48_opp_2f['oppContextThreat'][:4]} "
+        f"opp_ab(00/0F/20)={r48_opp_00['oppPrimaryAbility'][:3]}/{r48_opp_0f['oppPrimaryAbility'][:3]}/"
+        f"{r48_opp_20['oppPrimaryAbility'][:3]} | "
+        f"self_para={r48_para[0x00]}/{r48_para[0x0F]}/{r48_para[0x20]}/{r48_para[0x2F]} "
+        f"self_farf={r48_farf[0x00]}/{r48_farf[0x0F]}/{r48_farf[0x20]}/{r48_farf[0x2F]} "
+        f"self_pach={r48_pach[0x00]}/{r48_pach[0x0F]}/{r48_pach[0x20]}/{r48_pach[0x2F]}",
+    )
+
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
     return 0 if failed == 0 else 1
 

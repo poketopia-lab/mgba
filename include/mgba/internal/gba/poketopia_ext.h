@@ -23,6 +23,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_REG_PTR_LO          0xFFF804u
 #define POKE_EXT_REG_PTR_HI          0xFFF806u
 #define POKE_EXT_REG_VKEYS           0xFFF808u
+#define POKE_EXT_REG_MODE            0xFFF80Au
 #define POKE_EXT_REG_END             0xFFF80Fu
 
 #define POKE_EXT_PROBE_MAGIC         0x5054u     /* 'P','T' written by ROM */
@@ -1281,12 +1282,14 @@ struct PoketopiaScoutPacket {
 	struct PoketopiaScoutCatalogRow directRows[POKE_SCOUT_DIRECT_VISIBLE];
 	uint8_t statusUtf8[64];
 	uint8_t directRankFilter; /* 0 = ALL, 1..9 = F..EX */
-	uint8_t reserved[71];
+	uint8_t balanceModeMask;  /* 0x189: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t reserved[70];
 };
 
 static_assert(sizeof(struct PoketopiaScoutCard) == 16, "PoketopiaScoutCard ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaScoutCatalogRow) == 16, "PoketopiaScoutCatalogRow ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaScoutPacket) == 464, "PoketopiaScoutPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaScoutPacket, balanceModeMask) == 0x189, "HPTA balanceModeMask offset must match ROM (0x189)");
 
 struct PoketopiaAiSelectSelfMon {
 	uint16_t species;
@@ -1627,12 +1630,14 @@ struct PoketopiaBoxUiPacket {
 	uint8_t assistCursor;
 	uint8_t sparringFormat;
 	uint8_t assistFlags;
-	uint8_t filterRank; /* 0 = ALL, 1..9 = F..EX */
-	uint8_t reserved[16];
+	uint8_t filterRank;      /* 0 = ALL, 1..9 = F..EX */
+	uint8_t balanceModeMask; /* 0x1C0: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t reserved[15];
 };
 
 static_assert(sizeof(struct PoketopiaBoxCell) == 8, "PoketopiaBoxCell ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaBoxUiPacket) == 464, "PoketopiaBoxUiPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaBoxUiPacket, balanceModeMask) == 0x1C0, "HPTD balanceModeMask offset must match ROM (0x1C0)");
 
 /* -------------------------------------------------------------------------
  * HPTE v1 (0x000E, 464 B): 720x480 HD Quest Board & Reward Claim UI
@@ -2084,6 +2089,7 @@ struct GBAPoketopiaExt {
 	uint32_t packetPtr;
 	uint16_t vkeys;
 	uint16_t lastRenderedVkeys;
+	uint8_t activeBalanceModeMask; /* Live mode mask synced from POKE_EXT_REG_MODE and packet snapshots (bits 0..5) */
 	uint32_t validPacketsReceived;
 	uint32_t invalidPacketsRejected;
 	struct PoketopiaExtPacket packet;
