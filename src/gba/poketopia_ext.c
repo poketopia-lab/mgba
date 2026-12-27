@@ -175,6 +175,8 @@ enum PoketopiaUiAssetId {
 	POKE_UI_HOME_PANEL_QUEST,
 	POKE_UI_HOME_PANEL_OTHER,
 	POKE_UI_EMBLEM_REPORT,
+	POKE_UI_TRAINER_RED,
+	POKE_UI_TRAINER_LEAF,
 	POKE_UI_TYPE_BASE,
 	POKE_UI_TYPE_SM_BASE = POKE_UI_TYPE_BASE + 20,
 	POKE_UI_ASSET_COUNT = POKE_UI_TYPE_SM_BASE + 20,
@@ -1249,6 +1251,8 @@ static struct mImage* LoadUiSprite(struct GBAPoketopiaExt* ext, enum PoketopiaUi
 			"home_panel_quest.png",
 			"home_panel_other.png",
 			"emblem_report.png",
+			"trainer_red.png",
+			"trainer_leaf.png",
 		};
 		_Static_assert(sizeof(sUiFilenames) / sizeof(sUiFilenames[0]) == POKE_UI_TYPE_BASE,
 			"sUiFilenames must stay 1-to-1 with PoketopiaUiAssetId");
@@ -16815,13 +16819,610 @@ static void RenderHomeOtherPage(
 }
 
 /*
- * Draws the centered confirmation modal (Save / Organize / Field) styled in the
- * editorial White x Deep Charcoal WCS palette with crisp accent trim.
+ * Blends a single ARGB pixel onto dst at (x, y) using standard source-over alpha.
+ * Out-of-bounds coordinates and fully transparent pixels are safe no-ops.
+ */
+static inline void BlendPixelArgb(struct mImage* dst, int x, int y, uint32_t argb) {
+	if (!dst || x < 0 || y < 0 || x >= (int) dst->width || y >= (int) dst->height) {
+		return;
+	}
+	uint32_t sa = (argb >> 24) & 0xFFu;
+	if (sa == 0u) {
+		return;
+	}
+	if (sa == 255u) {
+		mImageSetPixel(dst, (unsigned) x, (unsigned) y, argb);
+		return;
+	}
+	uint32_t sr = (argb >> 16) & 0xFFu;
+	uint32_t sg = (argb >> 8) & 0xFFu;
+	uint32_t sb = argb & 0xFFu;
+	uint32_t dp = mImageGetPixel(dst, (unsigned) x, (unsigned) y);
+	uint32_t dr = (dp >> 16) & 0xFFu;
+	uint32_t dg = (dp >> 8) & 0xFFu;
+	uint32_t db = dp & 0xFFu;
+	uint32_t ia = 255u - sa;
+	uint32_t or_ = (sr * sa + dr * ia + 127u) / 255u;
+	uint32_t og_ = (sg * sa + dg * ia + 127u) / 255u;
+	uint32_t ob_ = (sb * sa + db * ia + 127u) / 255u;
+	mImageSetPixel(dst, (unsigned) x, (unsigned) y, 0xFF000000u | (or_ << 16) | (og_ << 8) | ob_);
+}
+
+/*
+ * Draws a horizontal alpha-blended scanline clipped to [clipX0, clipX1) inside dst.
+ */
+static void DrawClippedHLineAlpha(struct mImage* dst, int x0, int x1, int y, int clipX0, int clipX1, uint32_t argb) {
+	if (!dst || y < 0 || y >= (int) dst->height) {
+		return;
+	}
+	if (x0 < clipX0) {
+		x0 = clipX0;
+	}
+	if (x1 > clipX1) {
+		x1 = clipX1;
+	}
+	for (int x = x0; x < x1; ++x) {
+		BlendPixelArgb(dst, x, y, argb);
+	}
+}
+
+/*
+ * Draws a Sword & Shield style slanted parallelogram / trapezoid clipped strictly
+ * to [clipX0, clipX1) x [clipY0, clipY1) so angled League stripes never bleed past borders.
+ */
+static void DrawClippedSlantedBand(
+	struct mImage* dst,
+	int topX0, int topX1, int botX0, int botX1,
+	int y0, int y1,
+	int clipX0, int clipY0, int clipX1, int clipY1,
+	uint32_t argb) {
+	if (!dst || y1 <= y0) {
+		return;
+	}
+	int span = y1 - y0;
+	int sy0 = (y0 < clipY0) ? clipY0 : y0;
+	int sy1 = (y1 > clipY1) ? clipY1 : y1;
+	for (int y = sy0; y < sy1; ++y) {
+		int t = y - y0;
+		int lx = topX0 + ((botX0 - topX0) * t) / span;
+		int rx = topX1 + ((botX1 - topX1) * t) / span;
+		DrawClippedHLineAlpha(dst, lx, rx, y, clipX0, clipX1, argb);
+	}
+}
+
+/*
+ * Draws a subtle wireframe Pokeball watermark clipped to the League Card interior.
+ */
+static void DrawClippedPokeballWatermark(
+	struct mImage* dst, int cx, int cy, int r, int ringW,
+	int clipX0, int clipY0, int clipX1, int clipY1, uint32_t argb) {
+	if (!dst || r <= ringW) {
+		return;
+	}
+	int innerR = (r * 32) / 100;
+	int rOuter2 = r * r;
+	int rInner2 = (r - ringW) * (r - ringW);
+	int cOuter2 = innerR * innerR;
+	int cInner2 = (innerR > ringW) ? (innerR - ringW) * (innerR - ringW) : 0;
+	int halfBar = (ringW + 1) / 2;
+	int sy0 = (cy - r < clipY0) ? clipY0 : (cy - r);
+	int sy1 = (cy + r > clipY1) ? clipY1 : (cy + r);
+	int sx0 = (cx - r < clipX0) ? clipX0 : (cx - r);
+	int sx1 = (cx + r > clipX1) ? clipX1 : (cx + r);
+	for (int y = sy0; y < sy1; ++y) {
+		int dy = y - cy;
+		int dy2 = dy * dy;
+		bool onBar = (dy >= -halfBar && dy <= halfBar);
+		for (int x = sx0; x < sx1; ++x) {
+			int dx = x - cx;
+			int d2 = dx * dx + dy2;
+			bool onOuter = (d2 <= rOuter2 && d2 >= rInner2);
+			bool onCenter = (d2 <= cOuter2 && d2 >= cInner2);
+			bool onSplit = (onBar && d2 <= rOuter2 && d2 > cOuter2);
+			if (onOuter || onCenter || onSplit) {
+				BlendPixelArgb(dst, x, y, argb);
+			}
+		}
+	}
+}
+
+/*
+ * Draws an octagonal Colosseum Conquest medal at (cx, cy) with radius r.
+ *   state == 0 : uncleared etched outline
+ *   state == 1 : Standard clear (cup accent rim + teal faceted body + white diamond)
+ *   state == 2 : Master clear (deep amber rim + gold faceted body + gleam highlight)
+ */
+static void DrawReportOctagonBadge(struct mImage* dst, int cx, int cy, int r, uint8_t state, uint32_t cupAccent) {
+	if (!dst || r < 4) {
+		return;
+	}
+	uint32_t rimCol = (state == 2u) ? 0xFFD97706u : ((state == 1u) ? cupAccent : 0xFFCBD5E1u);
+	uint32_t fillCol = (state == 2u) ? 0xFFFBBF24u : ((state == 1u) ? 0xFF14B8A6u : 0xFFF1F5F9u);
+	uint32_t outLine = (state == 2u) ? 0xFF92400Eu : ((state == 1u) ? 0xFF0F766Eu : 0xFF94A3B8u);
+	/* Octagon metric: max(|dx|, |dy|) <= r and |dx| + |dy| <= (r * 141) / 100 */
+	int diagOuter = (r * 142) / 100;
+	int rInner = r - 3;
+	int diagInner = (rInner * 142) / 100;
+	int rBorder = r - 1;
+	int diagBorder = (rBorder * 142) / 100;
+	for (int dy = -r; dy <= r; ++dy) {
+		int ady = (dy < 0) ? -dy : dy;
+		for (int dx = -r; dx <= r; ++dx) {
+			int adx = (dx < 0) ? -dx : dx;
+			if (adx > r || ady > r || adx + ady > diagOuter) {
+				continue;
+			}
+			uint32_t col = outLine;
+			if (adx <= rInner && ady <= rInner && adx + ady <= diagInner) {
+				col = fillCol;
+				if (state >= 1u) {
+					/* Subtle diagonal gleam & crisp center diamond */
+					int sum = dx + dy;
+					if (adx + ady <= 3) {
+						col = 0xFFFFFFFFu;
+					} else if (sum >= -6 && sum <= -3 && dy < 4) {
+						col = (state == 2u) ? 0xFFFEF3C7u : 0xFFCCFBF1u;
+					}
+				}
+			} else if (adx <= rBorder && ady <= rBorder && adx + ady <= diagBorder) {
+				col = rimCol;
+			}
+			BlendPixelArgb(dst, cx + dx, cy + dy, col);
+		}
+	}
+}
+
+/*
+ * Draws a circular status badge with a crisp checkmark (ok == true) or '!' (ok == false).
+ */
+static void DrawReportStatusCircle(struct mImage* dst, struct mPainter* painter, int cx, int cy, int r, bool ok) {
+	uint32_t bg = ok ? 0xFF059669u : 0xFFDC2626u;
+	DrawFilledEllipseAlpha(dst, cx, cy, r, r, bg);
+	if (ok) {
+		/* Crisp 3px checkmark stroke */
+		for (int t = 0; t <= 5; ++t) {
+			int px = cx - 7 + t;
+			int py = cy + t;
+			DrawBox(painter, px, py - 1, 2, 3, 0xFFFFFFFFu, 0, 0);
+		}
+		for (int t = 0; t <= 9; ++t) {
+			int px = cx - 2 + t;
+			int py = cy + 5 - t;
+			DrawBox(painter, px, py - 1, 2, 3, 0xFFFFFFFFu, 0, 0);
+		}
+	} else {
+		DrawBox(painter, cx - 2, cy - 8, 4, 10, 0xFFFFFFFFu, 0, 0);
+		DrawBox(painter, cx - 2, cy + 4, 4, 4, 0xFFFFFFFFu, 0, 0);
+	}
+}
+
+/*
+ * Renders the 720x480 Sword & Shield inspired full-size Poketopia Report Sheet
+ * covering SAVE_CONFIRM (1), SAVE_WRITING (4), SAVE_DONE (5), and SAVE_ERROR (6).
+ *
+ * Precondition: ext/painter/pkt are non-NULL and pkt->modalKind is one of the four
+ * Report modal states. All displayed metrics come strictly from HPTC v1 (464 B ABI).
+ */
+static void RenderHomeReportSheet(
+	struct GBAPoketopiaExt* ext,
+	struct mPainter* painter,
+	const struct PoketopiaHomePacket* pkt) {
+	static const struct {
+		const char* name;
+		uint32_t accent;
+	} sCupInfo[8] = {
+		{ "ゲート",     0xFF0D9488u },
+		{ "サンセット", 0xFFEA580Cu },
+		{ "ファクトリ", 0xFF0284C7u },
+		{ "キャッスル", 0xFF7C3AEDu },
+		{ "スタービュー", 0xFFDB2777u },
+		{ "リバース",   0xFF4F46E5u },
+		{ "サバイバル", 0xFF059669u },
+		{ "ネオン",     0xFFE11D48u },
+	};
+	static const char* const sRankLabels[7] = {
+		"ビギナー", "ルーキー", "チャレンジャー", "ベテラン",
+		"エキスパート", "マスター", "Gチャンピオン"
+	};
+
+	uint8_t mk = pkt->modalKind;
+	bool isWriting = (mk == POKE_HOME_MODAL_SAVE_WRITING);
+	bool isDone = (mk == POKE_HOME_MODAL_SAVE_DONE);
+	bool isErr = (mk == POKE_HOME_MODAL_SAVE_ERROR);
+	bool isFemale = (pkt->trainerGender != 0u);
+
+	uint32_t stateAccent = 0xFF0D9488u;
+	uint32_t stateAccentHi = 0xFF14B8A6u;
+	const char* statePill = "記録の確認";
+	if (isWriting) {
+		stateAccent = 0xFFD97706u;
+		stateAccentHi = 0xFFF59E0Bu;
+		statePill = "書きこみ中…";
+	} else if (isDone) {
+		stateAccent = 0xFF059669u;
+		stateAccentHi = 0xFF10B981u;
+		statePill = "書きこみ完了";
+	} else if (isErr) {
+		stateAccent = 0xFFDC2626u;
+		stateAccentHi = 0xFFEF4444u;
+		statePill = "書きこみ失敗";
+	}
+
+	/* 1. Full-screen frosted dark scrim + crisp white Report Sheet chassis */
+	DrawBox(painter, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0xB80B1220u, 0, 0);
+
+	int sx = 20, sy = 18, sw = 680, sh = 444;
+	DrawCardDropShadow(painter, sx, sy, sw, sh, 8, true);
+	DrawRoundedRectFill(painter, sx, sy, sw, sh, 8, 0xFFFFFFFFu);
+
+	/* 2. Sword & Shield Diagonal Sports Header Band (y = 20..68) */
+	int hh = 50;
+	DrawBox(painter, sx + 2, sy + 2, sw - 4, hh - 2, 0xFFF1F5F9u, 0, 0);
+	DrawClippedSlantedBand(ext->canvas,
+		sx + 2, sx + 382, sx + 2, sx + 356,
+		sy + 2, sy + hh,
+		sx + 2, sy + 2, sx + sw - 2, sy + hh,
+		0xFF0F172Au);
+	DrawClippedSlantedBand(ext->canvas,
+		sx + 388, sx + 404, sx + 362, sx + 378,
+		sy + 2, sy + hh,
+		sx + 2, sy + 2, sx + sw - 2, sy + hh,
+		stateAccent);
+	DrawClippedSlantedBand(ext->canvas,
+		sx + 409, sx + 416, sx + 383, sx + 390,
+		sy + 2, sy + hh,
+		sx + 2, sy + 2, sx + sw - 2, sy + hh,
+		stateAccentHi);
+	DrawBox(painter, sx + 2, sy + hh, sw - 4, 1, 0xFFCBD5E1u, 0, 0);
+
+	struct mImage* reportEmblem = LoadUiSprite(ext, POKE_UI_EMBLEM_REPORT);
+	if (reportEmblem) {
+		CompositeImageScaledAlpha(ext->canvas, reportEmblem, sx + 16, sy + 9, 34, 34, 1.0f);
+	} else {
+		DrawRoundedRectFill(painter, sx + 18, sy + 11, 30, 30, 5, stateAccent);
+		DrawLabelBold(ext, painter, 10, 0xFFFFFFFFu, "R", sx + 33, sy + 26, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+	DrawLabelBold(ext, painter, 14, 0xFFFFFFFFu, "レポート", sx + 58, sy + 25, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabel(painter, 7, 0xFF94A3B8u, "ADVENTURE REPORT", sx + 148, sy + 27, mALIGN_LEFT | mALIGN_VCENTER);
+
+	DrawLabelBold(ext, painter, 9, 0xFF334155u, "ポケトピア ホーム", sx + 528, sy + 26, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawRoundedRectFill(painter, sx + 542, sy + 13, 120, 26, 12, stateAccent);
+	DrawLabelBoldFit(ext, painter, 9, 8, 108, 0xFFFFFFFFu,
+		statePill, sx + 602, sy + 26, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* 3. Left Column: Sword & Shield League Card Portrait (x=34, y=78, w=206, h=202) */
+	int lx = 34, ly = 78, lw = 206, lh = 202;
+	int portH = 150;
+	DrawRoundedRectFill(painter, lx, ly, lw, lh, 7, 0xFFF8FAFCu);
+
+	/* Clipped diagonal League sash matching protagonist: Red (crimson) / Blue (cerulean) */
+	uint32_t sashLight = isFemale ? 0xFFE0F2FEu : 0xFFFEE2E2u;
+	uint32_t sashMid   = isFemale ? 0x6038BDF8u : 0x5A443F5Eu;
+	uint32_t sashBold  = isFemale ? 0xDC0284C7u : 0xDCE11D48u;
+	if (!isFemale) {
+		sashMid = 0x5AF43F5Eu;
+	}
+	DrawClippedSlantedBand(ext->canvas,
+		lx + lw, lx + lw + 160, lx, lx + lw,
+		ly + 1, ly + portH,
+		lx + 1, ly + 1, lx + lw - 1, ly + portH,
+		sashLight);
+	DrawClippedSlantedBand(ext->canvas,
+		lx + lw - 16, lx + lw + 36, lx - 24, lx + 28,
+		ly + 36, ly + portH,
+		lx + 1, ly + 1, lx + lw - 1, ly + portH,
+		sashMid);
+	DrawClippedSlantedBand(ext->canvas,
+		lx + lw - 4, lx + lw + 12, lx - 10, lx + 8,
+		ly + 108, ly + portH,
+		lx + 1, ly + 1, lx + lw - 1, ly + portH,
+		sashBold);
+	DrawClippedPokeballWatermark(ext->canvas,
+		lx + lw - 34, ly + 44, 44, 4,
+		lx + 1, ly + 1, lx + lw - 1, ly + portH,
+		0x180F172Au);
+
+	/* Subtle studio shadow + 2x integer-scaled FRLG protagonist pixel sprite */
+	DrawFilledEllipseAlpha(ext->canvas, lx + lw / 2, ly + 134, 48, 8, 0x260F172Au);
+	struct mImage* trImg = LoadUiSprite(ext, isFemale ? POKE_UI_TRAINER_LEAF : POKE_UI_TRAINER_RED);
+	if (trImg) {
+		int scale = (trImg->width <= 64u && trImg->height <= 64u) ? 2 : 1;
+		int tw = (int) trImg->width * scale;
+		int th = (int) trImg->height * scale;
+		CompositeImageNearestInt(ext->canvas, trImg, lx + (lw - tw) / 2, ly + 16 + (128 - th) / 2, scale);
+	} else {
+		/* Graceful zero-PNG geometric trainer emblem fallback */
+		DrawFilledEllipseAlpha(ext->canvas, lx + lw / 2, ly + 78, 36, 36, isFemale ? 0xFF0284C7u : 0xFFE11D48u);
+		DrawLabelBold(ext, painter, 14, 0xFFFFFFFFu, isFemale ? "BLUE" : "RED",
+			lx + lw / 2, ly + 78, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Rank + Rating corner chips on League Card */
+	uint8_t rTier = (pkt->poketopiaRankTier < 7u) ? pkt->poketopiaRankTier : 6u;
+	uint32_t rankBg = (rTier >= 5u) ? 0xFFD97706u : ((rTier >= 3u) ? 0xFFE11D48u : 0xFF0284C7u);
+	DrawRoundedRectFill(painter, lx + 8, ly + 8, 86, 18, 4, rankBg);
+	DrawLabelBoldFit(ext, painter, 8, 6, 78, 0xFFFFFFFFu,
+		sRankLabels[rTier], lx + 51, ly + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(painter, lx + lw - 66, ly + 8, 58, 18, 4, 0xDC0F172Au);
+	char rateTxt[24];
+	snprintf(rateTxt, sizeof(rateTxt), "R%u", (unsigned) pkt->poketopiaRating);
+	DrawLabelBoldFit(ext, painter, 8, 6, 52, 0xFFF8FAFCu,
+		rateTxt, lx + lw - 37, ly + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	/* Trainer Identity Footer inside League Card */
+	int fy = ly + portH;
+	DrawBox(painter, lx + 1, fy, lw - 2, lh - portH - 1, 0xFFFFFFFFu, 0, 0);
+	DrawBox(painter, lx + 1, fy, lw - 2, 1, 0xFFCBD5E1u, 0, 0);
+	const char* tName = (pkt->trainerNameUtf8[0] != '\0')
+		? (const char*) pkt->trainerNameUtf8
+		: (isFemale ? "ブルー" : "レッド");
+	DrawLabelBoldFit(ext, painter, 11, 8, 118, HOME_COL_INK,
+		tName, lx + 12, fy + 16, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabel(painter, 7, 0xFF64748Bu,
+		isFemale ? "KANTO BLUE" : "KANTO RED",
+		lx + lw - 10, fy + 16, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawLabel(painter, 8, 0xFF64748Bu, "プレイ時間", lx + 12, fy + 38, mALIGN_LEFT | mALIGN_VCENTER);
+	char ptBuf[24];
+	snprintf(ptBuf, sizeof(ptBuf), "%u:%02u", (unsigned) pkt->playTimeHours, (unsigned) pkt->playTimeMinutes);
+	DrawLabelBold(ext, painter, 10, HOME_COL_INK, ptBuf, lx + lw - 12, fy + 38, mALIGN_RIGHT | mALIGN_VCENTER);
+	DrawRoundedRectBorder(painter, lx, ly, lw, lh, 7, 0xFFCBD5E1u, 1);
+
+	/* 4. Right Top Metrics: Quest Completion % + BP/Money + Wins/PC (x=254, y=78, w=432, h=60) */
+	int rx = 254, ry = 78, rw = 432;
+	int qw = 208, qh = 60;
+	unsigned qPct = (pkt->questCompletionPercent <= 100u) ? (unsigned) pkt->questCompletionPercent : 100u;
+	bool isQ100 = (pkt->questActiveTotal > 0u && qPct >= 100u);
+	DrawRoundedRectFill(painter, rx, ry, qw, qh, 6, isQ100 ? 0xFFFFFBEBu : 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, rx, ry, qw, qh, 6, isQ100 ? 0xFFD97706u : 0xFFCBD5E1u, isQ100 ? 2 : 1);
+	DrawRoundedRectFill(painter, rx + 3, ry + 8, 4, qh - 16, 2, 0xFFD97706u);
+	DrawLabelBold(ext, painter, 8, isQ100 ? 0xFF78350Fu : 0xFF475569u,
+		"クエスト達成率", rx + 14, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
+	char qCnt[24];
+	snprintf(qCnt, sizeof(qCnt), "%u/%u", (unsigned) pkt->questCompletedCount, (unsigned) pkt->questActiveTotal);
+	DrawLabel(painter, 8, 0xFF64748Bu, qCnt, rx + qw - 10, ry + 13, mALIGN_RIGHT | mALIGN_VCENTER);
+	char qPctBuf[16];
+	snprintf(qPctBuf, sizeof(qPctBuf), "%u%%", qPct);
+	DrawLabelBold(ext, painter, 15, isQ100 ? 0xFFB45309u : HOME_COL_INK,
+		qPctBuf, rx + 14, ry + 34, mALIGN_LEFT | mALIGN_VCENTER);
+	if (isQ100) {
+		DrawRoundedRectFill(painter, rx + 88, ry + 25, 78, 17, 8, 0xFFD97706u);
+		DrawLabelBold(ext, painter, 7, 0xFFFFFFFFu, "COMPLETE", rx + 127, ry + 33, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+	int pbx = rx + 14, pby = ry + 48, pbw = qw - 24;
+	DrawRoundedRectFill(painter, pbx, pby, pbw, 5, 2, 0xFFE2E8F0u);
+	if (qPct > 0u) {
+		int fw = (int) ((pbw * qPct) / 100u);
+		if (fw < 4) {
+			fw = 4;
+		}
+		DrawRoundedRectFill(painter, pbx, pby, fw, 5, 2, isQ100 ? 0xFFF59E0Bu : 0xFFD97706u);
+	}
+
+	int mx1 = rx + qw + 8, mw = 104;
+	DrawRoundedRectFill(painter, mx1, ry, mw, qh, 6, 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, mx1, ry, mw, qh, 6, 0xFFCBD5E1u, 1);
+	DrawLabel(painter, 7, 0xFF64748Bu, "BP / お金", mx1 + 10, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
+	char bpBuf[24];
+	snprintf(bpBuf, sizeof(bpBuf), "%u BP", (unsigned) pkt->playerBp);
+	DrawLabelBoldFit(ext, painter, 10, 8, mw - 18, 0xFF0284C7u,
+		bpBuf, mx1 + 10, ry + 32, mALIGN_LEFT | mALIGN_VCENTER);
+	char monBuf[32];
+	FormatScoutYen(pkt->playerMoney, monBuf, sizeof(monBuf), false);
+	DrawLabelFit(painter, 8, 7, mw - 18, 0xFF334155u,
+		monBuf, mx1 + 10, ry + 49, mALIGN_LEFT | mALIGN_VCENTER);
+
+	int mx2 = mx1 + mw + 8;
+	DrawRoundedRectFill(painter, mx2, ry, mw, qh, 6, 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, mx2, ry, mw, qh, 6, 0xFFCBD5E1u, 1);
+	DrawLabel(painter, 7, 0xFF64748Bu, "通算 / PC", mx2 + 10, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
+	char winBuf[24];
+	snprintf(winBuf, sizeof(winBuf), "%u勝", (unsigned) pkt->totalWins);
+	DrawLabelBoldFit(ext, painter, 10, 8, mw - 18, HOME_COL_INK,
+		winBuf, mx2 + 10, ry + 32, mALIGN_LEFT | mALIGN_VCENTER);
+	char pcBuf[24];
+	snprintf(pcBuf, sizeof(pcBuf), "PC %u匹", (unsigned) pkt->pcMonCount);
+	DrawLabelFit(painter, 8, 7, mw - 18, 0xFF334155u,
+		pcBuf, mx2 + 10, ry + 49, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* 5. Right Bottom: 8 Colosseum Conquest Badges Case (x=254, y=146, w=432, h=134) */
+	int by0 = ry + qh + 8, bh0 = 134;
+	DrawRoundedRectFill(painter, rx, by0, rw, bh0, 6, 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, rx, by0, rw, bh0, 6, 0xFFCBD5E1u, 1);
+	DrawLabelBold(ext, painter, 8, 0xFF1E293Bu, "コロシアム制覇バッジ", rx + 12, by0 + 15, mALIGN_LEFT | mALIGN_VCENTER);
+
+	unsigned stdCnt = CountMaskBits8((uint8_t) (pkt->cupsClearedStdMask | pkt->cupsClearedMasterMask));
+	unsigned mstCnt = CountMaskBits8(pkt->cupsClearedMasterMask);
+	char stdBuf[24], mstBuf[24];
+	snprintf(stdBuf, sizeof(stdBuf), "通常 %u/8", stdCnt);
+	snprintf(mstBuf, sizeof(mstBuf), "マスター %u/8", mstCnt);
+	DrawRoundedRectFill(painter, rx + rw - 178, by0 + 6, 80, 18, 9, 0xFFCCFBF1u);
+	DrawLabelBoldFit(ext, painter, 8, 7, 72, 0xFF0F766Eu, stdBuf, rx + rw - 138, by0 + 15, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(painter, rx + rw - 92, by0 + 6, 82, 18, 9, 0xFFFEF3C7u);
+	DrawLabelBoldFit(ext, painter, 8, 7, 74, 0xFFB45309u, mstBuf, rx + rw - 51, by0 + 15, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	int cw = 98, ch = 44, gx = 6, gy = 6;
+	int gridX0 = rx + 11, gridY0 = by0 + 30;
+	for (unsigned idx = 0; idx < 8u; ++idx) {
+		int cx0 = gridX0 + (int) (idx % 4u) * (cw + gx);
+		int cy0 = gridY0 + (int) (idx / 4u) * (ch + gy);
+		uint8_t bit = (uint8_t) (1u << idx);
+		uint8_t cState = 0u;
+		if ((pkt->cupsClearedMasterMask & bit) != 0u) {
+			cState = 2u;
+		} else if ((pkt->cupsClearedStdMask & bit) != 0u) {
+			cState = 1u;
+		}
+		uint32_t tbg = (cState == 2u) ? 0xFFFFFBEBu : ((cState == 1u) ? 0xFFFFFFFFu : 0xFFF1F5F9u);
+		uint32_t tbd = (cState == 2u) ? 0xFFD97706u : ((cState == 1u) ? 0xFF0D9488u : 0xFFE2E8F0u);
+		uint32_t lcol = (cState == 2u) ? 0xFF78350Fu : ((cState == 1u) ? HOME_COL_INK : 0xFF94A3B8u);
+		uint32_t scol = (cState == 2u) ? 0xFFB45309u : ((cState == 1u) ? 0xFF0D9488u : 0xFF94A3B8u);
+		const char* subTxt = (cState == 2u) ? "MASTER" : ((cState == 1u) ? "CLEAR" : "---");
+
+		DrawRoundedRectFill(painter, cx0, cy0, cw, ch, 5, tbg);
+		DrawRoundedRectBorder(painter, cx0, cy0, cw, ch, 5, tbd, 1);
+		DrawReportOctagonBadge(ext->canvas, cx0 + 18, cy0 + ch / 2, 11, cState, sCupInfo[idx].accent);
+		DrawLabelBoldFit(ext, painter, 8, 6, 58, lcol,
+			sCupInfo[idx].name, cx0 + 34, cy0 + 15, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(painter, 7, scol, subTxt, cx0 + 34, cy0 + 31, mALIGN_LEFT | mALIGN_VCENTER);
+	}
+
+	/* 6. Middle Full-Width Party Showcase (x=34, y=290, w=652, h=86) */
+	int px = 34, py = 290, pw = 652, ph = 86;
+	DrawRoundedRectFill(painter, px, py, pw, ph, 7, 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, px, py, pw, ph, 7, 0xFFCBD5E1u, 1);
+	DrawRoundedRectFill(painter, px + 1, py + 1, 28, ph - 2, 6, 0xFF0F172Au);
+	DrawBox(painter, px + 20, py + 1, 9, ph - 2, 0xFF0F172Au, 0, 0);
+	static const char* const sPartyVert[3] = { "手", "持", "ち" };
+	for (int k = 0; k < 3; ++k) {
+		DrawLabelBold(ext, painter, 9, 0xFFF8FAFCu, sPartyVert[k],
+			px + 15, py + 20 + k * 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	int slotW = 96, slotH = 70, slotGap = 7;
+	int sx0 = px + 38, sy0 = py + 8;
+	for (unsigned i = 0; i < 6u; ++i) {
+		int tx = sx0 + (int) i * (slotW + slotGap);
+		const struct PoketopiaHomeMonSlot* mon = &pkt->previewMons[i];
+		DrawRoundedRectFill(painter, tx, sy0, slotW, slotH, 6, 0xFFFFFFFFu);
+		DrawClippedSlantedBand(ext->canvas,
+			tx + slotW - 1, tx + slotW - 1, tx + 52, tx + slotW - 1,
+			sy0 + 34, sy0 + slotH - 1,
+			tx + 1, sy0 + 1, tx + slotW - 1, sy0 + slotH - 1,
+			0xFFF1F5F9u);
+		DrawRoundedRectBorder(painter, tx, sy0, slotW, slotH, 6, 0xFFCBD5E1u, 1);
+
+		if (mon->species != 0u) {
+			struct mImage* frontImg = LoadCachedSprite(ext, POKE_SPRITE_FRONT, mon->species);
+			if (frontImg) {
+				/* Shift sprite slightly right so wide wings clear top-left Lv pill cleanly */
+				CompositeSpriteTrimmedCentered(ext->canvas, frontImg, tx + 54, sy0 + 31, 1, 1.0f, mon->hpPercent == 0u);
+			} else {
+				DrawFilledEllipseAlpha(ext->canvas, tx + 54, sy0 + 34, 14, 14, 0xFFE2E8F0u);
+			}
+			DrawRoundedRectFill(painter, tx + 4, sy0 + 4, 34, 14, 3, 0xE01E293Bu);
+			char lvBuf[16];
+			snprintf(lvBuf, sizeof(lvBuf), "Lv%u", (unsigned) mon->level);
+			DrawLabelBoldFit(ext, painter, 7, 6, 30, 0xFFFFFFFFu,
+				lvBuf, tx + 21, sy0 + 11, mALIGN_HCENTER | mALIGN_VCENTER);
+			if (mon->heldItem != 0u) {
+				DrawFilledEllipseAlpha(ext->canvas, tx + slotW - 9, sy0 + 10, 4, 4, 0xFFF59E0Bu);
+			}
+			/* HP bar */
+			int hbx = tx + 8, hby = sy0 + slotH - 8, hbw = slotW - 16;
+			DrawRoundedRectFill(painter, hbx, hby, hbw, 4, 2, 0xFFE2E8F0u);
+			unsigned hpPct = (mon->hpPercent <= 100u) ? (unsigned) mon->hpPercent : 100u;
+			if (hpPct > 0u) {
+				int hfw = (int) ((hbw * hpPct) / 100u);
+				if (hfw < 3) {
+					hfw = 3;
+				}
+				uint32_t hpCol = (hpPct > 50u) ? 0xFF10B981u : ((hpPct > 20u) ? 0xFFF59E0Bu : 0xFFEF4444u);
+				DrawRoundedRectFill(painter, hbx, hby, hfw, 4, 2, hpCol);
+			}
+		} else {
+			DrawClippedPokeballWatermark(ext->canvas,
+				tx + slotW / 2, sy0 + slotH / 2, 16, 2,
+				tx + 2, sy0 + 2, tx + slotW - 2, sy0 + slotH - 2,
+				0x3094A3B8u);
+		}
+	}
+
+	/* 7. Bottom Action / Feedback Area (y = 386..462) */
+	int ay = 386;
+	int gyBot = sy + sh - 22;
+	DrawBox(painter, sx + 2, ay, sw - 4, gyBot - ay, 0xFFF8FAFCu, 0, 0);
+	DrawBox(painter, sx + 2, ay, sw - 4, 1, 0xFFCBD5E1u, 0, 0);
+
+	const char* guideSpec = "";
+	if (isWriting) {
+		DrawRoundedRectFill(painter, sx + 20, ay + 10, 464, 34, 6, 0xFFFFFBEBu);
+		DrawRoundedRectBorder(painter, sx + 20, ay + 10, 464, 34, 6, 0xFFF59E0Bu, 1);
+		DrawLabelBoldFit(ext, painter, 9, 8, 444, 0xFF92400Eu,
+			"レポートに 書きこんでいます… でんげんを きらないで ください",
+			sx + 34, ay + 27, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawRoundedRectFill(painter, sx + 500, ay + 10, 162, 34, 6, 0xFFD97706u);
+		DrawLabelBold(ext, painter, 10, 0xFFFFFFFFu, "● ● ○  SAVING",
+			sx + 581, ay + 27, mALIGN_HCENTER | mALIGN_VCENTER);
+		guideSpec = "Flash セーブデータへ書きこみ中…";
+	} else if (isDone || isErr) {
+		DrawReportStatusCircle(ext->canvas, painter, sx + 36, ay + 27, 16, isDone);
+		char resLine[128];
+		if (isDone) {
+			snprintf(resLine, sizeof(resLine), "%sは レポートに しっかり かきこんだ！", tName);
+		} else {
+			snprintf(resLine, sizeof(resLine), "レポートの 書きこみに 失敗しました（Flash保存エラー）");
+		}
+		DrawLabelBoldFit(ext, painter, 11, 8, 446, isDone ? 0xFF065F46u : 0xFF991B1Bu,
+			resLine, sx + 64, ay + 19, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelFit(painter, 8, 7, 446, 0xFF475569u,
+			isDone ? "現在の手持ち・制覇記録・クエスト進捗の保存が完了しました" : "セーブ領域の書き込みを確認してから再度お試しください",
+			sx + 64, ay + 39, mALIGN_LEFT | mALIGN_VCENTER);
+		int bx = sx + 524, by = ay + 7, bw = 138, bh = 40;
+		DrawRoundedRectFill(painter, bx, by, bw, bh, 6, stateAccent);
+		DrawRoundedRectBorder(painter, bx, by, bw, bh, 6, isDone ? 0xFF047857u : 0xFF991B1Bu, 2);
+		DrawRoundedRectBorder(painter, bx + 2, by + 2, bw - 4, bh - 4, 4, 0xB0FFFFFFu, 1);
+		DrawLabelBold(ext, painter, 10, 0xFFFFFFFFu, "▶ もどる",
+			bx + bw / 2, by + bh / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+		guideSpec = "[A] / [B] ホーム画面へもどる";
+	} else {
+		/* SAVE_CONFIRM */
+		DrawLabelBoldFit(ext, painter, 10, 8, 354, HOME_COL_INK,
+			"これまでの かつやくを レポートに 書きこみますか？",
+			sx + 20, ay + 19, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelFit(painter, 8, 7, 354, 0xFF64748Bu,
+			"手持ち・PC・BP・お金・制覇記録をセーブデータへ保存します",
+			sx + 20, ay + 39, mALIGN_LEFT | mALIGN_VCENTER);
+
+		int b0x = sx + 386, b0y = ay + 7, b0w = 166, b0h = 40;
+		bool sel0 = (pkt->modalCursor == 0u);
+		DrawRoundedRectFill(painter, b0x, b0y, b0w, b0h, 6, sel0 ? 0xFF0D9488u : 0xFFFFFFFFu);
+		DrawRoundedRectBorder(painter, b0x, b0y, b0w, b0h, 6, sel0 ? 0xFF0F766Eu : 0xFFCBD5E1u, sel0 ? 2 : 1);
+		if (sel0) {
+			DrawRoundedRectBorder(painter, b0x + 2, b0y + 2, b0w - 4, b0h - 4, 4, 0xB0FFFFFFu, 1);
+		}
+		DrawLabelBoldFit(ext, painter, 10, 8, b0w - 16, sel0 ? 0xFFFFFFFFu : 0xFF1E293Bu,
+			sel0 ? "▶ レポートを書く" : "レポートを書く",
+			b0x + b0w / 2, b0y + b0h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		int b1x = sx + 562, b1y = ay + 7, b1w = 102, b1h = 40;
+		bool sel1 = (pkt->modalCursor != 0u);
+		DrawRoundedRectFill(painter, b1x, b1y, b1w, b1h, 6, sel1 ? 0xFF334155u : 0xFFFFFFFFu);
+		DrawRoundedRectBorder(painter, b1x, b1y, b1w, b1h, 6, sel1 ? 0xFF1E293Bu : 0xFFCBD5E1u, sel1 ? 2 : 1);
+		if (sel1) {
+			DrawRoundedRectBorder(painter, b1x + 2, b1y + 2, b1w - 4, b1h - 4, 4, 0xB0FFFFFFu, 1);
+		}
+		DrawLabelBoldFit(ext, painter, 10, 8, b1w - 14, sel1 ? 0xFFFFFFFFu : 0xFF475569u,
+			sel1 ? "▶ やめる" : "やめる",
+			b1x + b1w / 2, b1y + b1h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		guideSpec = "[◀/▶] 選択  [A] 決定  [B] やめる  [L/R] 主人公切替(レッド/ブルー)";
+	}
+
+	/* Bottom dark key-guide strip inside Report Sheet */
+	DrawBox(painter, sx + 2, gyBot, sw - 4, (sy + sh - 2) - gyBot, 0xFF0F172Au, 0, 0);
+	DrawUiChipGuide(painter, guideSpec,
+		sx + 12, gyBot + 10, sx + sw - 12, 0xFFE2E8F0u, 7, mALIGN_HCENTER, NULL, NULL);
+
+	/* Crisp state-colored outer focus frame + 1px inner white hairline */
+	DrawRoundedRectBorder(painter, sx, sy, sw, sh, 8, stateAccent, 2);
+	DrawRoundedRectBorder(painter, sx + 2, sy + 2, sw - 4, sh - 4, 6, 0x8CFFFFFFu, 1);
+}
+
+/*
+ * Draws the centered confirmation modal (Organize / Field) or dispatches the
+ * Sword & Shield full-size Report Sheet for all Save modal states.
  */
 static void RenderHomeModal(
 	struct GBAPoketopiaExt* ext,
 	struct mPainter* painter,
 	const struct PoketopiaHomePacket* pkt) {
+	if (pkt->modalKind == POKE_HOME_MODAL_SAVE_CONFIRM
+		|| pkt->modalKind == POKE_HOME_MODAL_SAVE_WRITING
+		|| pkt->modalKind == POKE_HOME_MODAL_SAVE_DONE
+		|| pkt->modalKind == POKE_HOME_MODAL_SAVE_ERROR) {
+		RenderHomeReportSheet(ext, painter, pkt);
+		return;
+	}
 	DrawBox(painter, 0, 38, POKE_EXT_WIDTH, 416, 0x990B101Bu, 0, 0);
 
 	int dx = 148, dy = 134, dw = 424, dh = 204;
