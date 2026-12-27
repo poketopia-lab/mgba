@@ -25,6 +25,11 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 /* Base species IDs used to conceal Plate/Memory colors on opponent disclosure. */
@@ -517,6 +522,33 @@ static void ResolveAssetsDir(char* outDir, size_t outSize) {
 	ssize_t len = readlink("/proc/self/exe", exePath, sizeof(exePath) - 1);
 	if (len > 0) {
 		exePath[len] = '\0';
+		char* slash = strrchr(exePath, '/');
+		if (slash) {
+			*slash = '\0';
+			char cand[600];
+			snprintf(cand, sizeof(cand), "%s/poketopia_assets", exePath);
+			if (IsValidAssetsDir(cand)) {
+				snprintf(outDir, outSize, "%s", cand);
+				return;
+			}
+			snprintf(cand, sizeof(cand), "%s/../poketopia_assets", exePath);
+			if (IsValidAssetsDir(cand)) {
+				snprintf(outDir, outSize, "%s", cand);
+				return;
+			}
+		}
+	}
+#elif defined(_WIN32)
+	/* 2. Relative to running Windows executable (<exe_dir>/poketopia_assets or ../poketopia_assets) */
+	char exePath[512];
+	DWORD len = GetModuleFileNameA(NULL, exePath, (DWORD) (sizeof(exePath) - 1));
+	if (len > 0 && len < sizeof(exePath) - 1) {
+		exePath[len] = '\0';
+		for (DWORD i = 0; i < len; ++i) {
+			if (exePath[i] == '\\') {
+				exePath[i] = '/';
+			}
+		}
 		char* slash = strrchr(exePath, '/');
 		if (slash) {
 			*slash = '\0';
@@ -4467,6 +4499,23 @@ static struct mFont* OpenFirstFontFromDirs(
 			if (font) {
 				return font;
 			}
+#if defined(_WIN32)
+			/* FreeType's FT_New_Face uses ANSI fopen() on Windows; retry UTF-8 path via ACP / 8.3 short path. */
+			wchar_t wpath[512];
+			int wlen = MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath, (int) (sizeof(wpath) / sizeof(wpath[0])));
+			if (wlen > 0) {
+				wchar_t shortW[512];
+				DWORD slen = GetShortPathNameW(wpath, shortW, (DWORD) (sizeof(shortW) / sizeof(shortW[0])));
+				const wchar_t* srcW = (slen > 0 && slen < sizeof(shortW) / sizeof(shortW[0])) ? shortW : wpath;
+				char acpPath[512];
+				if (WideCharToMultiByte(CP_ACP, 0, srcW, -1, acpPath, (int) sizeof(acpPath), NULL, NULL) > 0) {
+					font = mFontOpen(acpPath);
+					if (font) {
+						return font;
+					}
+				}
+			}
+#endif
 		}
 	}
 	return NULL;
@@ -4561,6 +4610,7 @@ static void EnsureFontLoaded(struct GBAPoketopiaExt* ext) {
 			"FOT-UD角ゴ_ラージ Pr6N - DB.otf",
 			"NotoSansJP-Bold.otf",
 			"BIZ-UDGothicB.ttc",
+			"YuGothB.ttc",
 		};
 		ext->fontBold = OpenFirstFontFromDirs(
 			fontDirs, dirCount, sBoldFiles, sizeof(sBoldFiles) / sizeof(sBoldFiles[0]));
@@ -4584,6 +4634,8 @@ static void EnsureFontLoaded(struct GBAPoketopiaExt* ext) {
 			"NotoSansJP-Medium.otf",
 			"NotoSansJP-Regular.otf",
 			"BIZ-UDGothicR.ttc",
+			"YuGothM.ttc",
+			"YuGothR.ttc",
 			"ipaexg.ttf",
 			"fonts-japanese-gothic.ttf",
 			"ipagp.ttf",
