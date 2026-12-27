@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -222,6 +223,81 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
                     "70\tABILITY_DROUGHT",
                 ],
             )
+
+    def test_sync_passive_tsv_exports_all_species_without_touching_rom(self) -> None:
+        """Verify sync_passive_tsv exports passive_abilities.tsv without mutating the ROM repo.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          An emerald-poketopia checkout containing tools/custom_passive/gen_passive.py
+          exists via EMERALD_REPO or as a sibling directory (preferring the passive-ability worktree).
+        Postconditions:
+          Asserts exact 6-column TSV schema, >= 1500 active species rows, valid column formats,
+          unchanged ROM generated_passive.h, and graceful 0 return when gen_passive.py is absent.
+        Edge cases:
+          Skips cleanly only when no checkout with gen_passive.py exists on disk.
+        """
+        parent_dir = Path(__file__).resolve().parents[3]
+        candidates: list[Path] = []
+        env_repo = os.environ.get("EMERALD_REPO")
+        if env_repo:
+            candidates.append(Path(env_repo))
+        candidates.extend([
+            parent_dir / "emerald-poketopia-wt-passive-ability-ui",
+            parent_dir / "emerald-poketopia",
+        ])
+        emerald_root = next(
+            (p for p in candidates if (p / "tools" / "custom_passive" / "gen_passive.py").is_file()),
+            None,
+        )
+        # Skip only when no ROM checkout with passive tooling is present.
+        if emerald_root is None:
+            self.skipTest("No emerald-poketopia checkout with gen_passive.py available")
+
+        gen_header = emerald_root / "src" / "data" / "custom" / "generated_passive.h"
+        header_existed = gen_header.exists()
+        header_mtime_before = gen_header.stat().st_mtime_ns if header_existed else None
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_dir = Path(tmp_dir) / "assets"
+            row_count = ba.sync_passive_tsv(emerald_root, out_dir)
+
+            # Confirm the ROM checkout header was neither created nor modified.
+            self.assertEqual(gen_header.exists(), header_existed)
+            if header_existed:
+                self.assertEqual(gen_header.stat().st_mtime_ns, header_mtime_before)
+            self.assertFalse((out_dir / "generated_passive.h").exists())
+
+            tsv_path = out_dir / "passive_abilities.tsv"
+            self.assertTrue(tsv_path.is_file(), f"Missing exported TSV: {tsv_path}")
+            lines = [ln for ln in tsv_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertGreaterEqual(len(lines), 1501)
+            self.assertEqual(
+                lines[0],
+                "species_id\tspecies_symbol\tpassive_ability_id\tpassive_ability_symbol\ttier\tsource",
+            )
+            self.assertEqual(row_count, len(lines) - 1)
+            self.assertGreaterEqual(row_count, 1500)
+
+            valid_tiers = {"F", "E", "D", "C", "B", "A", "S", "SS", "EX"}
+            for raw_line in lines[1:]:
+                cols = raw_line.split("\t")
+                self.assertEqual(len(cols), 6, f"Expected 6 columns: {raw_line!r}")
+                self.assertGreater(int(cols[0]), 0)
+                self.assertTrue(cols[1].startswith("SPECIES_"), cols[1])
+                self.assertGreater(int(cols[2]), 0)
+                self.assertTrue(cols[3].startswith("ABILITY_"), cols[3])
+                self.assertIn(cols[4], valid_tiers)
+                self.assertTrue(bool(cols[5].strip()))
+
+            # Missing ROM checkout / absent generator must return 0 cleanly without error.
+            missing_dir = Path(tmp_dir) / "missing_rom"
+            missing_out = Path(tmp_dir) / "missing_assets"
+            self.assertEqual(ba.sync_passive_tsv(missing_dir, missing_out), 0)
+            self.assertFalse((missing_out / "passive_abilities.tsv").exists())
 
 
 if __name__ == "__main__":

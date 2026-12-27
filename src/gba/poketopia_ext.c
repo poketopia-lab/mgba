@@ -1677,6 +1677,22 @@ static bool SnapshotEditorPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	return true;
 }
 
+/*
+ * Snapshots and validates a 464-byte HPT3 v1 Status Editor packet from GBA EWRAM,
+ * decoding balanceModeMask (0x0C0) and passiveAbility (0x0C2) at exact ABI offsets.
+ *
+ * Params:
+ *   gba - Active GBA core providing EWRAM backing memory.
+ *   ext - Extension context holding packetPtr and destination statusPacket.
+ * Returns:
+ *   true on valid HPT3 v1 packet; false on out-of-range pointer or header mismatch.
+ * Preconditions:
+ *   gba != NULL, ext != NULL, and gba->memory.wram is allocated.
+ * Postconditions:
+ *   On true, ext->statusPacket holds the decoded snapshot and validPacketsReceived++.
+ * Edge cases:
+ *   Clamps itemVisibleCount to POKE_EDITOR_ITEM_VISIBLE and NUL-terminates statusUtf8.
+ */
 static bool SnapshotStatusPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
 	uint32_t ptr = ext->packetPtr;
 	/* Reject pointers outside EWRAM before indexing gba->memory.wram. */
@@ -1787,6 +1803,8 @@ static bool SnapshotStatusPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	pkt->movePendingBp = raw[0x0BB];
 	pkt->dirtyScopeMask = raw[0x0BC];
 	pkt->balanceModeMask = raw[0x0C0];
+	pkt->passivePad = raw[0x0C1];
+	pkt->passiveAbility = ReadLE16(raw + 0x0C2);
 
 	ext->validPacketsReceived++;
 	return true;
@@ -1928,7 +1946,20 @@ static bool SnapshotMovePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 
 /*
  * Snapshots and validates a 464-byte HPT5 v1 Battle Field HUD packet from
- * GBA EWRAM at explicit ABI offsets matching emerald-poketopia mgba_ext.h.
+ * GBA EWRAM at explicit ABI offsets matching emerald-poketopia mgba_ext.h,
+ * including balanceModeMask (0x14C) and battlerPassiveAbilities[4] (0x14E).
+ *
+ * Params:
+ *   gba - Active GBA core providing EWRAM backing memory.
+ *   ext - Extension context holding packetPtr and destination battleHudPacket.
+ * Returns:
+ *   true on valid HPT5 v1 packet; false on bounds or header mismatch.
+ * Preconditions:
+ *   gba != NULL, ext != NULL, and gba->memory.wram is allocated.
+ * Postconditions:
+ *   On true, ext->battleHudPacket is zero-initialized and populated at exact offsets.
+ * Edge cases:
+ *   Rejects pointers outside EWRAM or without 464 B remaining before EWRAM end.
  */
 static bool SnapshotBattleHudPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
 	uint32_t ptr = ext->packetPtr;
@@ -2053,6 +2084,10 @@ static bool SnapshotBattleHudPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	}
 	memcpy(pkt->oppKnownMoveTypes, raw + 0x144, sizeof(pkt->oppKnownMoveTypes));
 	pkt->balanceModeMask = raw[0x14C];
+	pkt->passivePad = raw[0x14D];
+	for (unsigned b = 0; b < 4u; ++b) {
+		pkt->battlerPassiveAbilities[b] = ReadLE16(raw + 0x14Eu + b * 2u);
+	}
 
 	ext->validPacketsReceived++;
 	return true;
@@ -2243,6 +2278,25 @@ static bool SnapshotColosseumPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	return true;
 }
 
+/*
+ * Snapshots and validates a 464-byte HPT8 v1 Battle Command UI packet from GBA
+ * EWRAM, including balanceModeMask (0x16C), actingPassiveAbility (0x16E), and
+ * battlerPassiveAbilities[4] (0x170).
+ *
+ * Params:
+ *   gba - Active GBA core providing EWRAM backing memory.
+ *   ext - Extension context holding packetPtr and destination battleUiPacket.
+ * Returns:
+ *   true when an active HPT8 v1 packet was decoded; false on invalid header/bounds
+ *   or when raw active == 0 (preserves prior snapshot as backdrop for HPT5).
+ * Preconditions:
+ *   gba != NULL, ext != NULL, and gba->memory.wram is allocated.
+ * Postconditions:
+ *   On true, ext->battleUiPacket holds the latest snapshot; on active == 0,
+ *   ext->battleUiActive is cleared without wiping battleUiPacket.
+ * Edge cases:
+ *   NUL-terminates promptUtf8 unconditionally.
+ */
 static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
 	uint32_t addr = ext->packetPtr;
 	if (addr < GBA_BASE_EWRAM) {
@@ -2391,6 +2445,11 @@ static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopia
 		pkt->popups[i].flags = pp[5u];
 	}
 	pkt->balanceModeMask = raw[0x16Cu];
+	pkt->passivePad = raw[0x16Du];
+	pkt->actingPassiveAbility = ReadLE16(raw + 0x16Eu);
+	for (unsigned i = 0; i < 4u; ++i) {
+		pkt->battlerPassiveAbilities[i] = ReadLE16(raw + 0x170u + i * 2u);
+	}
 
 	ext->validPacketsReceived++;
 	return true;
@@ -3393,6 +3452,23 @@ void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext) {
 	ext->fontChecked = false;
 }
 
+/*
+ * Snapshots and validates a 464-byte HPT9 v1 HD Party Screen packet from GBA
+ * EWRAM, including focus.passiveAbility (0x0E0), oppTracker[i].passiveAbility,
+ * balanceModeMask (0x15C), and partyPassiveAbilities[6] (0x15E).
+ *
+ * Params:
+ *   gba - Active GBA core providing EWRAM backing memory.
+ *   ext - Extension context holding packetPtr and destination partyUiPacket.
+ * Returns:
+ *   true on valid HPT9 v1 packet; false on bounds or header mismatch.
+ * Preconditions:
+ *   gba != NULL, ext != NULL, and gba->memory.wram is allocated.
+ * Postconditions:
+ *   On true, ext->partyUiPacket holds the decoded snapshot and validPacketsReceived++.
+ * Edge cases:
+ *   Clamps partyCount and oppTrackerCount to 6 and actionCount to 8.
+ */
 static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
 	uint32_t addr = ext->packetPtr;
 	if (addr < GBA_BASE_EWRAM) {
@@ -3497,6 +3573,7 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 		d->pokeball = f[0x3A];
 		d->friendship = f[0x3B];
 		d->personality = ReadLE32(f + 0x44);
+		d->passiveAbility = ReadLE16(f + 0x48u);
 	}
 
 	for (unsigned i = 0; i < 6u; ++i) {
@@ -3511,6 +3588,7 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 		d->teraType = o[0x07];
 		d->hpFrac = o[0x08];
 		d->statusAilment = o[0x09];
+		d->passiveAbility = ReadLE16(o + 0x0Au);
 	}
 
 	for (unsigned i = 0; i < 8u; ++i) {
@@ -3519,6 +3597,11 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	}
 	pkt->bannerItemId = ReadLE16(raw + 0x158u);
 	pkt->bannerSpeciesId = ReadLE16(raw + 0x15Au);
+	pkt->balanceModeMask = raw[0x15Cu];
+	pkt->passivePad = raw[0x15Du];
+	for (unsigned i = 0; i < 6u; ++i) {
+		pkt->partyPassiveAbilities[i] = ReadLE16(raw + 0x15Eu + i * 2u);
+	}
 
 	ext->validPacketsReceived++;
 	return true;
@@ -3713,6 +3796,23 @@ static bool SnapshotOptionPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	return true;
 }
 
+/*
+ * Snapshots and validates a 464-byte HPTI v1 HD Pokemon Summary packet from GBA
+ * EWRAM, including speciesCostQuarter (0x0E8), balanceModeMask (0x0E9), and
+ * passiveAbility (0x0EA).
+ *
+ * Params:
+ *   gba - Active GBA core providing EWRAM backing memory.
+ *   ext - Extension context holding packetPtr and destination summaryPacket.
+ * Returns:
+ *   true on valid HPTI v1 packet; false on bounds or header mismatch.
+ * Preconditions:
+ *   gba != NULL, ext != NULL, and gba->memory.wram is allocated.
+ * Postconditions:
+ *   On true, ext->summaryPacket holds the decoded snapshot and validPacketsReceived++.
+ * Edge cases:
+ *   NUL-terminates nicknameUtf8, otNameUtf8, and statusUtf8 unconditionally.
+ */
 static bool SnapshotSummaryPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
 	if (!gba || !gba->memory.wram) {
 		ext->invalidPacketsRejected++;
@@ -3809,6 +3909,8 @@ static bool SnapshotSummaryPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	memcpy(pkt->statusUtf8, raw + 0x0A8u, sizeof(pkt->statusUtf8));
 	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
 	pkt->speciesCostQuarter = raw[0x0E8u];
+	pkt->balanceModeMask = raw[0x0E9u];
+	pkt->passiveAbility = ReadLE16(raw + 0x0EAu);
 
 	ext->validPacketsReceived++;
 	return true;
@@ -5886,10 +5988,10 @@ static void DrawRankCostBadge(
 }
 
 /*
- * Draws compact, high-contrast, CVD-safe mode indicator pills ("BAL" and/or
- * "BONUS") for CustomBalance_GetActiveModeMask() without overlapping neighbor
- * header elements. Draws nothing when neither mask group is active so vanilla
- * visuals remain completely unchanged.
+ * Draws compact, high-contrast, CVD-safe mode indicator pills ("BAL", "BONUS",
+ * and/or "PAS") for CustomBalance_GetActiveModeMask() without overlapping
+ * neighbor header elements. Draws nothing when no visible mask group is active
+ * so vanilla visuals remain completely unchanged.
  *
  * Params:
  *   ext             - Extension context holding Bold/Regular FreeType fonts.
@@ -5897,12 +5999,12 @@ static void DrawRankCostBadge(
  *   balanceModeMask - Bitmask of POKE_BALANCE_MASK_* bits from the ROM packet.
  *   x               - Left edge when rightAlign is false, or right edge when true.
  *   y               - Top pixel coordinate of the pill row.
- *   h               - Pill height in pixels (clamped safely; recommended 14..22).
+ *   h               - Pill height in pixels (recommended 14..22).
  *   maxW            - Maximum horizontal pixel budget available for the pills.
- *   rightAlign      - When true, lays out "[BAL] [BONUS]" flush right against x.
+ *   rightAlign      - When true, lays out "[BAL] [BONUS] [PAS]" flush right against x.
  *   alpha           - Opacity multiplier in [0.0f, 1.0f] (1.0f for modal UI).
  * Returns:
- *   Total horizontal pixel width consumed (including inter-pill gap), or 0 if
+ *   Total horizontal pixel width consumed (including inter-pill gaps), or 0 if
  *   no pill was drawn due to inactive mask, invalid args, or insufficient maxW.
  * Preconditions:
  *   ext != NULL and p != NULL when drawing is expected.
@@ -5916,8 +6018,9 @@ static int DrawBalanceModePills(
 	bool rightAlign, float alpha) {
 	bool showBal = ((balanceModeMask & POKE_BALANCE_MASK_BALANCE_ALL) != 0u);
 	bool showBonus = ((balanceModeMask & POKE_BALANCE_MASK_BONUS_MOVES) != 0u);
+	bool showPas = ((balanceModeMask & POKE_BALANCE_MASK_PASSIVE) != 0u);
 	// Leave vanilla headers untouched when no visible balance mode is active.
-	if (!ext || !p || (!showBal && !showBonus) || h <= 0 || maxW <= 0 || alpha <= 0.0f) {
+	if (!ext || !p || (!showBal && !showBonus && !showPas) || h <= 0 || maxW <= 0 || alpha <= 0.0f) {
 		return 0;
 	}
 
@@ -5925,48 +6028,89 @@ static int DrawBalanceModePills(
 	int gap = (h >= 16) ? 3 : 2;
 	int balW = showBal ? (TextWidthPxBold(ext, p, pt, "BAL") + 10) : 0;
 	int bonusW = showBonus ? (TextWidthPxBold(ext, p, pt, "BONUS") + 10) : 0;
+	int pasW = showPas ? (TextWidthPxBold(ext, p, pt, "PAS") + 10) : 0;
 	if (showBal && balW < 26) {
 		balW = 26;
 	}
 	if (showBonus && bonusW < 38) {
 		bonusW = 38;
 	}
+	if (showPas && pasW < 26) {
+		pasW = 26;
+	}
 
-	// Retry once at 5pt before dropping a pill if the header budget is tight.
-	int totalW = balW + bonusW + ((showBal && showBonus) ? gap : 0);
+	// Step down to 5pt with 2px inter-pill gap so all 3 pills fit within 80px headers.
+	int pillCount = (showBal ? 1 : 0) + (showBonus ? 1 : 0) + (showPas ? 1 : 0);
+	int totalW = balW + bonusW + pasW + ((pillCount > 1) ? ((pillCount - 1) * gap) : 0);
 	if (totalW > maxW) {
 		pt = 5;
-		balW = showBal ? (TextWidthPxBold(ext, p, pt, "BAL") + 8) : 0;
-		bonusW = showBonus ? (TextWidthPxBold(ext, p, pt, "BONUS") + 8) : 0;
+		gap = 2;
+		balW = showBal ? (TextWidthPxBold(ext, p, pt, "BAL") + 6) : 0;
+		bonusW = showBonus ? (TextWidthPxBold(ext, p, pt, "BONUS") + 6) : 0;
+		pasW = showPas ? (TextWidthPxBold(ext, p, pt, "PAS") + 6) : 0;
 		if (showBal && balW < 22) {
 			balW = 22;
 		}
 		if (showBonus && bonusW < 32) {
 			bonusW = 32;
 		}
-		totalW = balW + bonusW + ((showBal && showBonus) ? gap : 0);
+		if (showPas && pasW < 22) {
+			pasW = 22;
+		}
+		totalW = balW + bonusW + pasW + ((pillCount > 1) ? ((pillCount - 1) * gap) : 0);
+		// Tighten horizontal padding by 2px if fonts slightly exceed the exact 80px 3-pill budget.
+		if (totalW > maxW && pillCount == 3 && maxW >= 80) {
+			balW = 22;
+			bonusW = 32;
+			pasW = 22;
+			totalW = balW + bonusW + pasW + 2 * gap;
+		}
 	}
+
+	// Drop lowest-priority pills gracefully if maxW is too tight even at 5pt.
 	if (totalW > maxW) {
-		if (showBal && balW <= maxW) {
+		if (showBal && showPas && (balW + pasW + gap <= maxW)) {
 			showBonus = false;
 			bonusW = 0;
-			totalW = balW;
-		} else if (showBonus && bonusW <= maxW) {
+			totalW = balW + pasW + gap;
+		} else if (showBal && showBonus && (balW + bonusW + gap <= maxW)) {
+			showPas = false;
+			pasW = 0;
+			totalW = balW + bonusW + gap;
+		} else if (showBonus && showPas && (bonusW + pasW + gap <= maxW)) {
 			showBal = false;
 			balW = 0;
+			totalW = bonusW + pasW + gap;
+		} else if (showBal && balW <= maxW) {
+			showBonus = false;
+			showPas = false;
+			bonusW = 0;
+			pasW = 0;
+			totalW = balW;
+		} else if (showPas && pasW <= maxW) {
+			showBal = false;
+			showBonus = false;
+			balW = 0;
+			bonusW = 0;
+			totalW = pasW;
+		} else if (showBonus && bonusW <= maxW) {
+			showBal = false;
+			showPas = false;
+			balW = 0;
+			pasW = 0;
 			totalW = bonusW;
 		} else {
 			return 0;
 		}
 	}
 
-	// Lay out left-to-right order [BAL] [BONUS] regardless of alignment edge.
+	// Lay out left-to-right order [BAL] [BONUS] [PAS] regardless of alignment edge.
 	int curX = rightAlign ? (x - totalW) : x;
 	int rad = (h >= 16) ? 4 : 3;
 	if (showBal) {
 		DrawRoundedRectFill(p, curX, y, balW, h, rad, ScaleColorAlpha(0xFF0F766Eu, alpha));
 		DrawRoundedRectBorder(p, curX, y, balW, h, rad, ScaleColorAlpha(0xFFF6C038u, alpha), 1);
-		DrawLabelBoldFit(ext, p, pt, 5, (balW > 6) ? (balW - 6) : 4,
+		DrawLabelBoldFit(ext, p, pt, 5, (balW > 4) ? (balW - 4) : 4,
 			ScaleColorAlpha(0xFFFFFFFFu, alpha), "BAL",
 			curX + balW / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
 		curX += balW + gap;
@@ -5974,11 +6118,20 @@ static int DrawBalanceModePills(
 	if (showBonus) {
 		DrawRoundedRectFill(p, curX, y, bonusW, h, rad, ScaleColorAlpha(0xFF5B21B6u, alpha));
 		DrawRoundedRectBorder(p, curX, y, bonusW, h, rad, ScaleColorAlpha(0xFFFBBF24u, alpha), 1);
-		DrawLabelBoldFit(ext, p, pt, 5, (bonusW > 6) ? (bonusW - 6) : 4,
+		DrawLabelBoldFit(ext, p, pt, 5, (bonusW > 4) ? (bonusW - 4) : 4,
 			ScaleColorAlpha(0xFFFFFFFFu, alpha), "BONUS",
 			curX + bonusW / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+		curX += bonusW + gap;
 	}
-	// Exact horizontal span occupied by the rendered pill(s) and internal gap.
+	if (showPas) {
+		// Cobalt palette (>7:1 WCAG AAA white text, CVD-distinct from emerald BAL and purple BONUS).
+		DrawRoundedRectFill(p, curX, y, pasW, h, rad, ScaleColorAlpha(0xFF1D4ED8u, alpha));
+		DrawRoundedRectBorder(p, curX, y, pasW, h, rad, ScaleColorAlpha(0xFF93C5FDu, alpha), 1);
+		DrawLabelBoldFit(ext, p, pt, 5, (pasW > 4) ? (pasW - 4) : 4,
+			ScaleColorAlpha(0xFFFFFFFFu, alpha), "PAS",
+			curX + pasW / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+	// Exact horizontal span occupied by the rendered pill(s) and internal gaps.
 	return totalW;
 }
 
@@ -6439,11 +6592,31 @@ static void DrawRadarVertexDot(
  * Vertex clockwise order matches standard Pokemon summary screens:
  *   Top = HP(0), TR = Atk(1), BR = Def(2), Bot = Spe(5), BL = SpD(4), TL = SpA(3).
  */
+/*
+ * Draws the HPT3 hexagonal 6-stat radar stage (real stats + EV/ability points).
+ *
+ * Params:
+ *   ext             - Extension context for fonts and UI sprites.
+ *   p               - Active painter on frameImg.
+ *   frameImg        - Target 720x480 canvas image.
+ *   pkt             - HPT3 packet carrying stats, baseStats, evs, level, evMode.
+ *   natVis          - Effective nature visual metadata for up/down coloring.
+ *   evMaxPerStat    - Per-stat cap (32 Champions or 252 Vanilla).
+ *   focusStat       - Highlighted stat index [0..5], or -1 when unfocused.
+ *   cx, cy          - Hexagon center pixel coordinates.
+ *   compactVertical - When true (passive strip active), tightens top HP and bottom
+ *                     Speed label offsets by 4px to preserve 4px clearances above
+ *                     and below the visible hexagon (bbox cy-70..cy+70).
+ * Preconditions:
+ *   ext != NULL, p != NULL, frameImg != NULL, pkt != NULL, natVis != NULL.
+ * Postconditions:
+ *   Renders hexagon backdrop, polygons, dots, 6 labeled readouts, and legend.
+ */
 static void DrawEditorHexStatRadar(
 	struct GBAPoketopiaExt* ext, struct mPainter* p, struct mImage* frameImg,
 	const struct PoketopiaStatusEditorPacket* pkt,
 	const struct NatureVisual* natVis,
-	uint16_t evMaxPerStat, int focusStat, int cx, int cy) {
+	uint16_t evMaxPerStat, int focusStat, int cx, int cy, bool compactVertical) {
 	/* Unit vectors for a vertex-up regular hexagon (exact constants, zero libm). */
 	static const float sHexUx[6] = {  0.0000000f,  0.8660254f,  0.8660254f,  0.0000000f, -0.8660254f, -0.8660254f };
 	static const float sHexUy[6] = { -1.0000000f, -0.5000000f,  0.5000000f,  1.0000000f,  0.5000000f, -0.5000000f };
@@ -6535,12 +6708,16 @@ static void DrawEditorHexStatRadar(
 		const char* arr = isUp ? "▲" : (isDown ? "▼" : "");
 
 		if (s == 0 || s == 5) {
-			int by = (s == 0) ? (cy - 103) : (cy + 78);
+			// Tighten top/bottom label offsets in compact mode so passive strip and EV bar stay 4px+ clear.
+			int topOff = compactVertical ? 98 : 103;
+			int botOff = compactVertical ? 74 : 78;
+			int boxH = compactVertical ? 24 : 25;
+			int by = (s == 0) ? (cy - topOff) : (cy + botOff);
 			int bw = (s == 0) ? 114 : 122;
 			int bx = cx - bw / 2;
 			if (focused) {
-				DrawRoundedRectFill(p, bx, by, bw, 25, 4, 0xFFFFF4D6u);
-				DrawRoundedRectBorder(p, bx, by, bw, 25, 4, 0xFFF06824u, 2);
+				DrawRoundedRectFill(p, bx, by, bw, boxH, 4, 0xFFFFF4D6u);
+				DrawRoundedRectBorder(p, bx, by, bw, boxH, 4, 0xFFF06824u, 2);
 			}
 			snprintf(topLine, sizeof(topLine), "%s%s  %u", sShortName[s], arr, (unsigned) pkt->stats[s]);
 			if (pkt->evs[s] > 0u) {
@@ -6549,7 +6726,7 @@ static void DrawEditorHexStatRadar(
 				snprintf(subLine, sizeof(subLine), "種%u / 0", (unsigned) pkt->baseStats[s]);
 			}
 			DrawLabelBold(ext, p, 8, nameCol, topLine, cx, by + 8, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawLabel(p, 6, subCol, subLine, cx, by + 19, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabel(p, 6, subCol, subLine, cx, by + (compactVertical ? 18 : 19), mALIGN_HCENTER | mALIGN_VCENTER);
 		} else {
 			bool isRight = (s == 1 || s == 2);
 			int sy = (s == 1 || s == 3) ? (cy - 34) : (cy + 34);
@@ -6575,10 +6752,11 @@ static void DrawEditorHexStatRadar(
 	}
 
 	/* Compact bottom-corner legend for Emerald Real Stat vs Gold Ability Point polygon */
-	DrawBox(p, 20, cy + 89, 8, 8, 0xFF1E9E76u, 0xFF161A22u, 1);
-	DrawLabel(p, 6, 0xFF475569u, "実数", 31, cy + 93, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawBox(p, 240, cy + 89, 8, 8, 0xFFF6C038u, 0xFF161A22u, 1);
-	DrawLabel(p, 6, 0xFF475569u, (pkt->evMode == 0u) ? "能力Pt" : "努力値", 251, cy + 93, mALIGN_LEFT | mALIGN_VCENTER);
+	int legY = cy + (compactVertical ? 86 : 89);
+	DrawBox(p, 20, legY, 8, 8, 0xFF1E9E76u, 0xFF161A22u, 1);
+	DrawLabel(p, 6, 0xFF475569u, "実数", 31, legY + 4, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawBox(p, 240, legY, 8, 8, 0xFFF6C038u, 0xFF161A22u, 1);
+	DrawLabel(p, 6, 0xFF475569u, (pkt->evMode == 0u) ? "能力Pt" : "努力値", 251, legY + 4, mALIGN_LEFT | mALIGN_VCENTER);
 }
 
 /*
@@ -6793,6 +6971,24 @@ static void DrawEditorBillingModal(struct GBAPoketopiaExt* ext, struct mPainter*
 		dx + 12, dy + dh - 17, dx + dw - 12, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
 }
 
+/*
+ * Renders the 720x480 HD Status Editor (HPT3 v1) into ext->canvas, including
+ * BAL/BONUS/PAS header pills and a cobalt Passive Ability strip above the compact
+ * hexagonal stat radar when pkt->passiveAbility != 0.
+ *
+ * Params:
+ *   ext - Extension context containing statusPacket, fonts, assets, and canvas.
+ * Returns:
+ *   None (void).
+ * Preconditions:
+ *   ext != NULL and ext->statusPacket contains a validated HPT3 packet.
+ * Postconditions:
+ *   ext->canvas holds the rendered 720x480 frame; vanilla coordinates stay exact
+ *   when passiveAbility == 0 and no balance mode pills are active.
+ * Edge cases:
+ *   Returns cleanly without drawing if canvas allocation fails; renders an empty
+ *   placeholder message when pkt->species == 0.
+ */
 static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
 		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
@@ -6833,8 +7029,8 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 	/* Shared Stadium Data Lab Backdrop, Header, Left/Right Chassis, & Footer */
 	DrawEditorStadiumFrame(ext, &painter, ext->canvas, POKE_UI_EMBLEM_STATUS, "ステータス編集");
 
-	/* Header Target Container & Rule Mode Pills (compact layout when BAL/BONUS pills are active). */
-	bool hasBalPills = ((pkt->balanceModeMask & (POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES)) != 0u);
+	/* Header Target Container & Rule Mode Pills (compact layout when BAL/BONUS/PAS pills are active). */
+	bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
 	char targetPill[48];
 	if (pkt->sourceKind == POKE_STATUS_SOURCE_BOX) {
 		snprintf(targetPill, sizeof(targetPill), "B%02u-%02u (%u/%u体)",
@@ -6952,50 +7148,71 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBold(ext, &painter, 7, (pkt->abilitySlot == 2u) ? 0xFF161A22u : 0xFFFFFFFFu, slotTag, 127, 138, mALIGN_HCENTER | mALIGN_VCENTER);
 		DrawLabelBoldFit(ext, &painter, 8, 6, 152, 0xFF1E293Bu, abName, 143, 138, mALIGN_LEFT | mALIGN_VCENTER);
 
-		/* Recessed Equipment / Real Poke Ball / Friendship Strip (y=154..184) */
-		DrawRoundedRectFill(&painter, 18, 154, 278, 30, 5, 0xFFE8EEF5u);
-		DrawRoundedRectBorder(&painter, 18, 154, 278, 30, 5, 0xFFB8C4D4u, 1);
+		/* Recessed Equipment / Real Poke Ball / Friendship Strip.
+		 * Slightly tighten height (28px at y=153) when passive strip is active so radar and EV gauge stay overlap-free. */
+		bool hasPassive = (pkt->passiveAbility != 0u);
+		int eqY = hasPassive ? 153 : 154;
+		int eqH = hasPassive ? 28 : 30;
+		int eqMidY = eqY + eqH / 2;
+		DrawRoundedRectFill(&painter, 18, eqY, 278, eqH, 5, 0xFFE8EEF5u);
+		DrawRoundedRectBorder(&painter, 18, eqY, 278, eqH, 5, 0xFFB8C4D4u, 1);
 
 		if (pkt->heldItem != 0) {
 			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, pkt->heldItem);
 			if (itemImg) {
-				mImageComposite(ext->canvas, itemImg, 22, 157);
+				mImageComposite(ext->canvas, itemImg, 22, eqY + (eqH - 24) / 2);
 			}
-			DrawLabelBoldFit(ext, &painter, 7, 6, 100, 0xFF1E293Bu, itName, 48, 169, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 7, 6, 100, 0xFF1E293Bu, itName, 48, eqMidY, mALIGN_LEFT | mALIGN_VCENTER);
 		} else {
-			DrawLabel(&painter, 7, 0xFF64748Bu, "もちものなし", 26, 169, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF64748Bu, "もちものなし", 26, eqMidY, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
 		uint8_t ballId = (pkt->ball < 28u) ? pkt->ball : 1u;
 		const char* ballName = sBallNames[ballId];
 		struct mImage* ballImg = LoadCachedSprite(ext, POKE_SPRITE_BALL, ballId);
 		if (ballImg) {
-			mImageComposite(ext->canvas, ballImg, 152, 161);
+			mImageComposite(ext->canvas, ballImg, 152, eqY + (eqH - 16) / 2);
 		} else {
-			DrawRoundedRectFill(&painter, 153, 162, 14, 14, 6, 0xFFE62845u);
-			DrawRoundedRectBorder(&painter, 153, 162, 14, 14, 6, 0xFF161A22u, 1);
+			DrawRoundedRectFill(&painter, 153, eqY + (eqH - 14) / 2, 14, 14, 6, 0xFFE62845u);
+			DrawRoundedRectBorder(&painter, 153, eqY + (eqH - 14) / 2, 14, 14, 6, 0xFF161A22u, 1);
 		}
 		/* Auto-fit full Japanese Poke Ball name cleanly between ball icon and heart icon */
-		DrawLabelFit(&painter, 7, 5, 76, 0xFF334155u, ballName, 171, 169, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelFit(&painter, 7, 5, 76, 0xFF334155u, ballName, 171, eqMidY, mALIGN_LEFT | mALIGN_VCENTER);
 
-		DrawEditorMicroIcon(ext, &painter, ext->canvas, POKE_UI_ICON_HEART, 251, 162, 0xFFE84C78u, "H");
+		DrawEditorMicroIcon(ext, &painter, ext->canvas, POKE_UI_ICON_HEART, 251, eqY + (eqH - 14) / 2, 0xFFE84C78u, "H");
 		char frNum[8];
 		snprintf(frNum, sizeof(frNum), "%u", (unsigned) pkt->friendship);
-		DrawLabelBold(ext, &painter, 7, 0xFFBE184Bu, frNum, 290, 169, mALIGN_RIGHT | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 7, 0xFFBE184Bu, frNum, 290, eqMidY, mALIGN_RIGHT | mALIGN_VCENTER);
 
-		/* Hexagonal 6-Stat Radar Stage (centered at cx=158, cy=294) */
+		/* Cobalt Passive Ability Strip (y=184..202; 3px below eq strip, 4px above compact radar HP label at y=206) */
+		if (hasPassive) {
+			char pasBuf[32];
+			const char* pasName = LookupName(abTable, sAbilityNamesFallback,
+				sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+				pkt->passiveAbility, pasBuf, sizeof(pasBuf), "AB");
+			DrawRoundedRectFill(&painter, 18, 184, 278, 18, 4, 0xFFEFF6FFu);
+			DrawRoundedRectBorder(&painter, 18, 184, 278, 18, 4, 0xFF2563EBu, 1);
+			DrawRoundedRectFill(&painter, 22, 186, 50, 14, 3, 0xFF1D4ED8u);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "パッシブ", 47, 193, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 7, 6, 212, 0xFF1E3A8Au, pasName, 78, 193, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+
+		/* Hexagonal 6-Stat Radar Stage (cy=304 compact when passive strip shown, else vanilla cy=294) */
 		int linkedStat = (!inItemPicker && (activeTab == POKE_STATUS_TAB_EV || activeTab == POKE_STATUS_TAB_IV_LV) && pkt->cursorRow < 6u)
 			? (int) pkt->cursorRow
 			: -1;
-		DrawEditorHexStatRadar(ext, &painter, ext->canvas, pkt, natVis, evMaxPerStat, linkedStat, 158, 294);
+		DrawEditorHexStatRadar(ext, &painter, ext->canvas, pkt, natVis, evMaxPerStat, linkedStat,
+			158, hasPassive ? 304 : 294, hasPassive);
 
 		/* Total Ability Point / EV Stadium Gauge at bottom of Left Pane */
+		int totLblY = hasPassive ? 415 : 413;
+		int totBarY = hasPassive ? 426 : 424;
 		bool totalMaxed = (pkt->evTotal >= evMaxTotal);
-		DrawLabelBold(ext, &painter, 8, 0xFF161A22u, isChampions ? "合計能力ポイント" : "合計努力値 (EV)", 22, 413, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 8, 0xFF161A22u, isChampions ? "合計能力ポイント" : "合計努力値 (EV)", 22, totLblY, mALIGN_LEFT | mALIGN_VCENTER);
 		char totBuf[24];
 		snprintf(totBuf, sizeof(totBuf), "%u / %u", (unsigned) pkt->evTotal, (unsigned) evMaxTotal);
-		DrawLabelBold(ext, &painter, 9, totalMaxed ? 0xFFD97706u : 0xFF1E9E76u, totBuf, 292, 413, mALIGN_RIGHT | mALIGN_VCENTER);
-		DrawEditorMeterBar(ext, &painter, ext->canvas, POKE_UI_TOTAL_BAR_FRAME, 22, 424, 268, 12,
+		DrawLabelBold(ext, &painter, 9, totalMaxed ? 0xFFD97706u : 0xFF1E9E76u, totBuf, 292, totLblY, mALIGN_RIGHT | mALIGN_VCENTER);
+		DrawEditorMeterBar(ext, &painter, ext->canvas, POKE_UI_TOTAL_BAR_FRAME, 22, totBarY, 268, 12,
 			pkt->evTotal, evMaxTotal, totalMaxed ? 0xFFF6C038u : 0xFF1E9E76u);
 	}
 
@@ -8109,7 +8326,7 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	uint8_t natIdx = (pkt->nature < 25u) ? pkt->nature : 0u;
 	const struct NatureVisual* natVis = &sNatures[natIdx];
 	bool inCandidates = (pkt->pane == POKE_MOVE_PANE_CANDIDATES);
-	bool hasBalPills = ((pkt->balanceModeMask & (POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES)) != 0u);
+	bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
 	bool hasDisallowedSlots = (pkt->disallowedBonusMask != 0u);
 	bool focusedDisallowed = (pkt->slotCursor < 4u)
 		&& (((pkt->disallowedBonusMask & (1u << pkt->slotCursor)) != 0u)
@@ -9272,6 +9489,21 @@ static void DrawBattleHudQuickMonSlot(
  * keeping the dimmed battle scene visible underneath:
  *   Page 0 (`場の状態`):   Global weather/terrain/rooms + Player/Opp side panels + 4-mon quick bar
  *   Page 1 (`ポケモン詳細`): Compact field strip + 4-battler cards + focused mon detail console
+ *
+ * Params:
+ *   ext        - Extension context holding battleHudPacket, fonts, and assets.
+ *   out720x480 - Destination 720x480 live frame buffer.
+ *   outStride  - Row stride in pixels of out720x480.
+ * Returns:
+ *   None (void).
+ * Preconditions:
+ *   ext != NULL and out720x480 != NULL.
+ * Postconditions:
+ *   Composites header BAL/BONUS/PAS pills and player/opponent passive readouts
+ *   strictly from ROM packet fields (never infers unrevealed opponent passives).
+ * Edge cases:
+ *   Shows "パッシブ: 未確認" for opponents when POKE_BALANCE_MASK_PASSIVE is set
+ *   and battlerPassiveAbilities[fSlot] == 0; leaves layout untouched when OFF.
  */
 static void DrawBattleHudOverlayOnFrame(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
 #ifdef USE_FREETYPE
@@ -9325,7 +9557,7 @@ static void DrawBattleHudOverlayOnFrame(struct GBAPoketopiaExt* ext, mColor* out
 	DrawBox(&painter, mx + 2, my + 40, (mw - 4) / 2, 2, 0xFF1E9E76u, 0, 0);
 	DrawBox(&painter, mx + 2 + (mw - 4) / 2, my + 40, (mw - 4) / 2, 2, 0xFFE62845u, 0, 0);
 
-	bool hasBalPills = ((pkt->balanceModeMask & (POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES)) != 0u);
+	bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
 	char fmtBuf[48];
 	snprintf(fmtBuf, sizeof(fmtBuf), "%s T%u",
 		pkt->isDoubles ? "ダブル" : "シングル",
@@ -9653,16 +9885,25 @@ static void DrawBattleHudOverlayOnFrame(struct GBAPoketopiaExt* ext, mColor* out
 		if ((fMon->flags & POKE_BATTLE_MON_FLAG_PRESENT) == 0 || fMon->species == 0) {
 			DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "選択中: なし", 24, dy + 12, mALIGN_LEFT | mALIGN_VCENTER);
 		} else {
-			char fSpBuf[32], fHdrBuf[128];
+			char fSpBuf[32], fHdrBuf[192];
 			const char* fSpName = LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]), fMon->species, fSpBuf, sizeof(fSpBuf), "MON");
 
 			if (!fIsOpp) {
-				char fAbBuf[32], fItBuf[32];
+				char fAbBuf[32], fItBuf[32], fPasBuf[32];
 				const char* abName = LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), fMon->ability, fAbBuf, sizeof(fAbBuf), "AB");
 				const char* itName = LookupName(itTable, sItemNamesFallback, sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]), fMon->heldItem, fItBuf, sizeof(fItBuf), "なし");
-				snprintf(fHdrBuf, sizeof(fHdrBuf), "選択中（自分）: %s  Lv.%u   特性: %s   持ち物: %s",
-					fSpName, (unsigned) fMon->level, abName, itName);
-				DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, fHdrBuf, 24, dy + 12, mALIGN_LEFT | mALIGN_VCENTER);
+				uint16_t playerPas = pkt->battlerPassiveAbilities[fSlot];
+				if (playerPas != 0u) {
+					const char* pasName = LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), playerPas, fPasBuf, sizeof(fPasBuf), "AB");
+					snprintf(fHdrBuf, sizeof(fHdrBuf), "選択中（自分）: %s  Lv.%u  特:%s  パ:%s  持:%s",
+						fSpName, (unsigned) fMon->level, abName, pasName, itName);
+				} else {
+					snprintf(fHdrBuf, sizeof(fHdrBuf), "選択中（自分）: %s  Lv.%u   特性: %s   持ち物: %s",
+						fSpName, (unsigned) fMon->level, abName, itName);
+				}
+				// Keep wide clearance before right-aligned effLegend at x=700 (x=24+466=490).
+				int hdrMaxW = pkt->isDoubles ? 466 : 550;
+				DrawLabelBoldFit(ext, &painter, 8, 6, hdrMaxW, 0xFFFFFFFFu, fHdrBuf, 24, dy + 12, mALIGN_LEFT | mALIGN_VCENTER);
 				const char* effLegend = pkt->isDoubles
 					? "相性: [相手左 / 相手右]（公開情報）"
 					: "相性: 公開情報基準";
@@ -9747,38 +9988,62 @@ static void DrawBattleHudOverlayOnFrame(struct GBAPoketopiaExt* ext, mColor* out
 			} else {
 				uint8_t oppIdx = (fSlot >= 2u && fSlot < 4u) ? (uint8_t) (fSlot - 2u) : 0u;
 				uint16_t knownAb = pkt->oppKnownAbility[oppIdx];
+				bool pasModeOn = ((pkt->balanceModeMask & POKE_BALANCE_MASK_PASSIVE) != 0u);
+				// Strictly read ROM-redacted opponent passive from packet (never infer from species).
+				uint16_t oppPas = (fSlot < 4u) ? pkt->battlerPassiveAbilities[fSlot] : 0u;
 				DrawRoundedRectFill(&painter, 20, dy + 28, 344, 78, 4, 0xFFFAF3F5u);
 				DrawRoundedRectBorder(&painter, 20, dy + 28, 344, 78, 4, 0xFFE0B4BEu, 1);
 
+				int line1Y = pasModeOn ? (dy + 37) : (dy + 40);
+				int line1Pt = pasModeOn ? 7 : 8;
 				if (knownAb != 0) {
 					char abBuf[32], abLine[64];
 					const char* abName = LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), knownAb, abBuf, sizeof(abBuf), "AB");
 					snprintf(abLine, sizeof(abLine), "既出特性: %s", abName);
-					DrawLabelBold(ext, &painter, 8, 0xFF1E9E76u, abLine, 28, dy + 40, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabelBoldFit(ext, &painter, line1Pt, 6, 248, 0xFF1E9E76u, abLine, 28, line1Y, mALIGN_LEFT | mALIGN_VCENTER);
 				} else {
-					DrawLabel(&painter, 8, 0xFF7A6870u, "既出特性: 未確認", 28, dy + 40, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabel(&painter, line1Pt, 0xFF7A6870u, "既出特性: 未確認", 28, line1Y, mALIGN_LEFT | mALIGN_VCENTER);
 				}
 				char oppHpBuf[24];
 				snprintf(oppHpBuf, sizeof(oppHpBuf), "HP: %u%%", (unsigned) fMon->hpPercent);
-				DrawLabelBold(ext, &painter, 8, 0xFF161A22u, oppHpBuf, 356, dy + 40, mALIGN_RIGHT | mALIGN_VCENTER);
-				DrawBox(&painter, 28, dy + 51, 328, 1, 0xFFE0B4BEu, 0, 0);
+				DrawLabelBold(ext, &painter, line1Pt, 0xFF161A22u, oppHpBuf, 356, line1Y, mALIGN_RIGHT | mALIGN_VCENTER);
 
-				DrawLabelBold(ext, &painter, 7, 0xFFB81D36u, "既出技（バトル中に確認済み）", 28, dy + 60, mALIGN_LEFT | mALIGN_VCENTER);
+				if (pasModeOn) {
+					if (oppPas != 0u) {
+						char pasBuf[32], pasLine[64];
+						const char* pasName = LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), oppPas, pasBuf, sizeof(pasBuf), "AB");
+						snprintf(pasLine, sizeof(pasLine), "パッシブ: %s", pasName);
+						DrawLabelBoldFit(ext, &painter, 7, 6, 326, 0xFF1D4ED8u, pasLine, 28, dy + 49, mALIGN_LEFT | mALIGN_VCENTER);
+					} else {
+						DrawLabel(&painter, 7, 0xFF7A6870u, "パッシブ: 未確認", 28, dy + 49, mALIGN_LEFT | mALIGN_VCENTER);
+					}
+				}
+
+				int divY = pasModeOn ? (dy + 57) : (dy + 51);
+				int mvHdrY = pasModeOn ? (dy + 64) : (dy + 60);
+				int mvGridY = pasModeOn ? (dy + 70) : (dy + 68);
+				int mvRowStep = pasModeOn ? 17 : 18;
+				int mvBoxH = pasModeOn ? 15 : 16;
+				int mvIcoSz = pasModeOn ? 13 : 14;
+				int mvBadgeH = pasModeOn ? 13 : 14;
+				DrawBox(&painter, 28, divY, 328, 1, 0xFFE0B4BEu, 0, 0);
+
+				DrawLabelBold(ext, &painter, pasModeOn ? 6 : 7, 0xFFB81D36u, "既出技（バトル中に確認済み）", 28, mvHdrY, mALIGN_LEFT | mALIGN_VCENTER);
 				for (unsigned m = 0; m < 4u; ++m) {
 					int ox = 28 + (int) (m & 1u) * 166;
-					int oy = dy + 68 + (int) (m >> 1u) * 18;
+					int oy = mvGridY + (int) (m >> 1u) * mvRowStep;
 					uint16_t omv = pkt->oppKnownMoves[oppIdx][m];
 					if (omv != 0) {
 						char omvBuf[32];
 						const char* omvName = LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]), omv, omvBuf, sizeof(omvBuf), "MV");
 						uint8_t omType = pkt->oppKnownMoveTypes[oppIdx][m];
-						DrawBox(&painter, ox, oy, 162, 16, 0xFFFFFFFFu, 0xFF5A2A36u, 1);
-						DrawCircularTypeIconSized(ext, &painter, &frameImg, omType, ox + 2, oy + 1, 14);
-						DrawLabelBold(ext, &painter, 7, 0xFF161A22u, omvName, ox + 19, oy + 8, mALIGN_LEFT | mALIGN_VCENTER);
-						DrawTypeBadge(&painter, ox + 114, oy + 1, 47, 14, omType, NULL, 0);
+						DrawBox(&painter, ox, oy, 162, mvBoxH, 0xFFFFFFFFu, 0xFF5A2A36u, 1);
+						DrawCircularTypeIconSized(ext, &painter, &frameImg, omType, ox + 2, oy + 1, mvIcoSz);
+						DrawLabelBoldFit(ext, &painter, 7, 6, 92, 0xFF161A22u, omvName, ox + 19, oy + mvBoxH / 2, mALIGN_LEFT | mALIGN_VCENTER);
+						DrawTypeBadge(&painter, ox + 114, oy + 1, 47, mvBadgeH, omType, NULL, 0);
 					} else {
-						DrawBox(&painter, ox, oy, 162, 16, 0xFFF2E6EAu, 0xFFD9B8C0u, 1);
-						DrawLabel(&painter, 7, 0xFF8C737Cu, "--- 未確認 ---", ox + 81, oy + 8, mALIGN_HCENTER | mALIGN_VCENTER);
+						DrawBox(&painter, ox, oy, 162, mvBoxH, 0xFFF2E6EAu, 0xFFD9B8C0u, 1);
+						DrawLabel(&painter, 7, 0xFF8C737Cu, "--- 未確認 ---", ox + 81, oy + mvBoxH / 2, mALIGN_HCENTER | mALIGN_VCENTER);
 					}
 				}
 			}
@@ -12663,6 +12928,25 @@ static void DrawBattleMoveDetailOverlay(
 		dx + 14, dy + dh - 13, dx + dw - 14, 0xFFE2EAF4u, 7, mALIGN_HCENTER, "L", NULL);
 }
 
+/*
+ * Renders the 720x480 HD Battle Command UI (HPT8 v1) over the live 3x arena,
+ * including top-bar BAL/BONUS/PAS pills and the 3-row acting context strip
+ * (held item, normal ability, and passive ability when actingPassiveAbility != 0).
+ *
+ * Params:
+ *   ext        - Extension context holding battleUiPacket, fonts, and assets.
+ *   out720x480 - Destination 720x480 frame buffer.
+ *   outStride  - Row stride in pixels of out720x480.
+ * Returns:
+ *   None (void).
+ * Preconditions:
+ *   ext != NULL, out720x480 != NULL, and ext->battleUiPacket is active.
+ * Postconditions:
+ *   Draws top stadium bar, healthbars, popups, and command dock strictly within
+ *   720x480; preserves 2-row acting context strip when actingPassiveAbility == 0.
+ * Edge cases:
+ *   Uses compact top-bar slabs when any POKE_BALANCE_MASK_VISIBLE_PILLS bit is set.
+ */
 static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
 	const struct PoketopiaBattleUiPacket* pkt = &ext->battleUiPacket;
 	if (!ext->battleUiActive || !pkt->active || pkt->phase == POKE_BATTLE_UI_PHASE_NONE) {
@@ -12746,8 +13030,8 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
 		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 568, 5, 16, 142, true, 1.0f);
 	} else {
-		bool hasBalPills = ((pkt->balanceModeMask & (POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES)) != 0u);
-		/* Compact left/ball slabs when BAL/BONUS pills are active so 2+ field pills still fit. */
+		bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
+		/* Compact left/ball slabs when BAL/BONUS/PAS pills are active so 2+ field pills still fit. */
 		int forfeitW = hasBalPills ? 104 : 138;
 		int fmtX = hasBalPills ? 106 : 140;
 		int fmtW = hasBalPills ? 68 : 86;
@@ -12986,16 +13270,28 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			snprintf(line1, sizeof(line1), "持 %s", itemName);
 			snprintf(line2, sizeof(line2), "特 %s", abName);
 			int maxW = cx + cw - textX - 6;
-			int pt1 = 8;
-			while (pt1 > 6 && TextWidthPxBold(ext, &painter, pt1, line1) > maxW) {
-				pt1--;
+			if (pkt->actingPassiveAbility != 0u) {
+				// Compact 3-row layout inside 53px strip when passive ability is active.
+				char pasBuf[32], line3[48];
+				const char* pasName = LookupName(abTable, sAbilityNamesFallback,
+					sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+					pkt->actingPassiveAbility, pasBuf, sizeof(pasBuf), "ABILITY");
+				snprintf(line3, sizeof(line3), "パ %s", pasName);
+				DrawLabelBoldFit(ext, &painter, 7, 5, maxW, 0xFFF3F6F9u, line1, textX, cy + 10, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelBoldFit(ext, &painter, 7, 5, maxW, 0xFF5CE0B2u, line2, textX, cy + 26, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelBoldFit(ext, &painter, 7, 5, maxW, 0xFF93C5FDu, line3, textX, cy + 42, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				int pt1 = 8;
+				while (pt1 > 6 && TextWidthPxBold(ext, &painter, pt1, line1) > maxW) {
+					pt1--;
+				}
+				int pt2 = 8;
+				while (pt2 > 6 && TextWidthPxBold(ext, &painter, pt2, line2) > maxW) {
+					pt2--;
+				}
+				DrawLabelBold(ext, &painter, pt1, 0xFFF3F6F9u, line1, textX, cy + 16, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelBold(ext, &painter, pt2, 0xFF5CE0B2u, line2, textX, cy + 37, mALIGN_LEFT | mALIGN_VCENTER);
 			}
-			int pt2 = 8;
-			while (pt2 > 6 && TextWidthPxBold(ext, &painter, pt2, line2) > maxW) {
-				pt2--;
-			}
-			DrawLabelBold(ext, &painter, pt1, 0xFFF3F6F9u, line1, textX, cy + 16, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawLabelBold(ext, &painter, pt2, 0xFF5CE0B2u, line2, textX, cy + 37, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
 		/* Top-Left: Emerald POKEMON ([Y] chip + sculpted plate + 3D Pokeball emblem) */
@@ -14492,6 +14788,26 @@ static const char* PartyActionLabel(
 	}
 }
 
+/*
+ * Draws the 6-slot opponent reveal tracker across the top bar of the in-battle
+ * HPT9 Party Screen, rendering a cobalt PAS micro-badge ONLY when the ROM packet
+ * reports a revealed non-Illusion opponent passive (oppTracker[i].passiveAbility != 0).
+ *
+ * Params:
+ *   ext      - Extension context providing fonts and cached species/UI sprites.
+ *   p        - Initialized painter targeting frameImg.
+ *   frameImg - Target 720x480 canvas image.
+ *   pkt      - Validated HPT9 packet with oppTracker[] and oppTrackerCount.
+ * Returns:
+ *   None (void).
+ * Preconditions:
+ *   ext != NULL, p != NULL, frameImg != NULL, pkt != NULL.
+ * Postconditions:
+ *   Draws at most min(oppTrackerCount, 6) cards within x=160..708, y=6..50.
+ * Edge cases:
+ *   Conceals species/types/passive for blind or hidden-policy opponents strictly
+ *   according to ROM-provided fields.
+ */
 static void DrawPartyBattleTopTracker(
 	struct GBAPoketopiaExt* ext, struct mPainter* p, struct mImage* frameImg,
 	const struct PoketopiaPartyUiPacket* pkt) {
@@ -14569,6 +14885,13 @@ static void DrawPartyBattleTopTracker(
 			}
 		}
 
+		/* Cobalt PAS micro-badge ONLY when ROM confirmed revealed & non-Illusion opponent passive. */
+		if (o->passiveAbility != 0u) {
+			DrawRoundedRectFill(p, x + 2, oy + 28, 22, 11, 2, 0xFF1D4ED8u);
+			DrawRoundedRectBorder(p, x + 2, oy + 28, 22, 11, 2, 0xFF93C5FDu, 1);
+			DrawLabelBold(ext, p, 5, 0xFFFFFFFFu, "PAS", x + 13, oy + 33, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
 		/* Right upper: public type icons or '?' when hidden/blind */
 		int tx = x + 42;
 		if (isBlind || (isUnseenPrev && o->typeDisplayPolicy == POKE_TYPE_DISPLAY_HIDDEN)) {
@@ -14637,6 +14960,23 @@ static void DrawPartyBattleTopTracker(
 	}
 }
 
+/*
+ * Renders the 720x480 HD Party Screen (HPT9 v1) for both Field and In-Battle
+ * modes, displaying BAL/BONUS/PAS pills and the focused mon's cobalt passive
+ * ability row whenever focus.passiveAbility != 0.
+ *
+ * Params:
+ *   ext - Extension context containing partyUiPacket, fonts, assets, and canvas.
+ * Returns:
+ *   None (void).
+ * Preconditions:
+ *   ext != NULL and ext->partyUiPacket contains a validated HPT9 packet.
+ * Postconditions:
+ *   ext->canvas holds the rendered 720x480 party screen without overlapping moves
+ *   or stats; preserves vanilla single-row ability box when passiveAbility == 0.
+ * Edge cases:
+ *   Returns cleanly if canvas creation fails; skips passive display for Eggs.
+ */
 static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
 		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
@@ -14686,6 +15026,10 @@ static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
 			CompositeImageScaledAlpha(ext->canvas, emb, 10, 6, 26, 26, 1.0f);
 		}
 		DrawLabelBold(ext, &painter, 12, 0xFFFFFFFFu, "てもち", 44, 19, mALIGN_LEFT | mALIGN_VCENTER);
+		if ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u) {
+			// Open header span between "てもち" (~96px) and right-aligned status (~550..706).
+			DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 114, 10, 18, 140, false, 1.0f);
+		}
 		char hdrRight[48];
 		snprintf(hdrRight, sizeof(hdrRight), "%u / 6　・　%s",
 			(unsigned) pkt->partyCount,
@@ -14850,6 +15194,10 @@ static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
 	if (isBattle) {
 		DrawBox(&painter, rx + 2, ry + 2, 258, 4, 0xFF1E9E76u, 0, 0);
 		DrawBox(&painter, rx + 260, ry + 2, rw - 262, 4, 0xFFE62845u, 0, 0);
+		if ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u) {
+			// Align mode pills flush-right opposite "交代プレビュー" (x=450..542) inside the 146px open gap.
+			DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, rx + rw - 14, ry + 14, 16, 146, true, 1.0f);
+		}
 	} else {
 		DrawBox(&painter, rx + 2, ry + 2, rw - 4, 4, 0xFF1F6B58u, 0, 0);
 	}
@@ -14933,27 +15281,44 @@ static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
 			DrawEditorSmallTypeIcon(ext, &painter, ext->canvas, fd->teraType, tx + 22, typeY + 1);
 		}
 
-		/* Ability & Held Item boxes */
-		int abY = isBattle ? (ry + 88) : (ry + 80);
-		int itY = isBattle ? (ry + 120) : (ry + 116);
+		/* Ability (& optional Passive) + Held Item boxes */
+		bool hasPassive = (fd->passiveAbility != 0u);
+		int abY = isBattle ? (hasPassive ? (ry + 84) : (ry + 88)) : (hasPassive ? (ry + 78) : (ry + 80));
+		int abH = hasPassive ? (isBattle ? 34 : 36) : 27;
+		int itY = isBattle ? (hasPassive ? (ry + 121) : (ry + 120)) : (hasPassive ? (ry + 118) : (ry + 116));
+		int itH = hasPassive ? 28 : 30;
 		uint32_t boxBg = isBattle ? 0xFFE8EEF4u : 0xFFEFF7F1u;
 		uint32_t boxBd = isBattle ? 0xFFB4C0CCu : 0xFFA7C7B7u;
 
-		DrawRoundedRectFill(&painter, ix, abY, rx + rw - 14 - ix, 27, 5, boxBg);
-		DrawRoundedRectBorder(&painter, ix, abY, rx + rw - 14 - ix, 27, 5, boxBd, 1);
-		DrawLabelBold(ext, &painter, 7, 0xFF566C64u, "とくせい", ix + 8, abY + 14, mALIGN_LEFT | mALIGN_VCENTER);
-		DrawLabelBoldFit(ext, &painter, 9, 7, rx + rw - 14 - (ix + 64), 0xFF18201Eu, abName, ix + 60, abY + 14, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawRoundedRectFill(&painter, ix, abY, rx + rw - 14 - ix, abH, 5, boxBg);
+		DrawRoundedRectBorder(&painter, ix, abY, rx + rw - 14 - ix, abH, 5, boxBd, 1);
+		if (hasPassive) {
+			char pasBuf[32];
+			const char* pasName = LookupName(abTable, sAbilityNamesFallback,
+				sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+				fd->passiveAbility, pasBuf, sizeof(pasBuf), "特性");
+			int pasRowY = isBattle ? (abY + 25) : (abY + 26);
+			int pasBadgeH = isBattle ? 13 : 14;
+			DrawLabelBold(ext, &painter, 7, 0xFF566C64u, "とくせい", ix + 8, abY + 9, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, rx + rw - 14 - (ix + 64), 0xFF18201Eu, abName, ix + 60, abY + 9, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, ix + 6, pasRowY - pasBadgeH / 2, 48, pasBadgeH, 3, 0xFF1D4ED8u);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "パッシブ", ix + 30, pasRowY, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, rx + rw - 14 - (ix + 64), 0xFF1E3A8Au, pasName, ix + 60, pasRowY, mALIGN_LEFT | mALIGN_VCENTER);
+		} else {
+			DrawLabelBold(ext, &painter, 7, 0xFF566C64u, "とくせい", ix + 8, abY + 14, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 9, 7, rx + rw - 14 - (ix + 64), 0xFF18201Eu, abName, ix + 60, abY + 14, mALIGN_LEFT | mALIGN_VCENTER);
+		}
 
-		DrawRoundedRectFill(&painter, ix, itY, rx + rw - 14 - ix, 30, 5, boxBg);
-		DrawRoundedRectBorder(&painter, ix, itY, rx + rw - 14 - ix, 30, 5, boxBd, 1);
+		DrawRoundedRectFill(&painter, ix, itY, rx + rw - 14 - ix, itH, 5, boxBg);
+		DrawRoundedRectBorder(&painter, ix, itY, rx + rw - 14 - ix, itH, 5, boxBd, 1);
 		if (fd->heldItem != 0) {
 			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, fd->heldItem);
 			if (itemImg) {
-				mImageComposite(ext->canvas, itemImg, ix + 5, itY + 3);
+				mImageComposite(ext->canvas, itemImg, ix + 5, itY + (itH - 24) / 2);
 			}
-			DrawLabelBoldFit(ext, &painter, 9, 7, rx + rw - 14 - (ix + 38), 0xFF18201Eu, itName, ix + 34, itY + 15, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 9, 7, rx + rw - 14 - (ix + 38), 0xFF18201Eu, itName, ix + 34, itY + itH / 2, mALIGN_LEFT | mALIGN_VCENTER);
 		} else {
-			DrawLabel(&painter, 8, 0xFF6B7B74u, "もちもの：なし", ix + 10, itY + 15, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabel(&painter, 8, 0xFF6B7B74u, "もちもの：なし", ix + 10, itY + itH / 2, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
 		/* Moves Section (2x2 SwSh slanted two-zone cards) */
@@ -16917,6 +17282,24 @@ static void RenderQuestUiOverlay(struct GBAPoketopiaExt* ext) {
  * HPTH v1 (0x0011) — 720x480 Japanese HD Option Menu Overlay
  * ========================================================================= */
 
+/*
+ * Formats a localized Japanese choice string for an HPTH Option Menu item ID
+ * (0..25, matching emerald-poketopia enum CustomOptionId).
+ *
+ * Params:
+ *   optId   - Option identifier in [0..25] (24 = PASSIVE_ABILITY, 25 = CLOSE).
+ *   choice  - Active choice index for optId (0 = ON for binary toggles).
+ *   out     - Output UTF-8 buffer.
+ *   outSize - Capacity of out in bytes.
+ * Returns:
+ *   None (void).
+ * Preconditions:
+ *   out != NULL and outSize > 0.
+ * Postconditions:
+ *   out holds a NUL-terminated Japanese choice label.
+ * Edge cases:
+ *   Falls back to "ON"/"OFF" for unrecognized binary IDs and clamps out-of-range choice indices.
+ */
 static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_t outSize) {
 	static const char* const sSpeed[4] = { "おそい", "ふつう", "はやい", "しゅんかん" };
 	static const char* const sScene[2] = { "みる", "みない" };
@@ -16970,7 +17353,10 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 23: /* BONUS_MOVES */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（+4技解禁）" : "OFF");
 		return;
-	case 24: /* CLOSE */
+	case 24: /* PASSIVE_ABILITY */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（第2特性有効）" : "OFF");
+		return;
+	case 25: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -16979,6 +17365,21 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	}
 }
 
+/*
+ * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 26 option
+ * IDs (0..24 settings including Passive Ability + 25 Save & Exit).
+ *
+ * Params:
+ *   ext - Extension context holding optionPacket, fonts, assets, and canvas.
+ * Returns:
+ *   None (void).
+ * Preconditions:
+ *   ext != NULL and ext->optionPacket contains a validated HPTH packet.
+ * Postconditions:
+ *   Draws category tabs, 8 visible option rows, scrollbar, and 2-line description.
+ * Edge cases:
+ *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 26 to fallback text.
+ */
 static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
 		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
@@ -16998,7 +17399,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[25] = {
+	static const char* const sOptionLabels[26] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -17023,9 +17424,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"BP道具パック無料化（0BP）",
 		"バランス調整モード",
 		"追加タマゴ技（ボーナス技）",
+		"パッシブ特性（第2特性）",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[25] = {
+	static const char* const sOptionDescs[26] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -17050,6 +17452,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"ONにするとコロシアムBP交換所の道具パック交換が0BPになります。",
 		"種族値・特性・タイプ・道具・技のポケトピア独自バランス調整を有効にします（既定は原作準拠のOFF）。",
 		"種族ごとの追加タマゴ技（最大4種）を技編集・対戦で使用可能にします（既定はOFF）。",
+		"通常特性に加えて全種族へ第2特性（パッシブ特性）を有効化します。OFF時は完全バニラ挙動になります。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
@@ -17104,7 +17507,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 24u);
+		bool isClose = (choiceCount == 0u || optId == 25u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -17121,7 +17524,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 25u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 26u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -17167,8 +17570,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 25u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 25u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 26u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 26u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];
@@ -17186,6 +17589,24 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
  * HPTI v1 (0x0012) — 720x480 Japanese HD Pokemon Summary Screen Overlay
  * ========================================================================= */
 
+/*
+ * Renders the 720x480 Japanese HD Pokemon Summary Screen (HPTI v1) across Page 0
+ * (Info/Stats) and Page 1 (Moves), including compacted header tabs with
+ * BAL/BONUS/PAS pills and split normal + cobalt passive ability display on Page 0.
+ *
+ * Params:
+ *   ext - Extension context holding summaryPacket, fonts, assets, and canvas.
+ * Returns:
+ *   None (void).
+ * Preconditions:
+ *   ext != NULL and ext->summaryPacket contains a validated HPTI packet.
+ * Postconditions:
+ *   Preserves original 2-line normal ability description and 130px tab layout
+ *   when passiveAbility == 0 and no balance mode pills are active.
+ * Edge cases:
+ *   Returns cleanly on canvas allocation failure; hides passive section for Eggs
+ *   and uses Japanese fallback text when ability description data is missing.
+ */
 static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
 		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
@@ -17224,18 +17645,26 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
 	DrawLabelBold(ext, &painter, 11, 0xFFFFFFFFu, "ポケモンのつよさ", 16, 21, mALIGN_LEFT | mALIGN_VCENTER);
 
-	/* 2 Page Tabs */
+	/* 2 Page Tabs (compact when BAL/BONUS/PAS pills are active to open a 94px gap before Rank Pill) */
+	bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
 	static const char* const sSumTabs[2] = { "基本・能力", "おぼえているわざ" };
+	int tabX0 = hasBalPills ? 166 : 186;
+	int tabStep = hasBalPills ? 108 : 138;
+	int tabW = hasBalPills ? 102 : 130;
 	for (unsigned t = 0; t < 2u; ++t) {
-		int tx = 186 + (int) t * 138;
+		int tx = tabX0 + (int) t * tabStep;
 		bool sel = (page == t);
-		DrawRoundedRectFill(&painter, tx, 8, 130, 26, 4, sel ? 0xFFF6C038u : 0xFF232B3Au);
-		DrawRoundedRectBorder(&painter, tx, 8, 130, 26, 4, sel ? 0xFFC57B00u : 0xFF475569u, 1);
+		DrawRoundedRectFill(&painter, tx, 8, tabW, 26, 4, sel ? 0xFFF6C038u : 0xFF232B3Au);
+		DrawRoundedRectBorder(&painter, tx, 8, tabW, 26, 4, sel ? 0xFFC57B00u : 0xFF475569u, 1);
 		if (sel) {
-			DrawLabelBold(ext, &painter, 8, 0xFF161A22u, sSumTabs[t], tx + 65, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, tabW - 8, 0xFF161A22u, sSumTabs[t], tx + tabW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 		} else {
-			DrawLabel(&painter, 8, 0xFFE2E8F0u, sSumTabs[t], tx + 65, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelFit(&painter, 8, 6, tabW - 8, 0xFFE2E8F0u, sSumTabs[t], tx + tabW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
+	}
+	if (hasBalPills) {
+		// Reclaimed gap between Tab 1 right edge (376) and Rank Pill left edge (470).
+		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 464, 12, 18, 84, true, 1.0f);
 	}
 
 	/* Species Rank & Cost Pill (if loaded) */
@@ -17419,11 +17848,30 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 		const char* abDesc = (abDescTable && pkt->abilityId < abDescTable->capacity && abDescTable->entries[pkt->abilityId])
 			? abDescTable->entries[pkt->abilityId]
 			: "特性の詳細説明データがありません。";
-		struct DetailLayoutLine abLines[3];
-		int abLineCnt = 0;
-		AppendWrappedDetailLines(&painter, 8, abDesc, 430, DETAIL_LINE_PRIMARY, DETAIL_LINE_PRIMARY, abLines, &abLineCnt, 2);
-		for (int li = 0; li < abLineCnt; ++li) {
-			DrawLabel(&painter, 8, 0xFF1E293Bu, abLines[li].text, 266, 98 + li * 20, mALIGN_LEFT | mALIGN_VCENTER);
+		if (pkt->passiveAbility != 0u && !isEgg) {
+			// Split the 92px Ability Card into normal 1-line desc + divider + cobalt passive row + 1-line desc.
+			DrawLabelFit(&painter, 7, 6, 432, 0xFF1E293Bu, abDesc, 266, 90, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawBox(&painter, 264, 100, 436, 1, 0xFFCBD5E1u, 0, 0);
+
+			char pasBuf[32];
+			const char* pasName = LookupName(abTable, sAbilityNamesFallback,
+				sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+				pkt->passiveAbility, pasBuf, sizeof(pasBuf), "---");
+			DrawRoundedRectFill(&painter, 266, 104, 56, 16, 4, 0xFF1D4ED8u);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "パッシブ", 294, 112, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 9, 7, 368, 0xFF1E3A8Au, pasName, 330, 112, mALIGN_LEFT | mALIGN_VCENTER);
+
+			const char* pasDesc = (abDescTable && pkt->passiveAbility < abDescTable->capacity && abDescTable->entries[pkt->passiveAbility])
+				? abDescTable->entries[pkt->passiveAbility]
+				: "パッシブ特性の説明データがありません。";
+			DrawLabelFit(&painter, 7, 6, 432, 0xFF334155u, pasDesc, 266, 131, mALIGN_LEFT | mALIGN_VCENTER);
+		} else {
+			struct DetailLayoutLine abLines[3];
+			int abLineCnt = 0;
+			AppendWrappedDetailLines(&painter, 8, abDesc, 430, DETAIL_LINE_PRIMARY, DETAIL_LINE_PRIMARY, abLines, &abLineCnt, 2);
+			for (int li = 0; li < abLineCnt; ++li) {
+				DrawLabel(&painter, 8, 0xFF1E293Bu, abLines[li].text, 266, 98 + li * 20, mALIGN_LEFT | mALIGN_VCENTER);
+			}
 		}
 
 		/* Held Item Card (x=256..472, y=148..216) */

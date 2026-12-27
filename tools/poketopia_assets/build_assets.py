@@ -26,6 +26,7 @@ Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   balance_items.tsv           Normalized item balance overrides from gen_balance.py
   balance_moves.tsv           Normalized move balance overrides from gen_balance.py
   bonus_moves.tsv             Normalized curated bonus moves from gen_balance.py
+  passive_abilities.tsv       Species passive ability table from gen_passive.py
 """
 
 from __future__ import annotations
@@ -611,6 +612,57 @@ def sync_balance_tsvs(emerald: Path, out_dir: Path) -> dict[str, int]:
     return counts
 
 
+def sync_passive_tsv(emerald: Path, out_dir: Path) -> int:
+    """Export normalized passive_abilities.tsv from emerald's gen_passive.py into out_dir.
+
+    Args:
+      emerald: Path to the emerald-poketopia checkout root (never mutated).
+      out_dir: Destination asset directory receiving passive_abilities.tsv.
+    Returns:
+      Number of non-empty species data rows written (excluding the header), or 0 if
+      gen_passive.py is not present in emerald.
+    Preconditions:
+      If `tools/custom_passive/gen_passive.py` exists under `emerald`, it must accept
+      `--repo-root`, `--output`, and `--out-tsv`.
+    Postconditions:
+      Redirects `--output` into a TemporaryDirectory so generated_passive.h is never
+      created or modified inside either repository; writes `out_dir/passive_abilities.tsv`.
+    Edge cases:
+      Returns 0 cleanly when gen_passive.py is absent; propagates CalledProcessError
+      via `check=True` if passive table generation or validation fails.
+    """
+    passive_gen = emerald / "tools" / "custom_passive" / "gen_passive.py"
+    # Gracefully skip when targeting a ROM checkout without passive ability tooling.
+    if not passive_gen.is_file():
+        return 0
+
+    # Redirect --output to a temp file so gen_passive.py never writes a ROM header into either repo.
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tsv_path = out_dir / "passive_abilities.tsv"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        subprocess.run(
+            [
+                sys.executable,
+                str(passive_gen),
+                "--repo-root",
+                str(emerald),
+                "--output",
+                str(Path(tmp_dir) / "generated_passive.h"),
+                "--out-tsv",
+                str(tsv_path),
+            ],
+            check=True,
+        )
+
+    # Count non-empty data rows (excluding the single header line) for summary logging.
+    row_count = 0
+    if tsv_path.is_file():
+        with tsv_path.open("r", encoding="utf-8") as f:
+            row_count = max(0, sum(1 for line in f if line.strip()) - 1)
+    # Return exact exported species row count.
+    return row_count
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="Generate Poketopia 720x480 HD UI asset pack & Japanese name tables.")
@@ -892,6 +944,7 @@ def main() -> int:
             with rank_tsv.open("r", encoding="utf-8") as f:
                 species_rank_rows = max(0, sum(1 for line in f if line.strip()) - 1)
     balance_counts = sync_balance_tsvs(emerald, out_dir)
+    passive_rows = sync_passive_tsv(emerald, out_dir)
     bstr_src = Path(__file__).resolve().parent / "battle_strings_ja.tsv"
     bstr_ver = Path(__file__).resolve().parent / "verify_battle_strings_ja.py"
     if bstr_src.is_file():
@@ -913,6 +966,7 @@ def main() -> int:
         f"  species_rank: {species_rank_rows} rows\n"
         f"  balance:   species={balance_counts['species']} items={balance_counts['items']} "
         f"moves={balance_counts['moves']} bonus={balance_counts['bonus']}\n"
+        f"  passive:   {passive_rows} rows\n"
         f"  ui_pngs:   {ui_copied} files\n"
         f"  ai_meta:   species={ai_counts['species_ai']} moves={ai_counts['moves_ai']} "
         f"abilities={ai_counts['abilities_ai']} items={ai_counts['items_ai']} overrides={ai_counts['meta_overrides']}",

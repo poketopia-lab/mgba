@@ -81,6 +81,8 @@ struct PoketopiaAiDatabase;
 #define POKE_BALANCE_MASK_BONUS_MOVES  (1u << 4)
 #define POKE_BALANCE_MASK_PASSIVE      (1u << 5)
 #define POKE_BALANCE_MASK_BALANCE_ALL  0x0Fu
+#define POKE_BALANCE_MASK_VISIBLE_PILLS \
+	(POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES | POKE_BALANCE_MASK_PASSIVE)
 
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
@@ -314,11 +316,14 @@ struct PoketopiaStatusEditorPacket {
 	uint8_t dirtyScopeMask;
 	uint8_t billingReserved[3];
 	uint8_t balanceModeMask; /* 0x0C0: CustomBalance_GetActiveModeMask() (bits 0..5) */
-	uint8_t reserved[271];
+	uint8_t passivePad;      /* 0x0C1: Explicit 2-byte alignment padding (0) */
+	uint16_t passiveAbility; /* 0x0C2: Effective species passive (0 when OFF/duplicate) */
+	uint8_t reserved[268];   /* 0x0C4: Explicit zero-filled padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaStatusEditorPacket) == 464, "PoketopiaStatusEditorPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaStatusEditorPacket, balanceModeMask) == 0x0C0, "HPT3 balanceModeMask offset must match ROM (0x0C0)");
+static_assert(offsetof(struct PoketopiaStatusEditorPacket, passiveAbility) == 0x0C2, "HPT3 passiveAbility offset must match ROM (0x0C2)");
 
 enum PoketopiaMovePane {
 	POKE_MOVE_PANE_SLOTS = 0,
@@ -610,8 +615,10 @@ struct PoketopiaBattleHudPacket {
 	uint16_t oppKnownAbility[2];
 	uint16_t oppKnownMoves[2][4];
 	uint8_t oppKnownMoveTypes[2][4];
-	uint8_t balanceModeMask; /* 0x14C: CustomBalance_GetActiveModeMask() (bits 0..5) */
-	uint8_t reserved[131];
+	uint8_t balanceModeMask;              /* 0x14C: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t passivePad;                   /* 0x14D: Explicit 2-byte alignment padding (0) */
+	uint16_t battlerPassiveAbilities[4];  /* 0x14E: [0..1] Player, [2..3] Opponent (public/redacted) */
+	uint8_t reserved[122];                /* 0x156: Explicit zero-filled padding to exact 464 B */
 };
 
 enum PoketopiaTypeEffCode {
@@ -649,6 +656,7 @@ static_assert(sizeof(struct PoketopiaBattleSideState) == 16, "PoketopiaBattleSid
 static_assert(sizeof(struct PoketopiaBattleMonView) == 48, "PoketopiaBattleMonView ABI size must be 48 B");
 static_assert(sizeof(struct PoketopiaBattleHudPacket) == 464, "PoketopiaBattleHudPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaBattleHudPacket, balanceModeMask) == 0x14C, "HPT5 balanceModeMask offset must match ROM (0x14C)");
+static_assert(offsetof(struct PoketopiaBattleHudPacket, battlerPassiveAbilities) == 0x14E, "HPT5 battlerPassiveAbilities offset must match ROM (0x14E)");
 static_assert(sizeof(struct PoketopiaBattleLiveBadge) == 8, "PoketopiaBattleLiveBadge ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaBattleLivePacket) == 32, "PoketopiaBattleLivePacket ABI size must be 32 B");
 
@@ -966,8 +974,11 @@ struct PoketopiaBattleUiPacket {
 	uint8_t cauldronLevel;
 	uint8_t moveDetailOpen;
 	struct PoketopiaBattlePopupSlot popups[4];
-	uint8_t balanceModeMask; /* 0x16C: CustomBalance_GetActiveModeMask() (bits 0..5) */
-	uint8_t reserved[99];
+	uint8_t balanceModeMask;             /* 0x16C: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t passivePad;                  /* 0x16D: Explicit 2-byte alignment padding (0) */
+	uint16_t actingPassiveAbility;       /* 0x16E: Acting player public passive (0 in LIVE / OFF) */
+	uint16_t battlerPassiveAbilities[4]; /* 0x170: [0..1] Player, [2..3] Opponent (public/redacted) */
+	uint8_t reserved[88];                /* 0x178: Explicit zero-filled padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");
@@ -975,6 +986,8 @@ static_assert(sizeof(struct PoketopiaBattleUiMove) == 16, "PoketopiaBattleUiMove
 static_assert(sizeof(struct PoketopiaBattlePopupSlot) == 8, "PoketopiaBattlePopupSlot ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaBattleUiPacket) == 464, "PoketopiaBattleUiPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaBattleUiPacket, balanceModeMask) == 0x16C, "HPT8 balanceModeMask offset must match ROM (0x16C)");
+static_assert(offsetof(struct PoketopiaBattleUiPacket, actingPassiveAbility) == 0x16E, "HPT8 actingPassiveAbility offset must match ROM (0x16E)");
+static_assert(offsetof(struct PoketopiaBattleUiPacket, battlerPassiveAbilities) == 0x170, "HPT8 battlerPassiveAbilities offset must match ROM (0x170)");
 
 /* -------------------------------------------------------------------------
  * HPT9 v1: 720x480 HD Party Screen (Field Emerald + In-Battle Switch Stadium)
@@ -1105,8 +1118,9 @@ struct PoketopiaPartyFocusDetail {
 	uint8_t pokeball;
 	uint8_t friendship;
 	uint16_t movePower[4];
-	uint32_t personality;
-	uint8_t reserved[24];
+	uint32_t personality;    /* 0x44 */
+	uint16_t passiveAbility; /* 0x48: Focused mon effective/public passive (0 when Egg/OFF/dup) */
+	uint8_t reserved[22];    /* 0x4A: Explicit zero padding to exact 96 B */
 };
 
 struct PoketopiaPartyOppSlot {
@@ -1119,7 +1133,7 @@ struct PoketopiaPartyOppSlot {
 	uint8_t teraType;
 	uint8_t hpFrac;
 	uint8_t statusAilment;
-	uint16_t reserved;
+	uint16_t passiveAbility; /* 0x0A: Strictly revealed opponent passive (0 when concealed/Illusion) */
 };
 
 struct PoketopiaPartyUiPacket {
@@ -1154,13 +1168,20 @@ struct PoketopiaPartyUiPacket {
 	uint16_t actionMoveIds[8];
 	uint16_t bannerItemId;
 	uint16_t bannerSpeciesId;
-	uint8_t reserved[116];
+	uint8_t balanceModeMask;           /* 0x15C: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t passivePad;                /* 0x15D: Explicit 2-byte alignment padding (0) */
+	uint16_t partyPassiveAbilities[6]; /* 0x15E: Player party slots [0..5] effective/public passive */
+	uint8_t reserved[102];             /* 0x16A: Explicit zero padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaPartySlot) == 20, "PoketopiaPartySlot ABI size must be 20 B");
 static_assert(sizeof(struct PoketopiaPartyFocusDetail) == 96, "PoketopiaPartyFocusDetail ABI size must be 96 B");
+static_assert(offsetof(struct PoketopiaPartyFocusDetail, passiveAbility) == 0x48, "HPT9 focus passiveAbility offset must match ROM (0x48)");
 static_assert(sizeof(struct PoketopiaPartyOppSlot) == 12, "PoketopiaPartyOppSlot ABI size must be 12 B");
+static_assert(offsetof(struct PoketopiaPartyOppSlot, passiveAbility) == 0x0A, "HPT9 oppTracker passiveAbility offset must match ROM (0x0A)");
 static_assert(sizeof(struct PoketopiaPartyUiPacket) == 464, "PoketopiaPartyUiPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaPartyUiPacket, balanceModeMask) == 0x15C, "HPT9 balanceModeMask offset must match ROM (0x15C)");
+static_assert(offsetof(struct PoketopiaPartyUiPacket, partyPassiveAbilities) == 0x15E, "HPT9 partyPassiveAbilities offset must match ROM (0x15E)");
 
 enum PoketopiaScoutMode {
 	POKE_SCOUT_MODE_GACHA = 0,
@@ -1903,13 +1924,16 @@ struct PoketopiaSummaryPacket {
 	uint8_t nicknameUtf8[24];
 	uint8_t otNameUtf8[16];
 	uint8_t statusUtf8[64];
-	uint8_t speciesCostQuarter;
-	uint8_t pad1[3];
-	uint8_t reserved[228];
+	uint8_t speciesCostQuarter; /* 0x0E8: Relative species cost in 0.25 units */
+	uint8_t balanceModeMask;    /* 0x0E9: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint16_t passiveAbility;    /* 0x0EA: Effective species passive (0 when Egg/OFF/duplicate) */
+	uint8_t reserved[228];      /* 0x0EC: Explicit zero padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaSummaryMove) == 8, "PoketopiaSummaryMove ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaSummaryPacket) == 464, "PoketopiaSummaryPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaSummaryPacket, balanceModeMask) == 0x0E9, "HPTI balanceModeMask offset must match ROM (0x0E9)");
+static_assert(offsetof(struct PoketopiaSummaryPacket, passiveAbility) == 0x0EA, "HPTI passiveAbility offset must match ROM (0x0EA)");
 
 struct GBAPoketopiaExt {
 	bool probed;
