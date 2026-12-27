@@ -73,6 +73,15 @@ struct PoketopiaAiDatabase;
 #define POKE_AI_SELECT_STATUS_ERR_NO_DB   3u
 #define POKE_EXT_AI_EXT_FLAG_GIMMICK_PLAN (1u << 0)
 
+/* Balance mode mask bits mirrored from emerald-poketopia CustomBalance_GetActiveModeMask(). */
+#define POKE_BALANCE_MASK_STATS_TYPES  (1u << 0)
+#define POKE_BALANCE_MASK_ABILITIES    (1u << 1)
+#define POKE_BALANCE_MASK_ITEMS        (1u << 2)
+#define POKE_BALANCE_MASK_MOVES        (1u << 3)
+#define POKE_BALANCE_MASK_BONUS_MOVES  (1u << 4)
+#define POKE_BALANCE_MASK_PASSIVE      (1u << 5)
+#define POKE_BALANCE_MASK_BALANCE_ALL  0x0Fu
+
 #define POKE_EDITOR_BOX_SLOTS        30u
 #define POKE_EDITOR_ITEM_VISIBLE     10u
 #define POKE_MOVE_VISIBLE            10u
@@ -304,10 +313,12 @@ struct PoketopiaStatusEditorPacket {
 	uint8_t movePendingBp;
 	uint8_t dirtyScopeMask;
 	uint8_t billingReserved[3];
-	uint8_t reserved[272];
+	uint8_t balanceModeMask; /* 0x0C0: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t reserved[271];
 };
 
 static_assert(sizeof(struct PoketopiaStatusEditorPacket) == 464, "PoketopiaStatusEditorPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaStatusEditorPacket, balanceModeMask) == 0x0C0, "HPT3 balanceModeMask offset must match ROM (0x0C0)");
 
 enum PoketopiaMovePane {
 	POKE_MOVE_PANE_SLOTS = 0,
@@ -337,6 +348,12 @@ enum PoketopiaMoveCatFilter {
 	POKE_MOVE_CAT_STATUS = 3,
 	POKE_MOVE_CAT_COUNT = 4,
 };
+
+/* HPT4 per-slot display flags (PoketopiaMoveSlotView.flags). */
+#define POKE_MOVE_SLOT_FLAG_DISALLOWED_BONUS (1u << 0)
+
+/* HPT4 candidate learn-source mask bit for custom bonus moves (sourceMask). */
+#define POKE_MOVE_SRC_BONUS                  (1u << 7)
 
 struct PoketopiaMoveSlotView {
 	uint16_t move;
@@ -426,12 +443,16 @@ struct PoketopiaMoveEditorPacket {
 	uint8_t movePendingBp;
 	uint8_t dirtyScopeMask;
 	uint8_t billingReserved;
-	uint8_t reserved[168];
+	uint8_t balanceModeMask;     /* 0x128: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t disallowedBonusMask; /* 0x129: Bit i == 1 if moveSlots[i] is a disallowed bonus move */
+	uint8_t reserved[166];
 };
 
 static_assert(sizeof(struct PoketopiaMoveSlotView) == 12, "PoketopiaMoveSlotView ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaMoveCandidateView) == 12, "PoketopiaMoveCandidateView ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaMoveEditorPacket) == 464, "PoketopiaMoveEditorPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaMoveEditorPacket, balanceModeMask) == 0x128, "HPT4 balanceModeMask offset must match ROM (0x128)");
+static_assert(offsetof(struct PoketopiaMoveEditorPacket, disallowedBonusMask) == 0x129, "HPT4 disallowedBonusMask offset must match ROM (0x129)");
 
 enum PoketopiaBattleStatus1 {
 	POKE_BATTLE_STATUS_NONE = 0,
@@ -589,7 +610,8 @@ struct PoketopiaBattleHudPacket {
 	uint16_t oppKnownAbility[2];
 	uint16_t oppKnownMoves[2][4];
 	uint8_t oppKnownMoveTypes[2][4];
-	uint8_t reserved[132];
+	uint8_t balanceModeMask; /* 0x14C: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t reserved[131];
 };
 
 enum PoketopiaTypeEffCode {
@@ -626,6 +648,7 @@ struct PoketopiaBattleLivePacket {
 static_assert(sizeof(struct PoketopiaBattleSideState) == 16, "PoketopiaBattleSideState ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaBattleMonView) == 48, "PoketopiaBattleMonView ABI size must be 48 B");
 static_assert(sizeof(struct PoketopiaBattleHudPacket) == 464, "PoketopiaBattleHudPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaBattleHudPacket, balanceModeMask) == 0x14C, "HPT5 balanceModeMask offset must match ROM (0x14C)");
 static_assert(sizeof(struct PoketopiaBattleLiveBadge) == 8, "PoketopiaBattleLiveBadge ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaBattleLivePacket) == 32, "PoketopiaBattleLivePacket ABI size must be 32 B");
 
@@ -805,9 +828,10 @@ enum PoketopiaPartyBallState {
 #define POKE_BATTLE_SIDE_EXTRA_SAFEGUARD   (1u << 0)
 #define POKE_BATTLE_SIDE_EXTRA_MIST        (1u << 1)
 
-#define POKE_BATTLE_MOVE_FLAG_NO_PP        (1u << 0)
-#define POKE_BATTLE_MOVE_FLAG_ZMOVE_OK     (1u << 1)
-#define POKE_BATTLE_MOVE_FLAG_STAB         (1u << 2)
+#define POKE_BATTLE_MOVE_FLAG_NO_PP            (1u << 0)
+#define POKE_BATTLE_MOVE_FLAG_ZMOVE_OK         (1u << 1)
+#define POKE_BATTLE_MOVE_FLAG_STAB             (1u << 2)
+#define POKE_BATTLE_MOVE_FLAG_DISALLOWED_BONUS (1u << 3)
 
 #define POKE_BATTLE_BANNER_OPENING         (1u << 0)
 #define POKE_BATTLE_BANNER_SPARRING        (1u << 1)
@@ -942,13 +966,15 @@ struct PoketopiaBattleUiPacket {
 	uint8_t cauldronLevel;
 	uint8_t moveDetailOpen;
 	struct PoketopiaBattlePopupSlot popups[4];
-	uint8_t reserved[100];
+	uint8_t balanceModeMask; /* 0x16C: CustomBalance_GetActiveModeMask() (bits 0..5) */
+	uint8_t reserved[99];
 };
 
 static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");
 static_assert(sizeof(struct PoketopiaBattleUiMove) == 16, "PoketopiaBattleUiMove ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaBattlePopupSlot) == 8, "PoketopiaBattlePopupSlot ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaBattleUiPacket) == 464, "PoketopiaBattleUiPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaBattleUiPacket, balanceModeMask) == 0x16C, "HPT8 balanceModeMask offset must match ROM (0x16C)");
 
 /* -------------------------------------------------------------------------
  * HPT9 v1: 720x480 HD Party Screen (Field Emerald + In-Battle Switch Stadium)
@@ -1283,7 +1309,7 @@ struct PoketopiaAiSelectPacket {
 	uint8_t outCount;
 	uint8_t outIndices[6];
 	uint8_t allowedGimmickMask;
-	uint8_t reserved0;
+	uint8_t balanceModeMask; /* 0x01B: CustomBalance_GetActiveModeMask() (bits 0..5) */
 	uint32_t outDetectedSelfCombo;
 	uint32_t outDetectedOppCombo;
 	int32_t outBestScore;
@@ -1302,6 +1328,7 @@ static_assert(sizeof(struct PoketopiaAiGimmickPlan) == 8, "PoketopiaAiGimmickPla
 static_assert(sizeof(struct PoketopiaAiSelectSelfMon) == 32, "PoketopiaAiSelectSelfMon ABI size must be 32 B");
 static_assert(sizeof(struct PoketopiaAiSelectOppMon) == 8, "PoketopiaAiSelectOppMon ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaAiSelectPacket) == 464, "PoketopiaAiSelectPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, balanceModeMask) == 0x01B, "HPTB balanceModeMask offset must match ROM (0x01B)");
 
 enum PoketopiaHomeItem {
 	POKE_HOME_ITEM_COLOSSEUM = 0,
