@@ -434,6 +434,9 @@ struct PoketopiaAiDatabase {
 	uint16_t* balanceMoveIdx; /* 0 = none, else balanceMovePool index + 1 */
 	struct PoketopiaAiMoveMeta* balanceMovePool;
 	uint16_t balanceMoveCount;
+
+	/* Optional species passive ability table (NULL when passive_abilities.tsv is absent). */
+	uint16_t* passiveAbilities; /* calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(uint16_t)); 0 = ABILITY_NONE */
 };
 
 #define POKE_AI_GIMMICK_MASK_EXPLICIT  (1u << 0)
@@ -555,7 +558,8 @@ void PoketopiaAiSetDefaultWeights(struct PoketopiaAiWeights* outWeights);
 /*
  * Loads AI metadata TSVs (moves, abilities, items, species, weights, and
  * optionally forms_gimmick_meta.tsv, meta_overrides.tsv, abilities_symbols.tsv,
- * balance_species.tsv, and balance_moves.tsv) from assetsDir into db.
+ * balance_species.tsv, balance_moves.tsv, and passive_abilities.tsv) from
+ * assetsDir into db.
  *
  * Args:
  *   db: Target database struct owned by caller; must be released via PoketopiaAiDbDeinit.
@@ -563,7 +567,7 @@ void PoketopiaAiSetDefaultWeights(struct PoketopiaAiWeights* outWeights);
  *   loadOverrides: Pass false to test pure automatic species derivation without meta_overrides.tsv.
  * Returns:
  *   true when species_battle_meta.tsv and moves_ai_meta.tsv load successfully; false on I/O or OOM error.
- *   Missing optional balance TSVs leave balance override counts at 0 without failing init.
+ *   Missing optional balance/passive TSVs leave their overlay pointers NULL without failing init.
  */
 bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bool loadOverrides);
 

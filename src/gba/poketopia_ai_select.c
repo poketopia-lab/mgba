@@ -81,6 +81,39 @@ static int32_t ClampI32(int32_t v, int32_t lo, int32_t hi) {
 	return v;
 }
 
+/*
+ * Converts a battle type ID into its single-bit immunity mask.
+ *
+ * Args:
+ *   t: Type ID (T_NONE..T_STELLAR).
+ * Returns:
+ *   (1u << t) for standard elemental types; 0u for T_NONE, T_MYSTERY, T_STELLAR, or out-of-range IDs.
+ * Preconditions:
+ *   None.
+ * Postconditions:
+ *   Return value fits within bits 1..19 of uint32_t.
+ */
+static inline uint32_t TypeMaskBit(uint8_t t) {
+	return (t != T_NONE && t < POKE_AI_NUM_TYPES && t != T_MYSTERY && t != T_STELLAR) ? (1u << t) : 0u;
+}
+
+/*
+ * Checks whether an immunity bitmask grants immunity to atkType.
+ *
+ * Args:
+ *   mask: Bitmask built from TypeMaskBit() entries (normal ability, passive ability, Air Balloon).
+ *   atkType: Attacking move or STAB type ID.
+ * Returns:
+ *   true when atkType is a standard elemental type whose bit is set in mask; false otherwise.
+ * Preconditions:
+ *   None.
+ * Postconditions:
+ *   Does not mutate any state; returns false for T_NONE/T_MYSTERY/T_STELLAR.
+ */
+static inline bool HasImmuneType(uint32_t mask, uint8_t atkType) {
+	return (TypeMaskBit(atkType) & mask) != 0u;
+}
+
 static uint16_t EstimateLv50Hp(uint8_t baseHp, uint8_t invest) {
 	/* Lv50 formula: base + 60 + 15 (31 IV) + invest (0..32). */
 	return (uint16_t) (baseHp + 75u + invest);
@@ -1228,6 +1261,72 @@ static bool LoadBalanceMoveOverrides(struct PoketopiaAiDatabase* db, const char*
 	return true;
 }
 
+/*
+ * Loads optional passive_abilities.tsv into dense db->passiveAbilities[] indexed by species ID.
+ * Missing files return true with db->passiveAbilities left NULL so older asset bundles fall back cleanly.
+ *
+ * Args:
+ *   db: Target database struct; owns allocated db->passiveAbilities upon success.
+ *   path: Path to passive_abilities.tsv emitted by gen_passive.py.
+ * Returns:
+ *   true on clean load or absent/empty file; false only on heap allocation failure.
+ * Preconditions:
+ *   db != NULL && path != NULL.
+ * Postconditions:
+ *   On success with >= 1 valid row, db->passiveAbilities[species] holds the passive ability ID
+ *   (or 0 for ABILITY_NONE); otherwise db->passiveAbilities remains NULL.
+ * Edge cases:
+ *   Skips header row ("species_id\t..."), blank/comment lines, and out-of-range species or ability IDs.
+ */
+static bool LoadPassiveAbilities(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	/* Absent optional file is valid: keep passiveAbilities == NULL for graceful fallback. */
+	if (!fp) {
+		return true;
+	}
+
+	uint16_t* table = calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(*table));
+	/* Return false strictly on heap allocation failure. */
+	if (!table) {
+		fclose(fp);
+		return false;
+	}
+
+	/* Parse gen_passive.py schema: species_id, species_symbol, passive_ability_id, symbol, tier, source. */
+	char line[256];
+	uint32_t count = 0u;
+	while (fgets(line, sizeof(line), fp)) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#' || strncmp(line, "species_id\t", 11) == 0) {
+			continue;
+		}
+		char* cols[6];
+		if (SplitTsvFields(line, cols, 6u) < 3u) {
+			continue;
+		}
+		long sid = -1;
+		long abId = -1;
+		if (!ParseDecimalInt(cols[0], &sid) || !ParseDecimalInt(cols[2], &abId)) {
+			continue;
+		}
+		if (sid <= 0 || sid >= (long) POKE_AI_MAX_SPECIES_CAP
+			|| abId <= 0 || abId >= (long) POKE_AI_MAX_ABILITIES_CAP) {
+			continue;
+		}
+		table[sid] = (uint16_t) abId;
+		count++;
+	}
+	fclose(fp);
+
+	/* Release table when file contained no valid species rows so fallback stays fast. */
+	if (count == 0u) {
+		free(table);
+		return true;
+	}
+	db->passiveAbilities = table;
+	return true;
+}
+
 bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bool loadOverrides) {
 	/* Guard: require valid destination and assets directory path. */
 	if (!db || !assetsDir || !assetsDir[0]) {
@@ -1284,7 +1383,9 @@ bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bo
 
 	snprintf(path, sizeof(path), "%s/balance_moves.tsv", assetsDir);
 	bool balMvOk = LoadBalanceMoveOverrides(db, path);
-	if (!balSpOk || !balMvOk) {
+	snprintf(path, sizeof(path), "%s/passive_abilities.tsv", assetsDir);
+	bool pasOk = LoadPassiveAbilities(db, path);
+	if (!balSpOk || !balMvOk || !pasOk) {
 		PoketopiaAiDbDeinit(db);
 		return false;
 	}
@@ -1306,6 +1407,7 @@ void PoketopiaAiDbDeinit(struct PoketopiaAiDatabase* db) {
 	free(db->balanceSpeciesPool);
 	free(db->balanceMoveIdx);
 	free(db->balanceMovePool);
+	free(db->passiveAbilities);
 	memset(db, 0, sizeof(*db));
 }
 
@@ -1319,11 +1421,12 @@ struct SelfMonProfile {
 	uint8_t type1;
 	uint8_t type2;
 	uint8_t teraType;
-	uint8_t immuneType;
+	uint32_t immuneTypeMask;
 	uint16_t stats[6]; /* HP, Atk, Def, SpA, SpD, Spe */
 	uint16_t moves[POKE_AI_MAX_MOVES];
 	uint64_t moveFlags;
-	uint64_t abilityFlags;
+	uint64_t normalAbilityFlags; /* Normal-only ability flags for Skill Swap / Entrainment preservation */
+	uint64_t abilityFlags;       /* Combined normal | passive ability flags */
 	uint32_t itemFlags;
 	uint64_t speciesRoleFlags;
 	uint8_t atkMoveCount;
@@ -1339,7 +1442,7 @@ struct SelfMonProfile {
 	uint16_t formTargetSpecies;
 	uint8_t formType1;
 	uint8_t formType2;
-	uint8_t formImmuneType;
+	uint32_t formImmuneTypeMask;
 	uint16_t formStats[6];     /* HP unchanged; Atk..Spe += (targetBase - baseBase) * level / 50 */
 	uint64_t formAbilityFlags;
 	int32_t formBaseQuality;
@@ -1356,7 +1459,8 @@ struct OppMonProfile {
 	uint8_t type1;
 	uint8_t type2;
 	bool typeHidden;
-	uint8_t immuneTypeLikely; /* Only set if all non-zero abilities share an immunity (e.g. Levitate-only) */
+	uint32_t immuneTypeLikelyMask; /* Shared/high-confidence normal immunity bits OR public passive immunity */
+	uint16_t passiveAbility;       /* Public species passive when POKE_AI_BALANCE_MASK_PASSIVE is set; else 0 */
 	uint16_t estHp;
 	uint16_t estAtk;
 	uint16_t estDef;
@@ -1473,17 +1577,38 @@ static inline uint32_t SelfEffectiveItemFlags(const struct RosterContext* ctx, c
 /*
  * Computes base intrinsic combat quality on consistent stat/ability/BST scaling
  * for both base and transformed (Mega/Primal/Ultra Burst) self profiles.
+ *
+ * Args:
+ *   stats: Runtime or transformed Lv50 stats [HP, Atk, Def, SpA, SpD, Spe].
+ *   abFlags: Combined active POKE_AI_AFLAG_* bitmask (normal | passive).
+ *   itemFlags: Effective held-item POKE_AI_IFLAG_* bitmask.
+ *   bst: Species base stat total.
+ *   applyFallbackBstBonus: True only when legacy Mega/Z BST fallback applies without forms_gimmick_meta.
+ *   dualOffBoost: True when both normal and passive abilities grant POKE_AI_AFLAG_OFFENSIVE_BOOST.
+ *   dualDefTrait: True when both normal and passive abilities grant POKE_AI_AFLAG_DEFENSIVE_TRAIT.
+ * Returns:
+ *   Integer combat quality score; identical to vanilla when dualOffBoost and dualDefTrait are false.
+ * Preconditions:
+ *   stats != NULL.
+ * Postconditions:
+ *   Does not mutate any state.
  */
 static int32_t ComputeSelfBaseQuality(
 	const uint16_t stats[6],
 	uint64_t abFlags,
 	uint32_t itemFlags,
 	int32_t bst,
-	bool applyFallbackBstBonus) {
+	bool applyFallbackBstBonus,
+	bool dualOffBoost,
+	bool dualDefTrait) {
 	int32_t offMax = (stats[1] > stats[3]) ? (int32_t) stats[1] : (int32_t) stats[3];
 	int32_t effOff = offMax;
 	if (abFlags & POKE_AI_AFLAG_OFFENSIVE_BOOST) {
 		effOff = (effOff * 122) / 100;
+	}
+	/* Apply capped second offensive multiplier when both normal and passive boost offense. */
+	if (dualOffBoost) {
+		effOff = (effOff * 114) / 100;
 	}
 	if (itemFlags & (POKE_AI_IFLAG_CHOICE_BAND | POKE_AI_IFLAG_CHOICE_SPECS)) {
 		effOff = (effOff * 125) / 100;
@@ -1496,6 +1621,10 @@ static int32_t ComputeSelfBaseQuality(
 	int32_t effBulk = ((int32_t) stats[0] * ((int32_t) stats[2] + (int32_t) stats[4])) / 500;
 	if (abFlags & POKE_AI_AFLAG_DEFENSIVE_TRAIT) {
 		effBulk = (effBulk * 118) / 100;
+	}
+	/* Apply capped second bulk multiplier when both normal and passive confer defensive traits. */
+	if (dualDefTrait) {
+		effBulk = (effBulk * 112) / 100;
 	}
 	if (itemFlags & (POKE_AI_IFLAG_ASSAULT_VEST | POKE_AI_IFLAG_EVIOLITE)) {
 		effBulk = (effBulk * 120) / 100;
@@ -1599,6 +1728,43 @@ static const struct PoketopiaAiAbilityMeta* GetAbilityMeta(const struct Poketopi
 	return &db->abilities[ability];
 }
 
+/*
+ * Returns the active passive ability ID for species under balanceModeMask in O(1),
+ * applying runtime duplicate suppression against normalAbility.
+ *
+ * Args:
+ *   db: Loaded AI database (read-only).
+ *   balanceModeMask: POKE_AI_BALANCE_MASK_* bitmask (bit 5 POKE_AI_BALANCE_MASK_PASSIVE enables lookup).
+ *   species: Numeric species ID.
+ *   normalAbility: Runtime normal ability ID (pass 0u when evaluating opponent species-level passive).
+ * Returns:
+ *   Active passive ability ID (> 0), or 0u when passive mode is disabled, table is absent,
+ *   species is out of range, species has no passive, or passive equals normalAbility.
+ * Preconditions:
+ *   db != NULL.
+ * Postconditions:
+ *   Does not mutate db.
+ */
+static uint16_t GetPassiveAbilityForMask(
+	const struct PoketopiaAiDatabase* db,
+	uint8_t balanceModeMask,
+	uint16_t species,
+	uint16_t normalAbility) {
+	/* Guard: bit 5 off, missing passive table, or invalid species ID disables passive evaluation. */
+	if (!(balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE)
+		|| !db->passiveAbilities
+		|| species == 0u
+		|| species >= POKE_AI_MAX_SPECIES_CAP) {
+		return 0u;
+	}
+	uint16_t pas = db->passiveAbilities[species];
+	/* Runtime duplicate suppression: identical normal and passive abilities do not stack. */
+	if (pas == 0u || pas == normalAbility) {
+		return 0u;
+	}
+	return pas;
+}
+
 static uint32_t GetItemFlags(const struct PoketopiaAiDatabase* db, uint16_t item) {
 	if (item == 0 || item >= POKE_AI_MAX_ITEMS_CAP || !db->items[item].valid) {
 		return 0u;
@@ -1632,14 +1798,14 @@ static int32_t CalcDamagePctField(
 	uint64_t moveFlags,
 	uint8_t atkType1,
 	uint8_t atkType2,
-	uint8_t atkImmuneType,
+	uint32_t atkImmuneTypeMask,
 	uint16_t atkStat,
 	uint64_t atkAbFlags,
 	uint32_t atkItemFlags,
 	uint8_t defType1,
 	uint8_t defType2,
 	bool defTypeHidden,
-	uint8_t defImmuneType,
+	uint32_t defImmuneTypeMask,
 	uint16_t defHp,
 	uint16_t defStat,
 	uint64_t defAbFlags,
@@ -1649,7 +1815,7 @@ static int32_t CalcDamagePctField(
 	if (moveCat == POKE_AI_CAT_NONE || moveCat == POKE_AI_CAT_STATUS || movePower == 0 || defHp == 0 || defStat == 0) {
 		return 0;
 	}
-	if (defImmuneType != T_NONE && moveType == defImmuneType) {
+	if (HasImmuneType(defImmuneTypeMask, moveType)) {
 		return 0;
 	}
 
@@ -1728,7 +1894,7 @@ static int32_t CalcDamagePctField(
 		}
 
 		bool atkGrounded = (atkType1 != T_FLYING && atkType2 != T_FLYING
-			&& atkImmuneType != T_GROUND
+			&& !HasImmuneType(atkImmuneTypeMask, T_GROUND)
 			&& !(atkItemFlags & POKE_AI_IFLAG_AIR_BALLOON));
 		if (field->activeTerrain == POKE_AI_TERRAIN_ELECTRIC && atkGrounded && moveType == T_ELECTRIC) {
 			dmg = (dmg * (field->terrainContested ? 112u : 125u)) / 100u;
@@ -1764,7 +1930,7 @@ static int32_t BestSelfAttackPct(
 	const struct OppMonProfile* o = &ctx->opp[oIdx];
 	uint8_t sT1 = useSelfForm ? s->formType1 : s->type1;
 	uint8_t sT2 = useSelfForm ? s->formType2 : s->type2;
-	uint8_t sImm = useSelfForm ? s->formImmuneType : s->immuneType;
+	uint32_t sImmMask = useSelfForm ? s->formImmuneTypeMask : s->immuneTypeMask;
 	uint64_t sAb = useSelfForm ? s->formAbilityFlags : s->abilityFlags;
 	const uint16_t* sStats = useSelfForm ? s->formStats : s->stats;
 	uint32_t sItem = SelfEffectiveItemFlags(ctx, s);
@@ -1807,8 +1973,8 @@ static int32_t BestSelfAttackPct(
 		uint16_t defStat = (mm->category == POKE_AI_CAT_PHYSICAL) ? o->estDef : o->estSpD;
 		int32_t pct = CalcDamagePctField(
 			mm->type, mm->category, power, mm->flags,
-			sT1, sT2, sImm, atkStat, sAb, sItem,
-			dT1, dT2, dHidden, o->immuneTypeLikely, o->estHp, defStat,
+			sT1, sT2, sImmMask, atkStat, sAb, sItem,
+			dT1, dT2, dHidden, o->immuneTypeLikelyMask, o->estHp, defStat,
 			o->effAbilityFlags, (o->itemAffFlags & POKE_AI_IFLAG_EVIOLITE), field);
 		if (pct > best) {
 			best = pct;
@@ -1831,7 +1997,7 @@ static int32_t BestOppPublicAttackPct(
 	const struct SelfMonProfile* s = &ctx->self[sIdx];
 	uint8_t sT1 = useSelfForm ? s->formType1 : s->type1;
 	uint8_t sT2 = useSelfForm ? s->formType2 : s->type2;
-	uint8_t sImm = useSelfForm ? s->formImmuneType : s->immuneType;
+	uint32_t sImmMask = useSelfForm ? s->formImmuneTypeMask : s->immuneTypeMask;
 	uint64_t sAb = useSelfForm ? s->formAbilityFlags : s->abilityFlags;
 	const uint16_t* sStats = useSelfForm ? s->formStats : s->stats;
 	uint32_t sItem = SelfEffectiveItemFlags(ctx, s);
@@ -1862,8 +2028,8 @@ static int32_t BestOppPublicAttackPct(
 		uint16_t defStat = (mm->category == POKE_AI_CAT_PHYSICAL) ? sStats[2] : sStats[4];
 		int32_t pct = CalcDamagePctField(
 			mm->type, mm->category, power, mm->flags,
-			o->type1, o->type2, o->immuneTypeLikely, atkStat, o->effAbilityFlags, 0u,
-			sT1, sT2, false, sImm, sStats[0], defStat,
+			o->type1, o->type2, o->immuneTypeLikelyMask, atkStat, o->effAbilityFlags, 0u,
+			sT1, sT2, false, sImmMask, sStats[0], defStat,
 			sAb, sItem, field);
 		if (pct > best) {
 			best = pct;
@@ -1883,8 +2049,8 @@ static int32_t BestOppPublicAttackPct(
 			}
 			int32_t pct = CalcDamagePctField(
 				types[t], stabCat, 85u, 0ULL,
-				o->type1, o->type2, o->immuneTypeLikely, atkStat, o->effAbilityFlags, 0u,
-				sT1, sT2, false, sImm, sStats[0], defStat,
+				o->type1, o->type2, o->immuneTypeLikelyMask, atkStat, o->effAbilityFlags, 0u,
+				sT1, sT2, false, sImmMask, sStats[0], defStat,
 				sAb, sItem, field);
 			if (pct > best) {
 				best = pct;
@@ -1894,8 +2060,8 @@ static int32_t BestOppPublicAttackPct(
 		/* Hidden-type mon (e.g. Arceus): neutral STAB estimate so AI neither ignores nor cheats. */
 		int32_t pct = CalcDamagePctField(
 			T_NONE, stabCat, 90u, 0ULL,
-			T_NONE, T_NONE, T_NONE, atkStat, o->effAbilityFlags, 0u,
-			sT1, sT2, false, T_NONE, sStats[0], defStat,
+			T_NONE, T_NONE, 0u, atkStat, o->effAbilityFlags, 0u,
+			sT1, sT2, false, 0u, sStats[0], defStat,
 			sAb, sItem, field);
 		pct = (pct * 135) / 100;
 		if (pct > best) {
@@ -1942,12 +2108,25 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 
 		const struct PoketopiaAiAbilityMeta* am = GetAbilityMeta(db, src->ability);
 		if (am) {
+			dst->normalAbilityFlags = am->flags;
 			dst->abilityFlags = am->flags;
-			dst->immuneType = am->immuneType;
+			dst->immuneTypeMask |= TypeMaskBit(am->immuneType);
 		}
+		/* Merge species passive ability when POKE_AI_BALANCE_MASK_PASSIVE (bit 5) is active. */
+		uint16_t pasAb = GetPassiveAbilityForMask(db, ctx->balanceModeMask, src->species, src->ability);
+		const struct PoketopiaAiAbilityMeta* pam = GetAbilityMeta(db, pasAb);
+		if (pam) {
+			dst->abilityFlags |= pam->flags;
+			dst->immuneTypeMask |= TypeMaskBit(pam->immuneType);
+		}
+		bool dualOffBoost = (am && (am->flags & POKE_AI_AFLAG_OFFENSIVE_BOOST))
+			&& (pam && (pam->flags & POKE_AI_AFLAG_OFFENSIVE_BOOST));
+		bool dualDefTrait = (am && (am->flags & POKE_AI_AFLAG_DEFENSIVE_TRAIT))
+			&& (pam && (pam->flags & POKE_AI_AFLAG_DEFENSIVE_TRAIT));
+
 		dst->itemFlags = GetItemFlags(db, src->item);
 		if (dst->itemFlags & POKE_AI_IFLAG_AIR_BALLOON) {
-			dst->immuneType = T_GROUND;
+			dst->immuneTypeMask |= TypeMaskBit(T_GROUND);
 		}
 
 		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
@@ -2028,7 +2207,9 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		bool useFallbackBst = !matchedForm
 			&& (effBaseItemFlags & POKE_AI_IFLAG_MEGA_STONE)
 			&& db->formCount == 0u;
-		dst->baseQuality = ComputeSelfBaseQuality(dst->stats, dst->abilityFlags, effBaseItemFlags, bst, useFallbackBst);
+		dst->baseQuality = ComputeSelfBaseQuality(
+			dst->stats, dst->abilityFlags, effBaseItemFlags, bst, useFallbackBst,
+			dualOffBoost, dualDefTrait);
 
 		/* Mark low-offense / single-attack utility supports to guard against passive support stacking. */
 		int32_t offMax = (dst->stats[1] > dst->stats[3]) ? (int32_t) dst->stats[1] : (int32_t) dst->stats[3];
@@ -2057,12 +2238,22 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				}
 			}
 			const struct PoketopiaAiAbilityMeta* tam = GetAbilityMeta(db, targetSp->abilities[0]);
-			dst->formAbilityFlags = tam ? tam->flags : 0ULL;
-			dst->formImmuneType = tam ? tam->immuneType : T_NONE;
+			uint16_t formPasAb = GetPassiveAbilityForMask(
+				db, ctx->balanceModeMask, matchedForm->targetSpecies, targetSp->abilities[0]);
+			const struct PoketopiaAiAbilityMeta* fpam = GetAbilityMeta(db, formPasAb);
+			dst->formAbilityFlags = (tam ? tam->flags : 0ULL) | (fpam ? fpam->flags : 0ULL);
+			dst->formImmuneTypeMask = (tam ? TypeMaskBit(tam->immuneType) : 0u)
+				| (fpam ? TypeMaskBit(fpam->immuneType) : 0u);
 			if (matchedForm->kind == POKE_AI_FORM_MEGA_MOVE && (dst->itemFlags & POKE_AI_IFLAG_AIR_BALLOON)) {
-				dst->formImmuneType = T_GROUND;
+				dst->formImmuneTypeMask |= TypeMaskBit(T_GROUND);
 			}
-			dst->formBaseQuality = ComputeSelfBaseQuality(dst->formStats, dst->formAbilityFlags, effBaseItemFlags, targetBst, false);
+			bool formDualOff = (tam && (tam->flags & POKE_AI_AFLAG_OFFENSIVE_BOOST))
+				&& (fpam && (fpam->flags & POKE_AI_AFLAG_OFFENSIVE_BOOST));
+			bool formDualDef = (tam && (tam->flags & POKE_AI_AFLAG_DEFENSIVE_TRAIT))
+				&& (fpam && (fpam->flags & POKE_AI_AFLAG_DEFENSIVE_TRAIT));
+			dst->formBaseQuality = ComputeSelfBaseQuality(
+				dst->formStats, dst->formAbilityFlags, effBaseItemFlags, targetBst, false,
+				formDualOff, formDualDef);
 
 			int32_t dm = dst->formBaseQuality - dst->baseQuality;
 			if (dm < 0) dm = 0;
@@ -2217,14 +2408,18 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					e->leadPreferred = true;
 				}
 
-				/* 4b. Ability Swap / Neutralizing Gas + Negative Ability (Slaking / Regigigas / Archeops) or High-Value donor. */
-				if (((a->moveFlags & POKE_AI_MFLAG_ABILITY_SWAP) || (a->abilityFlags & POKE_AI_AFLAG_NEUTRALIZING_GAS))
-					&& (b->abilityFlags & POKE_AI_AFLAG_NEGATIVE_ABILITY)) {
+				/* 4b. Ability Swap (normal-only) / Neutralizing Gas (normal + passive) vs Negative Ability or High-Value donor. */
+				bool gasSuppressesNeg = ((a->abilityFlags & POKE_AI_AFLAG_NEUTRALIZING_GAS) != 0ULL)
+					&& ((b->abilityFlags & POKE_AI_AFLAG_NEGATIVE_ABILITY) != 0ULL);
+				bool swapSuppressesNeg = ((a->moveFlags & POKE_AI_MFLAG_ABILITY_SWAP) != 0ULL)
+					&& ((b->normalAbilityFlags & POKE_AI_AFLAG_NEGATIVE_ABILITY) != 0ULL);
+				if (gasSuppressesNeg || swapSuppressesNeg) {
 					e->score += 105;
 					e->comboMask |= POKE_AI_COMBO_ABILITY_SWAP;
 					e->leadPreferred = true;
 				} else if ((a->moveFlags & POKE_AI_MFLAG_ABILITY_SWAP)
-					&& ((a->abilityFlags & POKE_AI_AFLAG_HIGH_VALUE_SWAP) || (b->abilityFlags & POKE_AI_AFLAG_HIGH_VALUE_SWAP))) {
+					&& ((a->normalAbilityFlags & POKE_AI_AFLAG_HIGH_VALUE_SWAP)
+						|| (b->normalAbilityFlags & POKE_AI_AFLAG_HIGH_VALUE_SWAP))) {
 					e->score += 70;
 					e->comboMask |= POKE_AI_COMBO_ABILITY_SWAP;
 					e->leadPreferred = true;
@@ -2273,7 +2468,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 						}
 						uint8_t eff = PoketopiaAiTypeEffX4(mm->type, b->type1, b->type2);
 						bool immune = (b->abilityFlags & POKE_AI_AFLAG_TELEPATHY)
-							|| (b->immuneType != T_NONE && b->immuneType == mm->type)
+							|| HasImmuneType(b->immuneTypeMask, mm->type)
 							|| eff == 0u;
 						if (immune) {
 							e->score += 26;
@@ -2384,7 +2579,8 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				for (uint8_t atkT = 1; atkT < POKE_AI_NUM_TYPES; ++atkT) {
 					if (atkT == T_MYSTERY || atkT == T_STELLAR) continue;
 					if (PoketopiaAiTypeEffX4(atkT, a->type1, a->type2) >= 8u
-						&& (PoketopiaAiTypeEffX4(atkT, b->type1, b->type2) <= 2u || b->immuneType == atkT)) {
+						&& (PoketopiaAiTypeEffX4(atkT, b->type1, b->type2) <= 2u
+							|| HasImmuneType(b->immuneTypeMask, atkT))) {
 						covered++;
 					}
 				}
@@ -2576,11 +2772,20 @@ static void InferOpponentContextualAbilities(struct RosterContext* ctx) {
 		int32_t candScores[3];
 		uint8_t candCount = 0;
 
-		bool otherSun = oppHasSunSetter && (sunSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_SUN_SETTER));
-		bool otherRain = oppHasRainSetter && (rainSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_RAIN_SETTER));
-		bool otherSand = oppHasSandSetter && (sandSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_SAND_SETTER));
-		bool otherSnow = oppHasSnowSetter && (snowSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_SNOW_SETTER));
-		bool otherETerr = oppHasETerrSetter && (eTerrSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_ETERR_SETTER));
+		const struct PoketopiaAiAbilityMeta* opam = GetAbilityMeta(db, o->passiveAbility);
+		uint64_t opf = opam ? opam->flags : 0ULL;
+
+		/* A mon whose own passive sets weather/terrain can activate its own normal abuser simultaneously. */
+		bool otherSun = (oppHasSunSetter && (sunSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_SUN_SETTER)))
+			|| ((opf & POKE_AI_AFLAG_SUN_SETTER) != 0ULL);
+		bool otherRain = (oppHasRainSetter && (rainSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_RAIN_SETTER)))
+			|| ((opf & POKE_AI_AFLAG_RAIN_SETTER) != 0ULL);
+		bool otherSand = (oppHasSandSetter && (sandSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_SAND_SETTER)))
+			|| ((opf & POKE_AI_AFLAG_SAND_SETTER) != 0ULL);
+		bool otherSnow = (oppHasSnowSetter && (snowSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_SNOW_SETTER)))
+			|| ((opf & POKE_AI_AFLAG_SNOW_SETTER) != 0ULL);
+		bool otherETerr = (oppHasETerrSetter && (eTerrSetterCount > 1u || !(o->roleFlags & POKE_AI_RFLAG_ETERR_SETTER)))
+			|| ((opf & POKE_AI_AFLAG_ETERR_SETTER) != 0ULL);
 
 		for (int a = 0; a < 3; ++a) {
 			uint16_t abId = sp->abilities[a];
@@ -2626,11 +2831,18 @@ static void InferOpponentContextualAbilities(struct RosterContext* ctx) {
 			const struct PoketopiaAiAbilityMeta* am2 = GetAbilityMeta(db, o->secondaryAbility);
 			if (am2) o->effAbilityFlags |= am2->flags;
 		}
+		/* Merge deterministic species passive flags unless single legal normal ability duplicates passive. */
+		if (o->passiveAbility != 0u && opam) {
+			bool dupOnly = (o->primaryAbility == o->passiveAbility && o->secondaryAbility == 0u);
+			if (!dupOnly) {
+				o->effAbilityFlags |= opam->flags;
+			}
+		}
 
-		/* Keep hidden-type mons strictly neutral; accept clear favorites (>= 75% weight, e.g. Storm Drain in Sand). */
-		if (!o->typeHidden && o->immuneTypeLikely == T_NONE && o->primaryAbWeightPct >= 75u
+		/* Keep hidden-type mons strictly neutral; OR clear favorites (>= 75% weight, e.g. Storm Drain / Lightning Rod). */
+		if (!o->typeHidden && o->primaryAbWeightPct >= 75u
 			&& am1 && am1->immuneType != T_NONE) {
-			o->immuneTypeLikely = am1->immuneType;
+			o->immuneTypeLikelyMask |= TypeMaskBit(am1->immuneType);
 		}
 
 		/* Boost speed estimate & threat strictly for true WEATHER_SPEED doublers in active weather/terrain. */
@@ -2717,7 +2929,11 @@ static void AnalyzeOpponentGimmickDeltas(struct RosterContext* ctx) {
 				int32_t basePower = basePowerRaw;
 
 				const struct PoketopiaAiAbilityMeta* tam = GetAbilityMeta(db, tSp->abilities[0]);
-				uint64_t tAbFlags = tam ? tam->flags : 0ULL;
+				uint16_t tPasAb = GetPassiveAbilityForMask(db, ctx->balanceModeMask, fm->targetSpecies, tSp->abilities[0]);
+				const struct PoketopiaAiAbilityMeta* tpam = GetAbilityMeta(db, tPasAb);
+				uint64_t tAbFlags = (tam ? tam->flags : 0ULL) | (tpam ? tpam->flags : 0ULL);
+				bool tDualOff = (tam && (tam->flags & POKE_AI_AFLAG_OFFENSIVE_BOOST))
+					&& (tpam && (tpam->flags & POKE_AI_AFLAG_OFFENSIVE_BOOST));
 
 				/* Item opportunity cost: MEGA_MOVE (Rayquaza) retains Life Orb/Sash. */
 				if (fm->kind == POKE_AI_FORM_MEGA_ITEM) basePower += 38;
@@ -2744,6 +2960,13 @@ static void AnalyzeOpponentGimmickDeltas(struct RosterContext* ctx) {
 				}
 				if ((tAbFlags & POKE_AI_AFLAG_OFFENSIVE_BOOST) && !(o->effAbilityFlags & POKE_AI_AFLAG_OFFENSIVE_BOOST)) {
 					megaPower += 42;
+				}
+				if (tDualOff) {
+					megaPower += 18;
+				}
+				if (tpam && (tpam->flags & POKE_AI_AFLAG_DEFENSIVE_TRAIT)
+					&& !(o->effAbilityFlags & POKE_AI_AFLAG_DEFENSIVE_TRAIT)) {
+					megaPower += 14;
 				}
 				if ((tAbFlags & (POKE_AI_AFLAG_SUN_SETTER | POKE_AI_AFLAG_RAIN_SETTER))
 					&& !(o->effAbilityFlags & (POKE_AI_AFLAG_SUN_SETTER | POKE_AI_AFLAG_RAIN_SETTER))) {
@@ -2994,8 +3217,8 @@ static void DeduceOpponentTeraTypes(struct RosterContext* ctx) {
 			/* Axis 1: Defensive weakness flip weighted 2x against AI roster's attacking types. */
 			for (uint8_t atkT = T_NORMAL; atkT <= T_FAIRY; ++atkT) {
 				if (atkT == T_MYSTERY) continue;
-				uint8_t origEff = (o->immuneTypeLikely == atkT) ? 0u : PoketopiaAiTypeEffX4(atkT, o->type1, o->type2);
-				uint8_t newEff = (o->immuneTypeLikely == atkT) ? 0u : PoketopiaAiTypeEffX4(atkT, t, t);
+				uint8_t origEff = HasImmuneType(o->immuneTypeLikelyMask, atkT) ? 0u : PoketopiaAiTypeEffX4(atkT, o->type1, o->type2);
+				uint8_t newEff = HasImmuneType(o->immuneTypeLikelyMask, atkT) ? 0u : PoketopiaAiTypeEffX4(atkT, t, t);
 				int32_t wt = selfHasAtkType[atkT] ? 2 : 1;
 				if (origEff >= 16u) {
 					if (newEff <= 2u) score += 26 * wt;
@@ -3119,7 +3342,7 @@ static void AnalyzeOpponentParty(struct RosterContext* ctx) {
 				if (sharedImm == 0xFFu) sharedImm = imm;
 				else if (sharedImm != imm) sharedImm = T_NONE;
 			}
-			dst->immuneTypeLikely = (validAbs > 0 && sharedImm != 0xFFu) ? sharedImm : T_NONE;
+			dst->immuneTypeLikelyMask = (validAbs > 0 && sharedImm != 0xFFu) ? TypeMaskBit(sharedImm) : 0u;
 
 			int32_t offMax = (dst->estAtk > dst->estSpA) ? (int32_t) dst->estAtk : (int32_t) dst->estSpA;
 			int32_t bulk = ((int32_t) dst->estHp * ((int32_t) dst->estDef + (int32_t) dst->estSpD)) / 600;
@@ -3134,6 +3357,104 @@ static void AnalyzeOpponentParty(struct RosterContext* ctx) {
 			dst->estSpeMid = 105u;
 			dst->estSpeSlow = 85u;
 			dst->baseQuality = 40;
+		}
+
+		/* Merge deterministic public species passive when POKE_AI_BALANCE_MASK_PASSIVE (bit 5) is active. */
+		dst->passiveAbility = GetPassiveAbilityForMask(db, ctx->balanceModeMask, src->species, 0u);
+		/* Suppress passive when every legal normal ability equals it (guaranteed runtime duplicate). */
+		if (sp && dst->passiveAbility != 0u) {
+			int nonZeroAb = 0;
+			int matchAb = 0;
+			for (int a = 0; a < 3; ++a) {
+				if (sp->abilities[a] == 0u) continue;
+				nonZeroAb++;
+				if (sp->abilities[a] == dst->passiveAbility) matchAb++;
+			}
+			if (nonZeroAb > 0 && nonZeroAb == matchAb) {
+				dst->passiveAbility = 0u;
+			}
+		}
+		const struct PoketopiaAiAbilityMeta* pam = GetAbilityMeta(db, dst->passiveAbility);
+		if (pam) {
+			uint64_t normAbUnion = sp ? UnionAbilityFlags(db, sp->abilities) : 0ULL;
+			uint64_t pf = pam->flags;
+
+			/* Sync passive ability flags into opponent public roleFlags (excluding normal-only swap traits). */
+			if (pf & POKE_AI_AFLAG_INTIMIDATE) dst->roleFlags |= POKE_AI_RFLAG_INTIMIDATE;
+			if (pf & POKE_AI_AFLAG_PRANKSTER) dst->roleFlags |= POKE_AI_RFLAG_PRANKSTER;
+			if (pf & POKE_AI_AFLAG_SUN_SETTER) dst->roleFlags |= POKE_AI_RFLAG_SUN_SETTER;
+			if (pf & POKE_AI_AFLAG_RAIN_SETTER) dst->roleFlags |= POKE_AI_RFLAG_RAIN_SETTER;
+			if (pf & POKE_AI_AFLAG_SAND_SETTER) dst->roleFlags |= POKE_AI_RFLAG_SAND_SETTER;
+			if (pf & POKE_AI_AFLAG_SNOW_SETTER) dst->roleFlags |= POKE_AI_RFLAG_SNOW_SETTER;
+			if (pf & POKE_AI_AFLAG_SUN_ABUSER) dst->roleFlags |= POKE_AI_RFLAG_SUN_ABUSER;
+			if (pf & POKE_AI_AFLAG_RAIN_ABUSER) dst->roleFlags |= POKE_AI_RFLAG_RAIN_ABUSER;
+			if (pf & POKE_AI_AFLAG_SAND_ABUSER) dst->roleFlags |= POKE_AI_RFLAG_SAND_ABUSER;
+			if (pf & POKE_AI_AFLAG_SNOW_ABUSER) dst->roleFlags |= POKE_AI_RFLAG_SNOW_ABUSER;
+			if (pf & POKE_AI_AFLAG_ETERR_SETTER) dst->roleFlags |= POKE_AI_RFLAG_ETERR_SETTER;
+			if (pf & POKE_AI_AFLAG_GTERR_SETTER) dst->roleFlags |= POKE_AI_RFLAG_GTERR_SETTER;
+			if (pf & POKE_AI_AFLAG_PTERR_SETTER) {
+				dst->roleFlags |= POKE_AI_RFLAG_PTERR_SETTER | POKE_AI_RFLAG_PRIORITY_BLOCKER;
+			}
+			if (pf & POKE_AI_AFLAG_MTERR_SETTER) dst->roleFlags |= POKE_AI_RFLAG_MTERR_SETTER;
+			if (pf & (POKE_AI_AFLAG_ETERR_ABUSER | POKE_AI_AFLAG_GTERR_ABUSER)) {
+				dst->roleFlags |= POKE_AI_RFLAG_TERRAIN_ABUSER;
+			}
+			if (pf & POKE_AI_AFLAG_JUSTIFIED_LIKE) dst->roleFlags |= POKE_AI_RFLAG_JUSTIFIED_TARGET;
+			if (pf & POKE_AI_AFLAG_STEAM_ENGINE) {
+				dst->roleFlags |= POKE_AI_RFLAG_WP_RECEIVER;
+				if (dst->roleScores[POKE_AI_RS_WP_TARGET] < 88u) {
+					dst->roleScores[POKE_AI_RS_WP_TARGET] = 88u;
+				}
+			}
+			if (pf & POKE_AI_AFLAG_ANGER_POINT) dst->roleFlags |= POKE_AI_RFLAG_ANGER_POINT_TARGET;
+			if (pf & POKE_AI_AFLAG_NEUTRALIZING_GAS) dst->roleFlags |= POKE_AI_RFLAG_NEUTRALIZING_GAS;
+			if (pf & (POKE_AI_AFLAG_ANTI_FLINCH | POKE_AI_AFLAG_ANTI_TAUNT)) {
+				dst->roleFlags |= POKE_AI_RFLAG_ANTI_FLINCH_TAUNT;
+			}
+			if (pf & POKE_AI_AFLAG_PRIORITY_BLOCK) dst->roleFlags |= POKE_AI_RFLAG_PRIORITY_BLOCKER;
+			if (pf & POKE_AI_AFLAG_DEFIANT_COMPETITIVE) dst->roleFlags |= POKE_AI_RFLAG_DEFIANT_COMPETITIVE;
+			if (pf & POKE_AI_AFLAG_SHADOW_TRAP) dst->roleFlags |= POKE_AI_RFLAG_PERISH_TRAPPER;
+
+			/* Apply role-score deltas mirroring BuildBalanceSpeciesMetaView when passive adds new traits. */
+			if ((pf & POKE_AI_AFLAG_OFFENSIVE_BOOST) && !(normAbUnion & POKE_AI_AFLAG_OFFENSIVE_BOOST)) {
+				dst->roleScores[POKE_AI_RS_PHYS_OFF] = (uint8_t) ClampI32((int32_t) dst->roleScores[POKE_AI_RS_PHYS_OFF] + 22, 0, 100);
+				dst->roleScores[POKE_AI_RS_SPEC_OFF] = (uint8_t) ClampI32((int32_t) dst->roleScores[POKE_AI_RS_SPEC_OFF] + 15, 0, 100);
+			}
+			int32_t supDelta = 0;
+			int32_t disDelta = 0;
+			if ((pf & POKE_AI_AFLAG_INTIMIDATE) && !(normAbUnion & POKE_AI_AFLAG_INTIMIDATE)) {
+				supDelta += 25;
+				disDelta += 35;
+			}
+			if ((pf & POKE_AI_AFLAG_PRANKSTER) && !(normAbUnion & POKE_AI_AFLAG_PRANKSTER)) {
+				supDelta += 35;
+				disDelta += 25;
+				if (dst->roleScores[POKE_AI_RS_TW_SCORE] > 0u && dst->roleScores[POKE_AI_RS_TW_SCORE] < 95u) {
+					dst->roleScores[POKE_AI_RS_TW_SCORE] = 95u;
+				}
+			}
+			if ((pf & POKE_AI_AFLAG_SHADOW_TRAP) && !(normAbUnion & POKE_AI_AFLAG_SHADOW_TRAP)) {
+				disDelta += 30;
+			}
+			if (supDelta != 0) {
+				dst->roleScores[POKE_AI_RS_SUPPORT] = (uint8_t) ClampI32((int32_t) dst->roleScores[POKE_AI_RS_SUPPORT] + supDelta, 0, 100);
+			}
+			if (disDelta != 0) {
+				dst->roleScores[POKE_AI_RS_DISRUPT] = (uint8_t) ClampI32((int32_t) dst->roleScores[POKE_AI_RS_DISRUPT] + disDelta, 0, 100);
+			}
+
+			/* Guard passive immunity lookup against hidden-type leakage. */
+			if (!dst->typeHidden && pam->immuneType != T_NONE) {
+				dst->immuneTypeLikelyMask |= TypeMaskBit(pam->immuneType);
+			}
+
+			/* Adjust base combat threat for passive offensive/defensive powerhouses (e.g. Ledian Huge Power). */
+			if (pf & POKE_AI_AFLAG_OFFENSIVE_BOOST) {
+				dst->baseQuality += (normAbUnion & POKE_AI_AFLAG_OFFENSIVE_BOOST) ? 12 : 20;
+			}
+			if (pf & POKE_AI_AFLAG_DEFENSIVE_TRAIT) {
+				dst->baseQuality += (normAbUnion & POKE_AI_AFLAG_DEFENSIVE_TRAIT) ? 8 : 12;
+			}
 		}
 		dst->contextThreat = dst->baseQuality;
 	}
@@ -3263,7 +3584,7 @@ static void AnalyzeOpponentParty(struct RosterContext* ctx) {
 		for (uint8_t j = 0; j < req->oppCount && j < POKE_AI_MAX_PARTY; ++j) {
 			if (!ctx->opp[j].valid || ctx->opp[j].typeHidden) continue;
 			uint8_t eff = PoketopiaAiTypeEffX4(atkT, ctx->opp[j].type1, ctx->opp[j].type2);
-			if (eff <= 2u || ctx->opp[j].immuneTypeLikely == atkT) {
+			if (eff <= 2u || HasImmuneType(ctx->opp[j].immuneTypeLikelyMask, atkT)) {
 				ctx->opp[j].complementScore += (int32_t) (weakCount * 6u);
 			}
 		}
@@ -3758,7 +4079,7 @@ static int32_t CalcSelfTeraValue(
 
 	uint8_t curT1 = useSelfForm ? sm->formType1 : sm->type1;
 	uint8_t curT2 = useSelfForm ? sm->formType2 : sm->type2;
-	uint8_t curImm = useSelfForm ? sm->formImmuneType : sm->immuneType;
+	uint32_t curImmMask = useSelfForm ? sm->formImmuneTypeMask : sm->immuneTypeMask;
 	uint32_t curItem = SelfEffectiveItemFlags(ctx, sm);
 
 	int32_t defPts = 0;
@@ -3773,8 +4094,8 @@ static int32_t CalcSelfTeraValue(
 		for (int t = 0; t < 2; ++t) {
 			uint8_t atkT = types[t];
 			if (atkT == T_NONE || (t == 1 && atkT == types[0])) continue;
-			uint8_t origEff = (curImm == atkT) ? 0u : PoketopiaAiTypeEffX4(atkT, curT1, curT2);
-			uint8_t newEff = (curImm == atkT) ? 0u : PoketopiaAiTypeEffX4(atkT, tt, tt);
+			uint8_t origEff = HasImmuneType(curImmMask, atkT) ? 0u : PoketopiaAiTypeEffX4(atkT, curT1, curT2);
+			uint8_t newEff = HasImmuneType(curImmMask, atkT) ? 0u : PoketopiaAiTypeEffX4(atkT, tt, tt);
 			if (origEff >= 16u) {
 				if (newEff <= 2u) defPts += 26;
 				else if (newEff == 4u) defPts += 14;
@@ -3797,7 +4118,7 @@ static int32_t CalcSelfTeraValue(
 	if (hasTeraMove) {
 		bool alreadyStab = (tt == curT1 || tt == curT2);
 		offPts += alreadyStab ? 18 : 12;
-		bool grounded = (tt != T_FLYING && curImm != T_GROUND && !(curItem & POKE_AI_IFLAG_AIR_BALLOON));
+		bool grounded = (tt != T_FLYING && !HasImmuneType(curImmMask, T_GROUND) && !(curItem & POKE_AI_IFLAG_AIR_BALLOON));
 		if ((field->activeWeather == POKE_AI_WEATHER_SUN && tt == T_FIRE)
 			|| (field->activeWeather == POKE_AI_WEATHER_RAIN && tt == T_WATER)
 			|| (grounded && field->activeTerrain == POKE_AI_TERRAIN_ELECTRIC && tt == T_ELECTRIC)
@@ -4116,8 +4437,8 @@ static struct MatchupBreakdown EvaluateMatchup(
 			const struct SelfMonProfile* sm = &ctx->self[selfPlan->indices[a]];
 			uint8_t sT1 = selfUseForm[a] ? sm->formType1 : sm->type1;
 			uint8_t sT2 = selfUseForm[a] ? sm->formType2 : sm->type2;
-			uint8_t sImm = selfUseForm[a] ? sm->formImmuneType : sm->immuneType;
-			if (sImm == atkT) {
+			uint32_t sImmMask = selfUseForm[a] ? sm->formImmuneTypeMask : sm->immuneTypeMask;
+			if (HasImmuneType(sImmMask, atkT)) {
 				resistCount++;
 				continue;
 			}
@@ -4143,7 +4464,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 		const struct SelfMonProfile* sm = &ctx->self[si];
 		uint8_t sT1 = selfUseForm[a] ? sm->formType1 : sm->type1;
 		uint8_t sT2 = selfUseForm[a] ? sm->formType2 : sm->type2;
-		uint8_t sImm = selfUseForm[a] ? sm->formImmuneType : sm->immuneType;
+		uint32_t sImmMask = selfUseForm[a] ? sm->formImmuneTypeMask : sm->immuneTypeMask;
 		uint64_t sAb = selfUseForm[a] ? sm->formAbilityFlags : sm->abilityFlags;
 		uint16_t baseSpe = selfUseForm[a] ? sm->formStats[5] : sm->stats[5];
 		uint16_t effSelfSpe = (sm->itemFlags & POKE_AI_IFLAG_CHOICE_SCARF)
@@ -4160,9 +4481,9 @@ static struct MatchupBreakdown EvaluateMatchup(
 			bool fastThreat = (effSelfSpe > om->estSpeMid) && (dealt >= 85);
 			bool quadWeak = false;
 			if (!om->typeHidden) {
-				if ((om->type1 != T_NONE && sImm != om->type1
+				if ((om->type1 != T_NONE && !HasImmuneType(sImmMask, om->type1)
 						&& PoketopiaAiTypeEffX4(om->type1, sT1, sT2) >= 16u)
-					|| (om->type2 != T_NONE && om->type2 != om->type1 && sImm != om->type2
+					|| (om->type2 != T_NONE && om->type2 != om->type1 && !HasImmuneType(sImmMask, om->type2)
 						&& PoketopiaAiTypeEffX4(om->type2, sT1, sT2) >= 16u)) {
 					quadWeak = true;
 				}

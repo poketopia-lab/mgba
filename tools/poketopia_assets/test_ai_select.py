@@ -117,14 +117,16 @@ def format_names(indices: list[int], mons: list) -> str:
 
 
 def main() -> int:
-    mgba_root = Path(__file__).resolve().parents[2]
+    default_mgba_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="Verify poketopia_ai_select.c competitive scenarios.")
-    parser.add_argument("--assets", type=Path, default=mgba_root / "build" / "poketopia_assets")
-    parser.add_argument("--emerald-root", type=Path, default=mgba_root.parent / "emerald-poketopia")
+    parser.add_argument("--mgba-root", type=Path, default=default_mgba_root)
+    parser.add_argument("--assets", type=Path, default=None)
+    parser.add_argument("--emerald-root", type=Path, default=None)
     args = parser.parse_args()
 
-    emerald_root = args.emerald_root.resolve()
-    assets_dir = args.assets.resolve()
+    mgba_root = args.mgba_root.resolve()
+    emerald_root = (args.emerald_root if args.emerald_root is not None else mgba_root.parent / "emerald-poketopia").resolve()
+    assets_dir = (args.assets if args.assets is not None else mgba_root / "build" / "poketopia_assets").resolve()
 
     cli_bin = build_cli(mgba_root)
     env = load_rom_enums(emerald_root)
@@ -1379,6 +1381,493 @@ def main() -> int:
         and r34_bal["oppContextThreat"] == r34_van["oppContextThreat"]
         and r34_bal["oppPrimaryAbility"] == r34_van["oppPrimaryAbility"],
         f"van_threat={r34_van['oppContextThreat']} bal_threat={r34_bal['oppContextThreat']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 35. Passive Mode bit-5 OFF vs ON parity (0x00 vs 0x20, 0x0F vs 0x2F / 0x3F)
+    # -----------------------------------------------------------------------
+    r35_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x00,
+    )
+    r35_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x20,
+    )
+    r35_0f = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x0F,
+    )
+    r35_2f = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x2F,
+    )
+    r35_3f = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x3F,
+    )
+    check(
+        "35. Passive Mode bit-5 parity (0x00==vanilla, 0x20 activates passive, 0x2F/0x3F stacks Balance+Passive)",
+        r35_00 == r30_van
+        and r35_0f == r30_bal
+        and r35_20["oppContextThreat"][4] > r35_00["oppContextThreat"][4]
+        and r35_2f["oppContextThreat"][4] > r35_0f["oppContextThreat"][4]
+        and r35_2f["oppContextThreat"][4] > r35_20["oppContextThreat"][4]
+        and "Weather" in r35_2f["detectedOppCombo"]
+        and "Terrain" in r35_2f["detectedOppCombo"]
+        and r35_3f["outIndices"] == r35_2f["outIndices"]
+        and r35_3f["oppContextThreat"] == r35_2f["oppContextThreat"],
+        f"ledian_threat(00/20/0F/2F/3F)="
+        f"{r35_00['oppContextThreat'][4]}/{r35_20['oppContextThreat'][4]}/"
+        f"{r35_0f['oppContextThreat'][4]}/{r35_2f['oppContextThreat'][4]}/{r35_3f['oppContextThreat'][4]}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 36. Self passive weather setter combo: Sunkern (passive Drought) + Venusaur (Chlorophyll)
+    # -----------------------------------------------------------------------
+    self_passive_sun = [
+        ("SPECIES_SUNKERN", "ITEM_FOCUS_SASH", "ABILITY_EARLY_BIRD",
+         ["MOVE_ENERGY_BALL", "MOVE_EARTH_POWER", "MOVE_HELPING_HAND", "MOVE_PROTECT"], (105, 50, 50, 82, 50, 50)),
+        ("SPECIES_VENUSAUR", "ITEM_LIFE_ORB", "ABILITY_CHLOROPHYLL",
+         ["MOVE_SLUDGE_BOMB", "MOVE_LEAF_STORM", "MOVE_WEATHER_BALL", "MOVE_PROTECT"], (155, 92, 103, 152, 120, 132)),
+        ("SPECIES_CHARIZARD", "ITEM_CHARCOAL", "ABILITY_SOLAR_POWER",
+         ["MOVE_HEAT_WAVE", "MOVE_AIR_SLASH", "MOVE_SOLAR_BEAM", "MOVE_PROTECT"], (153, 93, 98, 161, 105, 152)),
+        ("SPECIES_FLORGES", "ITEM_LEFTOVERS", "ABILITY_FLOWER_VEIL",
+         ["MOVE_MOONBLAST", "MOVE_DAZZLING_GLEAM", "MOVE_ENERGY_BALL", "MOVE_PROTECT"], (165, 76, 88, 125, 155, 90)),
+        ("SPECIES_MILTANK", "ITEM_SITRUS_BERRY", "ABILITY_SCRAPPY",
+         ["MOVE_BODY_SLAM", "MOVE_ROCK_SLIDE", "MOVE_IRON_HEAD", "MOVE_PROTECT"], (170, 95, 105, 55, 85, 105)),
+        ("SPECIES_FURRET", "ITEM_SITRUS_BERRY", "ABILITY_KEEN_EYE",
+         ["MOVE_HYPER_VOICE", "MOVE_SHADOW_BALL", "MOVE_ICE_BEAM", "MOVE_PROTECT"], (160, 85, 80, 70, 75, 105)),
+    ]
+    r36_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_passive_sun, opp_mons=opp_standard, no_overrides=True, balance_mask=0x00,
+    )
+    r36_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_passive_sun, opp_mons=opp_standard, no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "36. Self passive Drought (Sunkern) activates Weather combo & gets picked with Sun abuser under 0x20 (not 0x00)",
+        "Weather" not in r36_off["detectedSelfCombo"]
+        and 0 not in r36_off["outIndices"]
+        and "Weather" in r36_on["detectedSelfCombo"]
+        and "Weather" in r36_on["topSelfPlans"][0]["comboTags"]
+        and 0 in r36_on["outIndices"]
+        and bool({1, 2} & set(r36_on["outIndices"])),
+        f"off_combo={r36_off['detectedSelfCombo']} off_pick={format_names(r36_off['outIndices'], self_passive_sun)} | "
+        f"on_combo={r36_on['topSelfPlans'][0]['comboTags']} on_pick={format_names(r36_on['outIndices'], self_passive_sun)}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 37. Self passive offensive powerhouse: Ledian (passive Huge Power) under 0x20 & 0x2F
+    # -----------------------------------------------------------------------
+    self_ledian_swarm = [
+        ("SPECIES_LEDIAN", "ITEM_SITRUS_BERRY", "ABILITY_SWARM",
+         ["MOVE_DRAIN_PUNCH", "MOVE_MACH_PUNCH", "MOVE_SWORDS_DANCE", "MOVE_PROTECT"], (130, 95, 70, 67, 130, 137)),
+    ]
+    self_ledian_ifist = [
+        ("SPECIES_LEDIAN", "ITEM_SITRUS_BERRY", "ABILITY_IRON_FIST",
+         ["MOVE_DRAIN_PUNCH", "MOVE_MACH_PUNCH", "MOVE_ICE_PUNCH", "MOVE_PROTECT"], (130, 95, 70, 67, 130, 137)),
+    ]
+    opp_ledian_target = [
+        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_UMBREON", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r37_sw_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_ledian_swarm, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x00,
+    )
+    r37_sw_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_ledian_swarm, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x20,
+    )
+    r37_if_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_ledian_ifist, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x00,
+    )
+    r37_if_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_ledian_ifist, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x20,
+    )
+    r37_if_0f = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_ledian_ifist, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x0F,
+    )
+    r37_if_2f = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_ledian_ifist, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x2F,
+    )
+    # Roster selection jump: Swarm Ledian (2-atk) overtakes similar-stat filler under 0x20.
+    self_ledian_roster = [
+        ("SPECIES_LEDIAN", "ITEM_SITRUS_BERRY", "ABILITY_SWARM",
+         ["MOVE_DRAIN_PUNCH", "MOVE_MACH_PUNCH", "MOVE_SWORDS_DANCE", "MOVE_PROTECT"], (130, 105, 75, 67, 130, 137)),
+        ("SPECIES_FURRET", "ITEM_SITRUS_BERRY", "ABILITY_KEEN_EYE",
+         ["MOVE_BODY_SLAM", "MOVE_BRICK_BREAK", "MOVE_PROTECT", "MOVE_U_TURN"], (150, 105, 80, 60, 75, 130)),
+        ("SPECIES_SNORLAX", "ITEM_LEFTOVERS", "ABILITY_THICK_FAT",
+         ["MOVE_BODY_SLAM", "MOVE_EARTHQUAKE", "MOVE_CRUNCH", "MOVE_PROTECT"], (235, 162, 117, 76, 130, 50)),
+        ("SPECIES_STARAPTOR", "ITEM_CHOICE_SCARF", "ABILITY_INTIMIDATE",
+         ["MOVE_BRAVE_BIRD", "MOVE_CLOSE_COMBAT", "MOVE_U_TURN", "MOVE_FINAL_GAMBIT"], (160, 172, 90, 63, 80, 152)),
+    ]
+    r37_pick_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=3,
+        self_mons=self_ledian_roster, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x00,
+    )
+    r37_pick_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=3,
+        self_mons=self_ledian_roster, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "37. Self passive Huge Power (Ledian) boosts score, lifts passive-support flag, and stacks with Iron Fist + Balance 0x2F",
+        r37_sw_20["topSelfPlans"][0]["final"] > r37_sw_00["topSelfPlans"][0]["final"] + 40
+        and r37_if_20["topSelfPlans"][0]["final"] > r37_if_00["topSelfPlans"][0]["final"]
+        and r37_if_2f["topSelfPlans"][0]["final"] > r37_if_0f["topSelfPlans"][0]["final"]
+        and 0 not in r37_pick_00["outIndices"]
+        and 0 in r37_pick_20["outIndices"],
+        f"swarm(00->20)={r37_sw_00['topSelfPlans'][0]['final']}->{r37_sw_20['topSelfPlans'][0]['final']} "
+        f"ifist(00/20/0F/2F)={r37_if_00['topSelfPlans'][0]['final']}/{r37_if_20['topSelfPlans'][0]['final']}/"
+        f"{r37_if_0f['topSelfPlans'][0]['final']}/{r37_if_2f['topSelfPlans'][0]['final']} "
+        f"pick(00->20)={r37_pick_00['outIndices']}->{r37_pick_20['outIndices']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 38. Dual type immunity (immuneTypeMask):
+    #     38a: Raichu (Lightning Rod + passive Levitate) + Earthquake ally -> SpreadImmune & walls Elec+Ground
+    #     38b: Magcargo (Air Balloon + passive Water Absorb) walls both Ground & Water
+    # -----------------------------------------------------------------------
+    self_dual_imm_raichu = [
+        ("SPECIES_RAICHU", "ITEM_SITRUS_BERRY", "ABILITY_LIGHTNING_ROD",
+         ["MOVE_THUNDERBOLT", "MOVE_FAKE_OUT", "MOVE_GRASS_KNOT", "MOVE_PROTECT"], (135, 110, 75, 142, 100, 178)),
+        ("SPECIES_KROOKODILE", "ITEM_ASSAULT_VEST", "ABILITY_INTIMIDATE",
+         ["MOVE_EARTHQUAKE", "MOVE_KNOCK_OFF", "MOVE_ROCK_SLIDE", "MOVE_CLOSE_COMBAT"], (170, 169, 100, 76, 90, 158)),
+    ]
+    opp_elec_ground = [
+        ("SPECIES_JOLTEON", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_HIPPOWDON", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r38a_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_dual_imm_raichu, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x00,
+    )
+    r38a_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_dual_imm_raichu, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
+    )
+    # Also verify Raichu alone still blocks Electric (Lightning Rod) AND blocks Ground (passive Levitate).
+    self_raichu_lr = [self_dual_imm_raichu[0]]
+    self_raichu_st = [
+        ("SPECIES_RAICHU", "ITEM_SITRUS_BERRY", "ABILITY_STATIC",
+         ["MOVE_THUNDERBOLT", "MOVE_FAKE_OUT", "MOVE_GRASS_KNOT", "MOVE_PROTECT"], (135, 110, 75, 142, 100, 178)),
+    ]
+    r38a_lr_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_raichu_lr, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
+    )
+    r38a_st_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_raichu_st, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
+    )
+    r38a_lr_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_raichu_lr, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x00,
+    )
+    check(
+        "38a. Dual type immunity Raichu (Lightning Rod + passive Levitate): SpreadImmune & walls Elec+Ground",
+        "SpreadImmune" not in r38a_off["detectedSelfCombo"]
+        and "SpreadImmune" in r38a_on["detectedSelfCombo"]
+        and r38a_lr_20["topSelfPlans"][0]["defense"] > r38a_lr_00["topSelfPlans"][0]["defense"]
+        and r38a_lr_20["topSelfPlans"][0]["lead"] > r38a_lr_00["topSelfPlans"][0]["lead"]
+        and r38a_lr_20["topSelfPlans"][0]["lead"] > r38a_st_20["topSelfPlans"][0]["lead"],
+        f"combo={r38a_off['detectedSelfCombo']}->{r38a_on['detectedSelfCombo']} "
+        f"lr00_lead/def={r38a_lr_00['topSelfPlans'][0]['lead']}/{r38a_lr_00['topSelfPlans'][0]['defense']} "
+        f"lr20_lead/def={r38a_lr_20['topSelfPlans'][0]['lead']}/{r38a_lr_20['topSelfPlans'][0]['defense']} "
+        f"st20_lead={r38a_st_20['topSelfPlans'][0]['lead']}",
+    )
+
+    self_magcargo_balloon = [
+        ("SPECIES_MAGCARGO", "ITEM_AIR_BALLOON", "ABILITY_FLAME_BODY",
+         ["MOVE_LAVA_PLUME", "MOVE_ANCIENT_POWER", "MOVE_RECOVER", "MOVE_PROTECT"], (167, 63, 140, 110, 100, 50)),
+    ]
+    self_magcargo_sitrus = [
+        ("SPECIES_MAGCARGO", "ITEM_SITRUS_BERRY", "ABILITY_FLAME_BODY",
+         ["MOVE_LAVA_PLUME", "MOVE_ANCIENT_POWER", "MOVE_RECOVER", "MOVE_PROTECT"], (167, 63, 140, 110, 100, 50)),
+    ]
+    opp_water_ground_duo = [
+        ("SPECIES_SWAMPERT", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GASTRODON", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r38b_bal_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_magcargo_balloon, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x00,
+    )
+    r38b_bal_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_magcargo_balloon, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x20,
+    )
+    r38b_sit_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_magcargo_sitrus, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "38b. Dual type immunity Magcargo (Air Balloon + passive Water Absorb) walls both Ground & Water",
+        r38b_bal_20["topSelfPlans"][0]["defense"] > r38b_bal_00["topSelfPlans"][0]["defense"]
+        and r38b_bal_20["topSelfPlans"][0]["lead"] > r38b_bal_00["topSelfPlans"][0]["lead"] + 50
+        and r38b_bal_20["topSelfPlans"][0]["lead"] > r38b_sit_20["topSelfPlans"][0]["lead"] + 50,
+        f"bal00={r38b_bal_00['topSelfPlans'][0]['lead']}/{r38b_bal_00['topSelfPlans'][0]['defense']} "
+        f"bal20={r38b_bal_20['topSelfPlans'][0]['lead']}/{r38b_bal_20['topSelfPlans'][0]['defense']} "
+        f"sit20={r38b_sit_20['topSelfPlans'][0]['lead']}/{r38b_sit_20['topSelfPlans'][0]['defense']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 39. Opponent passive immunity adaptation: opponent Raichu (passive Levitate + inferred Lightning Rod)
+    # -----------------------------------------------------------------------
+    self_vs_raichu = [
+        ("SPECIES_DUGTRIO", "ITEM_FOCUS_SASH", "ABILITY_SAND_VEIL",
+         ["MOVE_EARTHQUAKE", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (110, 152, 70, 63, 90, 189)),
+        ("SPECIES_ESPEON", "ITEM_SITRUS_BERRY", "ABILITY_MAGIC_BOUNCE",
+         ["MOVE_PSYCHIC", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (140, 76, 80, 182, 115, 178)),
+    ]
+    opp_raichu_only = [
+        ("SPECIES_RAICHU", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r39_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_vs_raichu, opp_mons=opp_raichu_only, no_overrides=True, balance_mask=0x00,
+    )
+    r39_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_vs_raichu, opp_mons=opp_raichu_only, no_overrides=True, balance_mask=0x20,
+    )
+    # Also confirm Electric-locked attacker stays walled (dual immunity: Lightning Rod + passive Levitate).
+    self_elec_locked = [
+        ("SPECIES_JOLTEON", "ITEM_LEFTOVERS", "ABILITY_VOLT_ABSORB",
+         ["MOVE_THUNDERBOLT", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (140, 76, 80, 162, 115, 200)),
+    ]
+    r39_elec_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_elec_locked, opp_mons=opp_raichu_only, no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "39. Opponent Raichu passive Levitate avoids Ground-locked counter while keeping Lightning Rod immunity",
+        r39_off["outIndices"] == [0]
+        and r39_on["outIndices"] == [1]
+        and r39_on["oppPrimaryAbility"][0] == env["ABILITY_LIGHTNING_ROD"]
+        and r39_elec_20["topSelfPlans"][0]["offense"] < 0,
+        f"pick(00->20)={r39_off['outIndices']}->{r39_on['outIndices']} "
+        f"raichu_ab={r39_on['oppPrimaryAbility'][0]} elec_locked_off={r39_elec_20['topSelfPlans'][0]['offense']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 40a. Opponent passive weather threat: Sunkern (passive Drought) + Venusaur (Chlorophyll)
+    # -----------------------------------------------------------------------
+    opp_passive_sun = [
+        ("SPECIES_SUNKERN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_VENUSAUR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_CHARIZARD", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MILOTIC", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r40a_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_passive_sun, no_overrides=True, balance_mask=0x00,
+    )
+    r40a_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_passive_sun, no_overrides=True, balance_mask=0x20,
+    )
+    self_sun_counter = [
+        ("SPECIES_MUDSDALE", "ITEM_SITRUS_BERRY", "ABILITY_OWN_TEMPO",
+         ["MOVE_HIGH_HORSEPOWER", "MOVE_ROCK_SLIDE", "MOVE_BODY_PRESS", "MOVE_PROTECT"], (207, 177, 120, 67, 105, 55)),
+        ("SPECIES_HIPPOWDON", "ITEM_SITRUS_BERRY", "ABILITY_SAND_STREAM",
+         ["MOVE_HIGH_HORSEPOWER", "MOVE_ROCK_SLIDE", "MOVE_SLACK_OFF", "MOVE_PROTECT"], (215, 165, 145, 76, 105, 67)),
+    ]
+    opp_sun_core = opp_passive_sun[:3] + [("SPECIES_FLORGES", "TYPE_NONE", "TYPE_NONE", 0)]
+    r40a_pick_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=1,
+        self_mons=self_sun_counter, opp_mons=opp_sun_core, no_overrides=True, balance_mask=0x00,
+    )
+    r40a_pick_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=1,
+        self_mons=self_sun_counter, opp_mons=opp_sun_core, no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "40a. Opponent Sunkern passive Drought triggers Weather combo, promotes Venusaur Chlorophyll, shifts AI to weather denial",
+        "Weather" not in r40a_off["detectedOppCombo"]
+        and "Weather" in r40a_on["detectedOppCombo"]
+        and r40a_off["oppPrimaryAbility"][1] != env["ABILITY_CHLOROPHYLL"]
+        and r40a_on["oppPrimaryAbility"][1] == env["ABILITY_CHLOROPHYLL"]
+        and r40a_on["oppContextThreat"][1] > r40a_off["oppContextThreat"][1] + 25
+        and r40a_pick_off["outIndices"] == [0]
+        and r40a_pick_on["outIndices"] == [1],
+        f"oppCombo={r40a_off['detectedOppCombo']}->{r40a_on['detectedOppCombo']} "
+        f"venu_ab={r40a_off['oppPrimaryAbility'][1]}->{r40a_on['oppPrimaryAbility'][1]} "
+        f"venu_threat={r40a_off['oppContextThreat'][1]}->{r40a_on['oppContextThreat'][1]} "
+        f"counter_pick={r40a_pick_off['outIndices']}->{r40a_pick_on['outIndices']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 40b. Opponent passive terrain threat: Pikachu (passive Electric Surge) + Raichu-Alola / Iron Hands
+    # -----------------------------------------------------------------------
+    opp_passive_eterr = [
+        ("SPECIES_PIKACHU", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RAICHU_ALOLA", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_IRON_HANDS", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MILOTIC", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r40b_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_passive_eterr, no_overrides=True, balance_mask=0x00,
+    )
+    r40b_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_passive_eterr, no_overrides=True, balance_mask=0x20,
+    )
+    check(
+        "40b. Opponent Pikachu passive Electric Surge triggers Terrain combo & raises Raichu-Alola/Iron Hands threat",
+        "Terrain" not in r40b_off["detectedOppCombo"]
+        and "Terrain" in r40b_on["detectedOppCombo"]
+        and r40b_on["oppContextThreat"][1] > r40b_off["oppContextThreat"][1] + 25
+        and r40b_on["oppContextThreat"][2] > r40b_off["oppContextThreat"][2] + 15,
+        f"oppCombo={r40b_off['detectedOppCombo']}->{r40b_on['detectedOppCombo']} "
+        f"aloraichu={r40b_off['oppContextThreat'][1]}->{r40b_on['oppContextThreat'][1]} "
+        f"hands={r40b_off['oppContextThreat'][2]}->{r40b_on['oppContextThreat'][2]}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 41. Hidden-type privacy under 0x20: Arceus Plate forms leak zero info
+    # -----------------------------------------------------------------------
+    opp_arceus_fire_form = [
+        ("SPECIES_ARCEUS_FIRE", "TYPE_FIRE", "TYPE_FIRE", 2),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GHOLDENGO", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLUTTER_MANE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    opp_arceus_water_form = [
+        ("SPECIES_ARCEUS_WATER", "TYPE_WATER", "TYPE_WATER", 2),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GHOLDENGO", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_FLUTTER_MANE", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r41_a = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_arceus_a, gimmicks=0x3F, balance_mask=0x20,
+    )
+    r41_b = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_arceus_b, gimmicks=0x3F, balance_mask=0x20,
+    )
+    r41_ff = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_arceus_fire_form, gimmicks=0x3F, balance_mask=0x20,
+    )
+    r41_wf = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_vs_rain, opp_mons=opp_arceus_water_form, gimmicks=0x3F, balance_mask=0x20,
+    )
+    check(
+        "41. Hidden-type Arceus privacy preserved under 0x20 across Plate types and forms",
+        r41_a["outIndices"] == r41_b["outIndices"]
+        and r41_a["topSelfPlans"][0]["final"] == r41_b["topSelfPlans"][0]["final"]
+        and r41_a["oppPredTera"][0] == [0, 0]
+        and r41_ff["outIndices"] == r41_wf["outIndices"]
+        and r41_ff["topSelfPlans"][0]["final"] == r41_wf["topSelfPlans"][0]["final"]
+        and r41_ff["oppPredTera"][0] == [0, 0],
+        f"base_fire={r41_a['outIndices']}/{r41_a['topSelfPlans'][0]['final']} "
+        f"base_water={r41_b['outIndices']}/{r41_b['topSelfPlans'][0]['final']} "
+        f"form_fire={r41_ff['outIndices']}/{r41_ff['topSelfPlans'][0]['final']} "
+        f"form_water={r41_wf['outIndices']}/{r41_wf['topSelfPlans'][0]['final']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 42. Normal-only swap preservation under 0x20 & Mega form passive (Slowbro-Mega Dry Skin)
+    # -----------------------------------------------------------------------
+    self_swap_passive_only = [
+        ("SPECIES_MEW", "ITEM_SITRUS_BERRY", "ABILITY_SYNCHRONIZE",
+         ["MOVE_SKILL_SWAP", "MOVE_PSYCHIC", "MOVE_PROTECT", "MOVE_HELPING_HAND"], (175, 120, 120, 120, 120, 152)),
+        ("SPECIES_LEDIAN", "ITEM_SITRUS_BERRY", "ABILITY_SWARM",
+         ["MOVE_DRAIN_PUNCH", "MOVE_MACH_PUNCH", "MOVE_ICE_PUNCH", "MOVE_PROTECT"], (130, 95, 70, 67, 130, 137)),
+    ]
+    self_swap_normal_donor = [
+        ("SPECIES_MEW", "ITEM_SITRUS_BERRY", "ABILITY_SYNCHRONIZE",
+         ["MOVE_SKILL_SWAP", "MOVE_PSYCHIC", "MOVE_PROTECT", "MOVE_HELPING_HAND"], (175, 120, 120, 120, 120, 152)),
+        ("SPECIES_AZUMARILL", "ITEM_SITRUS_BERRY", "ABILITY_HUGE_POWER",
+         ["MOVE_LIQUIDATION", "MOVE_PLAY_ROUGH", "MOVE_AQUA_JET", "MOVE_PROTECT"], (207, 112, 100, 72, 100, 70)),
+    ]
+    r42_pas = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_swap_passive_only, opp_mons=opp_standard[:2], no_overrides=True, balance_mask=0x20,
+    )
+    r42_norm = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=2,
+        self_mons=self_swap_normal_donor, opp_mons=opp_standard[:2], no_overrides=True, balance_mask=0x20,
+    )
+    r42_gas = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_gas, opp_mons=opp_standard, no_overrides=True, balance_mask=0x20,
+    )
+    # Mega Slowbro passive Dry Skin grants Water immunity under 0x20 vs Water opponent.
+    self_mega_slowbro = [
+        ("SPECIES_SLOWBRO", "ITEM_SLOWBRONITE", "ABILITY_OBLIVIOUS",
+         ["MOVE_SCALD", "MOVE_PSYCHIC", "MOVE_SLACK_OFF", "MOVE_PROTECT"], (202, 85, 178, 120, 100, 50)),
+    ]
+    opp_water_only = [
+        ("SPECIES_KYOGRE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MILOTIC", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r42_mega_00 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_mega_slowbro, opp_mons=opp_water_only, no_overrides=True, gimmicks=0x3F, balance_mask=0x00,
+    )
+    r42_mega_20 = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_mega_slowbro, opp_mons=opp_water_only, no_overrides=True, gimmicks=0x3F, balance_mask=0x20,
+    )
+    check(
+        "42. Skill Swap stays normal-only under 0x20, Neutralizing Gas still works, Mega Slowbro gains passive Dry Skin",
+        "AbilitySwap" not in r42_pas["detectedSelfCombo"]
+        and "AbilitySwap" in r42_norm["detectedSelfCombo"]
+        and "AbilitySwap" in r42_gas["detectedSelfCombo"]
+        and r42_mega_20["gimmickPlan"]["recMegaSlot"] == 0
+        and r42_mega_20["topSelfPlans"][0]["lead"] > r42_mega_00["topSelfPlans"][0]["lead"],
+        f"swap_pas={r42_pas['detectedSelfCombo']} swap_norm={r42_norm['detectedSelfCombo']} "
+        f"gas={r42_gas['detectedSelfCombo']} mega_slowbro_lead={r42_mega_00['topSelfPlans'][0]['lead']}->{r42_mega_20['topSelfPlans'][0]['lead']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 43. Missing passive_abilities.tsv graceful fallback under 0x20
+    # -----------------------------------------------------------------------
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_assets = Path(tmp_dir) / "assets"
+        tmp_assets.mkdir()
+        for fpath in assets_dir.glob("*.tsv"):
+            if fpath.name != "passive_abilities.tsv":
+                shutil.copy2(fpath, tmp_assets / fpath.name)
+        r43_00 = run_scenario(
+            cli_bin, tmp_assets, env, fmt="doubles", pick=4,
+            self_mons=self_passive_sun, opp_mons=opp_passive_sun, no_overrides=True, balance_mask=0x00,
+        )
+        r43_20 = run_scenario(
+            cli_bin, tmp_assets, env, fmt="doubles", pick=4,
+            self_mons=self_passive_sun, opp_mons=opp_passive_sun, no_overrides=True, balance_mask=0x20,
+        )
+    check(
+        "43. Missing passive_abilities.tsv falls back gracefully (0x20 == 0x00)",
+        r43_00["ok"]
+        and r43_20["ok"]
+        and r43_20["outIndices"] == r43_00["outIndices"]
+        and r43_20["topSelfPlans"][0]["final"] == r43_00["topSelfPlans"][0]["final"]
+        and r43_20["detectedSelfCombo"] == r43_00["detectedSelfCombo"]
+        and r43_20["detectedOppCombo"] == r43_00["detectedOppCombo"]
+        and r43_20["oppContextThreat"] == r43_00["oppContextThreat"],
+        f"00_pick={r43_00['outIndices']}/{r43_00['topSelfPlans'][0]['final']} "
+        f"20_pick={r43_20['outIndices']}/{r43_20['topSelfPlans'][0]['final']}",
     )
 
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
