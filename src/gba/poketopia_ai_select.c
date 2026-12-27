@@ -482,6 +482,752 @@ static void LoadWeightsConfig(struct PoketopiaAiDatabase* db, const char* path) 
 	fclose(fp);
 }
 
+/* Sentinels and bitflags matching emerald-poketopia gen_balance.py output. */
+#define BALANCE_ABILITY_KEEP           0xFFFFu
+#define BALANCE_MOVE_FLAG_POWER        (1u << 0)
+#define BALANCE_MOVE_FLAG_ACCURACY     (1u << 1)
+#define BALANCE_MOVE_FLAG_PP           (1u << 2)
+#define BALANCE_MOVE_FLAG_TYPE         (1u << 3)
+#define BALANCE_MOVE_FLAG_PRIORITY     (1u << 4)
+
+struct AbilitySymbolEntry {
+	uint16_t id;
+	char symbol[48];
+};
+
+/*
+ * Splits a mutable TSV line in place on '\t' characters.
+ *
+ * Args:
+ *   line: NUL-terminated mutable line buffer (line ending already stripped).
+ *   cols: Output pointer array receiving column starts.
+ *   maxCols: Capacity of cols.
+ * Returns:
+ *   Number of tab-separated fields captured (capped at maxCols).
+ * Preconditions:
+ *   line != NULL && cols != NULL && maxCols > 0.
+ * Postconditions:
+ *   Every captured delimiter is replaced with '\0'; trailing empty fields are preserved.
+ * Edge cases:
+ *   Empty input yields 1 empty field; lines with more than maxCols fields truncate at maxCols.
+ */
+static size_t SplitTsvFields(char* line, char** cols, size_t maxCols) {
+	if (!line || !cols || maxCols == 0u) {
+		return 0u;
+	}
+	size_t count = 0u;
+	char* p = line;
+	while (count < maxCols) {
+		cols[count++] = p;
+		char* tab = strchr(p, '\t');
+		if (!tab) {
+			break;
+		}
+		*tab = '\0';
+		p = tab + 1;
+	}
+	/* Return total populated field pointers. */
+	return count;
+}
+
+/*
+ * Parses a decimal integer token strictly (optional leading '-' allowed).
+ *
+ * Args:
+ *   tok: NUL-terminated input token.
+ *   outVal: Destination integer pointer.
+ * Returns:
+ *   true when tok is a non-empty valid base-10 integer; false otherwise.
+ * Preconditions:
+ *   tok != NULL && outVal != NULL.
+ * Postconditions:
+ *   *outVal is written only when true is returned.
+ * Edge cases:
+ *   Rejects empty strings, trailing non-digits, and hex prefixes like "0x".
+ */
+static bool ParseDecimalInt(const char* tok, long* outVal) {
+	if (!tok || !tok[0] || !outVal) {
+		return false;
+	}
+	char* endp = NULL;
+	long val = strtol(tok, &endp, 10);
+	/* Reject empty parse or trailing junk characters. */
+	if (endp == tok || *endp != '\0') {
+		return false;
+	}
+	*outVal = val;
+	return true;
+}
+
+/*
+ * Parses a TYPE_* symbol (or decimal ID) into POKE_AI type constants (0..20).
+ *
+ * Args:
+ *   tok: Type symbol string such as "TYPE_BUG", or numeric ID string.
+ * Returns:
+ *   Numeric type ID in [0..POKE_AI_NUM_TYPES - 1]; returns T_NONE (0) if unknown.
+ * Preconditions:
+ *   tok != NULL.
+ * Postconditions:
+ *   Never returns a value >= POKE_AI_NUM_TYPES.
+ * Edge cases:
+ *   Empty strings and unrecognized names safely return T_NONE (keep vanilla).
+ */
+static uint8_t ParseTypeSymbol(const char* tok) {
+	static const struct {
+		const char* name;
+		uint8_t id;
+	} kTypes[] = {
+		{ "TYPE_NONE", T_NONE },
+		{ "TYPE_NORMAL", T_NORMAL },
+		{ "TYPE_FIGHTING", T_FIGHTING },
+		{ "TYPE_FLYING", T_FLYING },
+		{ "TYPE_POISON", T_POISON },
+		{ "TYPE_GROUND", T_GROUND },
+		{ "TYPE_ROCK", T_ROCK },
+		{ "TYPE_BUG", T_BUG },
+		{ "TYPE_GHOST", T_GHOST },
+		{ "TYPE_STEEL", T_STEEL },
+		{ "TYPE_MYSTERY", T_MYSTERY },
+		{ "TYPE_FIRE", T_FIRE },
+		{ "TYPE_WATER", T_WATER },
+		{ "TYPE_GRASS", T_GRASS },
+		{ "TYPE_ELECTRIC", T_ELECTRIC },
+		{ "TYPE_PSYCHIC", T_PSYCHIC },
+		{ "TYPE_ICE", T_ICE },
+		{ "TYPE_DRAGON", T_DRAGON },
+		{ "TYPE_DARK", T_DARK },
+		{ "TYPE_FAIRY", T_FAIRY },
+		{ "TYPE_STELLAR", T_STELLAR },
+	};
+	if (!tok || !tok[0]) {
+		return T_NONE;
+	}
+	/* Match canonical TYPE_* macro names emitted by gen_balance.py. */
+	for (size_t i = 0u; i < sizeof(kTypes) / sizeof(kTypes[0]); ++i) {
+		if (strcmp(tok, kTypes[i].name) == 0) {
+			return kTypes[i].id;
+		}
+	}
+	/* Accept numeric fallback if a synthetic table supplies raw IDs. */
+	long raw = 0;
+	if (ParseDecimalInt(tok, &raw) && raw >= 0 && raw < (long) POKE_AI_NUM_TYPES) {
+		return (uint8_t) raw;
+	}
+	/* Unknown type tokens safely keep vanilla typing. */
+	return T_NONE;
+}
+
+/*
+ * Loads optional abilities_symbols.tsv (<id>\t<ABILITY_SYMBOL>) into a temporary heap table.
+ *
+ * Args:
+ *   path: Path to abilities_symbols.tsv.
+ *   outEntries: Receives heap-allocated array (caller must free), or NULL if absent/empty.
+ * Returns:
+ *   Number of loaded symbol entries (0 if file is missing or OOM occurs).
+ * Preconditions:
+ *   path != NULL && outEntries != NULL.
+ * Postconditions:
+ *   On return, *outEntries is either NULL (when return is 0) or owns the returned count entries.
+ * Edge cases:
+ *   Skips comment/blank lines and ignores IDs >= POKE_AI_MAX_ABILITIES_CAP.
+ */
+static size_t LoadAbilitySymbols(const char* path, struct AbilitySymbolEntry** outEntries) {
+	*outEntries = NULL;
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return 0u;
+	}
+
+	/* Pass 1: count valid symbol rows for exact single allocation. */
+	char line[128];
+	size_t cap = 0u;
+	while (fgets(line, sizeof(line), fp)) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#') {
+			continue;
+		}
+		cap++;
+	}
+	if (cap == 0u) {
+		fclose(fp);
+		return 0u;
+	}
+
+	struct AbilitySymbolEntry* entries = calloc(cap, sizeof(*entries));
+	if (!entries) {
+		fclose(fp);
+		return 0u;
+	}
+
+	/* Pass 2: populate numeric ID -> ABILITY_* symbol entries. */
+	rewind(fp);
+	size_t count = 0u;
+	while (fgets(line, sizeof(line), fp) && count < cap) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#') {
+			continue;
+		}
+		char* cols[2];
+		if (SplitTsvFields(line, cols, 2u) != 2u) {
+			continue;
+		}
+		long id = -1;
+		if (!ParseDecimalInt(cols[0], &id) || id < 0 || id >= (long) POKE_AI_MAX_ABILITIES_CAP) {
+			continue;
+		}
+		entries[count].id = (uint16_t) id;
+		snprintf(entries[count].symbol, sizeof(entries[count].symbol), "%s", cols[1]);
+		count++;
+	}
+	fclose(fp);
+
+	if (count == 0u) {
+		free(entries);
+		return 0u;
+	}
+	*outEntries = entries;
+	/* Return populated entry count owned by caller. */
+	return count;
+}
+
+/*
+ * Resolves a balance_species.tsv ability cell to a numeric ability ID or KEEP sentinel.
+ *
+ * Args:
+ *   tok: Cell string (e.g. "CUSTOM_BALANCE_ABILITY_KEEP", "ABILITY_NONE", or "ABILITY_DROUGHT").
+ *   syms: Optional temporary symbol table from LoadAbilitySymbols (may be NULL).
+ *   symCount: Number of valid entries in syms.
+ *   outUnresolved: Set to true when a non-sentinel ABILITY_* token could not be resolved.
+ * Returns:
+ *   Numeric ability ID (< POKE_AI_MAX_ABILITIES_CAP), 0 for ABILITY_NONE, or 0xFFFF to keep vanilla.
+ * Preconditions:
+ *   tok != NULL.
+ * Postconditions:
+ *   Unrecognized symbols never clear a species slot to ABILITY_NONE; they return KEEP (0xFFFF).
+ * Edge cases:
+ *   Empty strings return KEEP (0xFFFF); decimal integers within range are accepted directly.
+ */
+static uint16_t ParseAbilitySymbol(
+	const char* tok,
+	const struct AbilitySymbolEntry* syms,
+	size_t symCount,
+	bool* outUnresolved) {
+	if (!tok || !tok[0] || strcmp(tok, "CUSTOM_BALANCE_ABILITY_KEEP") == 0) {
+		return BALANCE_ABILITY_KEEP;
+	}
+	if (strcmp(tok, "ABILITY_NONE") == 0) {
+		return 0u;
+	}
+	long raw = 0;
+	if (ParseDecimalInt(tok, &raw) && raw >= 0 && raw < (long) POKE_AI_MAX_ABILITIES_CAP) {
+		return (uint16_t) raw;
+	}
+	/* Look up compiled enum ID from abilities_symbols.tsv without hardcoding IDs in C. */
+	for (size_t i = 0u; i < symCount; ++i) {
+		if (strcmp(tok, syms[i].symbol) == 0) {
+			return syms[i].id;
+		}
+	}
+	if (outUnresolved) {
+		*outUnresolved = true;
+	}
+	/* Fail safe by keeping the vanilla ability slot when symbol resolution is unavailable. */
+	return BALANCE_ABILITY_KEEP;
+}
+
+/*
+ * Computes rounded integer percentage score clamped to [0, 100] without libm.
+ *
+ * Args:
+ *   scaledValue: Numerator multiplied by scale.
+ *   scale: Positive divisor (e.g. 100 or 10000).
+ * Returns:
+ *   Integer rounded half away from zero, clamped into [0..100].
+ * Preconditions:
+ *   scale > 0.
+ * Postconditions:
+ *   Return value is always in [0, 100].
+ * Edge cases:
+ *   Negative scaledValue rounds correctly before clamping to 0.
+ */
+static uint8_t RoundClampScoreScaled(int32_t scaledValue, int32_t scale) {
+	int32_t half = scale / 2;
+	int32_t rounded = (scaledValue >= 0) ? ((scaledValue + half) / scale) : ((scaledValue - half) / scale);
+	return (uint8_t) ClampI32(rounded, 0, 100);
+}
+
+/*
+ * Computes bitwise union of PoketopiaAiAbilityMeta flags across a species' 3 ability slots.
+ *
+ * Args:
+ *   db: Database with abilities[] populated.
+ *   abilities: Array of 3 ability IDs (0 entries ignored).
+ * Returns:
+ *   OR-combined POKE_AI_AFLAG_* bitmask across all valid slots.
+ * Preconditions:
+ *   db != NULL && db->abilities != NULL && abilities != NULL.
+ * Postconditions:
+ *   Does not mutate db.
+ * Edge cases:
+ *   Out-of-range or unflagged ability IDs contribute 0.
+ */
+static uint64_t UnionAbilityFlags(const struct PoketopiaAiDatabase* db, const uint16_t abilities[3]) {
+	uint64_t mask = 0ULL;
+	for (int a = 0; a < 3; ++a) {
+		uint16_t abId = abilities[a];
+		if (abId == 0u || abId >= POKE_AI_MAX_ABILITIES_CAP || !db->abilities[abId].valid) {
+			continue;
+		}
+		mask |= db->abilities[abId].flags;
+	}
+	return mask;
+}
+
+/*
+ * Updates a single species role flag based on gained/lost ability flags while preserving
+ * non-ability sources when preserveIfSet is true.
+ *
+ * Args:
+ *   roleFlags: Pointer to species roleFlags bitmask to update.
+ *   roleBit: Target POKE_AI_RFLAG_* bit.
+ *   oldAbUnion: Vanilla species ability-flag union.
+ *   newAbUnion: Overridden species ability-flag union.
+ *   abMask: POKE_AI_AFLAG_* mask mapping to roleBit.
+ *   preserveIfSet: When true, refuses to clear roleBit (for composite move-derived flags).
+ * Preconditions:
+ *   roleFlags != NULL.
+ * Postconditions:
+ *   Sets roleBit when newAbUnion matches abMask; clears it when oldAbUnion matched and newAbUnion no longer does.
+ * Edge cases:
+ *   Unrelated role flags remain completely untouched.
+ */
+static void SyncAbilityRoleFlag(
+	uint64_t* roleFlags,
+	uint64_t roleBit,
+	uint64_t oldAbUnion,
+	uint64_t newAbUnion,
+	uint64_t abMask,
+	bool preserveIfSet) {
+	if (newAbUnion & abMask) {
+		*roleFlags |= roleBit;
+	} else if ((oldAbUnion & abMask) && !preserveIfSet) {
+		*roleFlags &= ~roleBit;
+	}
+}
+
+/*
+ * Builds one precomputed PoketopiaAiSpeciesMeta view applying stats/types and/or abilities.
+ * Mirrors ai_meta_gen.py formulas for roleScores[PHYS_OFF..SPEED_TIER], ability-derived
+ * roleFlags, and stat/ability-derived itemAffFlags.
+ *
+ * Args:
+ *   db: Database containing loaded abilities[] and base species[].
+ *   baseSp: Vanilla species metadata (already overlaid with meta_overrides.tsv if enabled).
+ *   ov: Raw sparse balance override values.
+ *   applyStatsTypes: True when POKE_AI_BALANCE_MASK_STATS_TYPES is enabled.
+ *   applyAbilities: True when POKE_AI_BALANCE_MASK_ABILITIES is enabled.
+ *   outMeta: Destination precomputed metadata struct.
+ * Preconditions:
+ *   db != NULL && baseSp != NULL && ov != NULL && outMeta != NULL.
+ * Postconditions:
+ *   Preserves all meta_overrides.tsv fields (metaThreatBonus, metaMoves, metaTera*, metaPref*).
+ * Edge cases:
+ *   baseStats[i] == 0 and type1/type2 == 0 preserve vanilla values; ability 0xFFFF preserves
+ *   vanilla while ability 0 (ABILITY_NONE) explicitly clears the slot.
+ */
+static void BuildBalanceSpeciesMetaView(
+	const struct PoketopiaAiDatabase* db,
+	const struct PoketopiaAiSpeciesMeta* baseSp,
+	const struct PoketopiaAiBalanceSpeciesOverride* ov,
+	bool applyStatsTypes,
+	bool applyAbilities,
+	struct PoketopiaAiSpeciesMeta* outMeta) {
+	*outMeta = *baseSp;
+
+	/* Apply non-zero base stat and type overrides when STATS_TYPES bit is active. */
+	if (applyStatsTypes) {
+		for (int st = 0; st < 6; ++st) {
+			if (ov->baseStats[st] > 0u) {
+				outMeta->baseStats[st] = ov->baseStats[st];
+			}
+		}
+		if (ov->type1 != T_NONE) {
+			outMeta->type1 = ov->type1;
+		}
+		if (ov->type2 != T_NONE) {
+			outMeta->type2 = ov->type2;
+		}
+	}
+
+	uint64_t oldAbUnion = UnionAbilityFlags(db, baseSp->abilities);
+	/* Apply non-KEEP ability overrides (0 explicitly clears a slot to ABILITY_NONE). */
+	if (applyAbilities) {
+		for (int a = 0; a < 3; ++a) {
+			if (ov->abilities[a] != BALANCE_ABILITY_KEEP) {
+				outMeta->abilities[a] = ov->abilities[a];
+			}
+		}
+	}
+	uint64_t newAbUnion = UnionAbilityFlags(db, outMeta->abilities);
+
+	/* Recompute stat- and ability-dependent core role scores (matching ai_meta_gen.py). */
+	int32_t hp = (int32_t) outMeta->baseStats[0];
+	int32_t atk = (int32_t) outMeta->baseStats[1];
+	int32_t dfn = (int32_t) outMeta->baseStats[2];
+	int32_t spa = (int32_t) outMeta->baseStats[3];
+	int32_t spd = (int32_t) outMeta->baseStats[4];
+	int32_t spe = (int32_t) outMeta->baseStats[5];
+	int32_t evoBulkBonus = outMeta->canEvolve ? 150000 : 0;
+	int32_t physOffBonus = (newAbUnion & POKE_AI_AFLAG_OFFENSIVE_BOOST) ? 2200 : 0;
+	int32_t specOffBonus = (newAbUnion & POKE_AI_AFLAG_OFFENSIVE_BOOST) ? 1500 : 0;
+
+	outMeta->roleScores[POKE_AI_RS_PHYS_OFF] = RoundClampScoreScaled((atk - 35) * 85 + physOffBonus, 100);
+	outMeta->roleScores[POKE_AI_RS_SPEC_OFF] = RoundClampScoreScaled((spa - 35) * 85 + specOffBonus, 100);
+	outMeta->roleScores[POKE_AI_RS_PHYS_BULK] = RoundClampScoreScaled(hp * dfn * 85 + evoBulkBonus, 10000);
+	outMeta->roleScores[POKE_AI_RS_SPEC_BULK] = RoundClampScoreScaled(hp * spd * 85 + evoBulkBonus, 10000);
+	outMeta->roleScores[POKE_AI_RS_SPEED_TIER] = RoundClampScoreScaled((spe - 20) * 85, 100);
+
+	/* Reconcile ability-derived roleFlags and support/disrupt score deltas. */
+	if (applyAbilities) {
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_INTIMIDATE, oldAbUnion, newAbUnion, POKE_AI_AFLAG_INTIMIDATE, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_PRANKSTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_PRANKSTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_SUN_SETTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_SUN_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_RAIN_SETTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_RAIN_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_SAND_SETTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_SAND_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_SNOW_SETTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_SNOW_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_SUN_ABUSER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_SUN_ABUSER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_RAIN_ABUSER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_RAIN_ABUSER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_SAND_ABUSER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_SAND_ABUSER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_SNOW_ABUSER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_SNOW_ABUSER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_ETERR_SETTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_ETERR_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_GTERR_SETTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_GTERR_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_PTERR_SETTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_PTERR_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_MTERR_SETTER, oldAbUnion, newAbUnion, POKE_AI_AFLAG_MTERR_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_TERRAIN_ABUSER, oldAbUnion, newAbUnion,
+			POKE_AI_AFLAG_ETERR_ABUSER | POKE_AI_AFLAG_GTERR_ABUSER,
+			(outMeta->roleFlags & POKE_AI_RFLAG_EXPANDING_FORCE) != 0ULL);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_JUSTIFIED_TARGET, oldAbUnion, newAbUnion, POKE_AI_AFLAG_JUSTIFIED_LIKE, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_ANGER_POINT_TARGET, oldAbUnion, newAbUnion, POKE_AI_AFLAG_ANGER_POINT, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_NEG_ABILITY_MON, oldAbUnion, newAbUnion, POKE_AI_AFLAG_NEGATIVE_ABILITY, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_NEUTRALIZING_GAS, oldAbUnion, newAbUnion, POKE_AI_AFLAG_NEUTRALIZING_GAS, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_HIGH_VALUE_SWAP, oldAbUnion, newAbUnion, POKE_AI_AFLAG_HIGH_VALUE_SWAP, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_TATSUGIRI, oldAbUnion, newAbUnion, POKE_AI_AFLAG_COMMANDER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_ANTI_FLINCH_TAUNT, oldAbUnion, newAbUnion,
+			POKE_AI_AFLAG_ANTI_FLINCH | POKE_AI_AFLAG_ANTI_TAUNT, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_PRIORITY_BLOCKER, oldAbUnion, newAbUnion,
+			POKE_AI_AFLAG_PRIORITY_BLOCK | POKE_AI_AFLAG_PTERR_SETTER, false);
+		SyncAbilityRoleFlag(&outMeta->roleFlags, POKE_AI_RFLAG_DEFIANT_COMPETITIVE, oldAbUnion, newAbUnion,
+			POKE_AI_AFLAG_DEFIANT_COMPETITIVE, false);
+
+		int32_t supDelta = 0;
+		int32_t disDelta = 0;
+		if ((newAbUnion & POKE_AI_AFLAG_INTIMIDATE) && !(oldAbUnion & POKE_AI_AFLAG_INTIMIDATE)) {
+			supDelta += 25;
+			disDelta += 35;
+		} else if ((oldAbUnion & POKE_AI_AFLAG_INTIMIDATE) && !(newAbUnion & POKE_AI_AFLAG_INTIMIDATE)) {
+			supDelta -= 25;
+			disDelta -= 35;
+		}
+		if ((newAbUnion & POKE_AI_AFLAG_PRANKSTER) && !(oldAbUnion & POKE_AI_AFLAG_PRANKSTER)) {
+			supDelta += 35;
+			disDelta += 25;
+			if (outMeta->roleScores[POKE_AI_RS_TW_SCORE] > 0u && outMeta->roleScores[POKE_AI_RS_TW_SCORE] < 95u) {
+				outMeta->roleScores[POKE_AI_RS_TW_SCORE] = 95u;
+			}
+		} else if ((oldAbUnion & POKE_AI_AFLAG_PRANKSTER) && !(newAbUnion & POKE_AI_AFLAG_PRANKSTER)) {
+			supDelta -= 35;
+			disDelta -= 25;
+		}
+		if ((newAbUnion & POKE_AI_AFLAG_SHADOW_TRAP) && !(oldAbUnion & POKE_AI_AFLAG_SHADOW_TRAP)) {
+			disDelta += 30;
+		} else if ((oldAbUnion & POKE_AI_AFLAG_SHADOW_TRAP) && !(newAbUnion & POKE_AI_AFLAG_SHADOW_TRAP)) {
+			disDelta -= 30;
+		}
+		outMeta->roleScores[POKE_AI_RS_SUPPORT] = (uint8_t) ClampI32((int32_t) outMeta->roleScores[POKE_AI_RS_SUPPORT] + supDelta, 0, 100);
+		outMeta->roleScores[POKE_AI_RS_DISRUPT] = (uint8_t) ClampI32((int32_t) outMeta->roleScores[POKE_AI_RS_DISRUPT] + disDelta, 0, 100);
+	}
+
+	/* Refresh purely stat-derived wall/TR-sweeper role flags and item affinity flags. */
+	uint8_t oldPhysBulk = baseSp->roleScores[POKE_AI_RS_PHYS_BULK];
+	uint8_t oldSpecBulk = baseSp->roleScores[POKE_AI_RS_SPEC_BULK];
+	if (outMeta->roleScores[POKE_AI_RS_PHYS_BULK] >= 65u && outMeta->roleScores[POKE_AI_RS_SPEC_BULK] >= 65u) {
+		outMeta->roleFlags |= POKE_AI_RFLAG_WALL_BULKY;
+	} else if (oldPhysBulk >= 65u && oldSpecBulk >= 65u) {
+		outMeta->roleFlags &= ~POKE_AI_RFLAG_WALL_BULKY;
+	}
+
+	int32_t maxOff = (atk >= spa) ? atk : spa;
+	if (spe <= 60 && maxOff >= 95) {
+		outMeta->roleFlags |= POKE_AI_RFLAG_TR_SWEEPER;
+	} else {
+		outMeta->roleFlags &= ~POKE_AI_RFLAG_TR_SWEEPER;
+	}
+
+	int32_t bulkSum = hp + dfn + spd;
+	uint32_t iaff = outMeta->itemAffFlags;
+	const uint32_t kStatItemAffMask =
+		POKE_AI_IFLAG_EVIOLITE | POKE_AI_IFLAG_FOCUS_SASH | POKE_AI_IFLAG_CHOICE_SCARF
+		| POKE_AI_IFLAG_CHOICE_BAND | POKE_AI_IFLAG_CHOICE_SPECS | POKE_AI_IFLAG_ASSAULT_VEST
+		| POKE_AI_IFLAG_CLEAR_AMULET | POKE_AI_IFLAG_LIFE_ORB;
+	iaff &= ~kStatItemAffMask;
+	if (outMeta->canEvolve && bulkSum >= 180) iaff |= POKE_AI_IFLAG_EVIOLITE;
+	if (maxOff >= 95 && spe >= 95 && bulkSum <= 215) iaff |= POKE_AI_IFLAG_FOCUS_SASH;
+	if (maxOff >= 95 && spe >= 75 && spe <= 110) iaff |= POKE_AI_IFLAG_CHOICE_SCARF;
+	if (atk >= 110 && atk >= spa + 20) iaff |= POKE_AI_IFLAG_CHOICE_BAND;
+	if (spa >= 110 && spa >= atk + 20) iaff |= POKE_AI_IFLAG_CHOICE_SPECS;
+	if (bulkSum >= 250 && maxOff >= 85 && outMeta->roleScores[POKE_AI_RS_SUPPORT] < 50u) iaff |= POKE_AI_IFLAG_ASSAULT_VEST;
+	if (atk >= 100 && !(newAbUnion & POKE_AI_AFLAG_CLEAR_BODY_LIKE)) iaff |= POKE_AI_IFLAG_CLEAR_AMULET;
+	if (maxOff >= 105) iaff |= POKE_AI_IFLAG_LIFE_ORB;
+	outMeta->itemAffFlags = iaff;
+}
+
+/*
+ * Loads optional balance_species.tsv into sparse db->balanceSpeciesIdx/Pool arrays.
+ * Missing files return true with count 0 so vanilla bundles keep working seamlessly.
+ *
+ * Args:
+ *   db: Database already populated with base species[], abilities[], and meta_overrides.tsv.
+ *   path: Path to balance_species.tsv emitted by gen_balance.py --out-tsv-dir.
+ *   syms: Optional temporary ability symbol lookup array from LoadAbilitySymbols.
+ *   symCount: Number of valid entries in syms.
+ * Returns:
+ *   true on clean load or absent file; false only on heap allocation failure.
+ * Preconditions:
+ *   db != NULL && db->species != NULL && db->abilities != NULL && path != NULL.
+ * Postconditions:
+ *   Populates statsOnlyMeta, abilitiesOnlyMeta, and fullBalanceMeta for each valid override row.
+ * Edge cases:
+ *   Header row ("species_id\t...") and comments are skipped; unknown species IDs are ignored.
+ *   Unresolved ABILITY_* symbols fall back to KEEP (0xFFFF) with a single stderr warning.
+ */
+static bool LoadBalanceSpeciesOverrides(
+	struct PoketopiaAiDatabase* db,
+	const char* path,
+	const struct AbilitySymbolEntry* syms,
+	size_t symCount) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return true;
+	}
+
+	/* Pass 1: count candidate data rows to size the compact pool exactly. */
+	char line[512];
+	size_t cap = 0u;
+	while (fgets(line, sizeof(line), fp)) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#' || strncmp(line, "species_id\t", 11) == 0) {
+			continue;
+		}
+		cap++;
+	}
+	if (cap == 0u) {
+		fclose(fp);
+		return true;
+	}
+
+	uint16_t* idxMap = calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(*idxMap));
+	struct PoketopiaAiBalanceSpeciesOverride* pool = calloc(cap, sizeof(*pool));
+	if (!idxMap || !pool) {
+		free(idxMap);
+		free(pool);
+		fclose(fp);
+		return false;
+	}
+
+	/* Pass 2: parse exact gen_balance.py schema (13 tab-separated columns). */
+	rewind(fp);
+	uint16_t count = 0u;
+	bool warnedUnresolved = false;
+	while (fgets(line, sizeof(line), fp) && count < cap) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#' || strncmp(line, "species_id\t", 11) == 0) {
+			continue;
+		}
+		char* cols[13];
+		if (SplitTsvFields(line, cols, 13u) != 13u) {
+			continue;
+		}
+		long sid = -1;
+		if (!ParseDecimalInt(cols[0], &sid) || sid <= 0 || sid >= (long) POKE_AI_MAX_SPECIES_CAP) {
+			continue;
+		}
+		if (!db->species[sid].valid) {
+			continue;
+		}
+
+		struct PoketopiaAiBalanceSpeciesOverride* ov = &pool[count];
+		ov->valid = 1u;
+		for (int st = 0; st < 6; ++st) {
+			long v = 0;
+			if (ParseDecimalInt(cols[2 + st], &v) && v > 0 && v <= 255) {
+				ov->baseStats[st] = (uint8_t) v;
+			}
+		}
+		ov->type1 = ParseTypeSymbol(cols[8]);
+		ov->type2 = ParseTypeSymbol(cols[9]);
+		for (int a = 0; a < 3; ++a) {
+			bool unresolved = false;
+			ov->abilities[a] = ParseAbilitySymbol(cols[10 + a], syms, symCount, &unresolved);
+			if (unresolved && !warnedUnresolved) {
+				fprintf(stderr, "poketopia_ai_select: unresolved ability symbol '%s' (is abilities_symbols.tsv present?)\n", cols[10 + a]);
+				warnedUnresolved = true;
+			}
+		}
+
+		const struct PoketopiaAiSpeciesMeta* baseSp = &db->species[sid];
+		BuildBalanceSpeciesMetaView(db, baseSp, ov, true, false, &ov->statsOnlyMeta);
+		BuildBalanceSpeciesMetaView(db, baseSp, ov, false, true, &ov->abilitiesOnlyMeta);
+		BuildBalanceSpeciesMetaView(db, baseSp, ov, true, true, &ov->fullBalanceMeta);
+
+		/* Store 1-based pool index so zero indicates no override. */
+		count++;
+		idxMap[sid] = count;
+	}
+	fclose(fp);
+
+	if (count == 0u) {
+		free(idxMap);
+		free(pool);
+		return true;
+	}
+	db->balanceSpeciesIdx = idxMap;
+	db->balanceSpeciesPool = pool;
+	db->balanceSpeciesCount = count;
+	/* Sparse tables populated cleanly. */
+	return true;
+}
+
+/*
+ * Loads optional balance_moves.tsv into sparse db->balanceMoveIdx/Pool arrays.
+ * Missing files return true with count 0 so vanilla bundles keep working seamlessly.
+ *
+ * Args:
+ *   db: Database already populated with base moves[].
+ *   path: Path to balance_moves.tsv emitted by gen_balance.py --out-tsv-dir.
+ * Returns:
+ *   true on clean load or absent file; false only on heap allocation failure.
+ * Preconditions:
+ *   db != NULL && db->moves != NULL && path != NULL.
+ * Postconditions:
+ *   Each overridden move merges flagged fields (decimal bitmask) and reconciles
+ *   POKE_AI_MFLAG_PRIORITY_ATK and POKE_AI_MFLAG_SPREAD_ATK.
+ * Edge cases:
+ *   Header row ("move_id\t...") and comments are skipped; flags are parsed as base-10 decimal
+ *   matching gen_balance.py write_host_tsvs().
+ */
+static bool LoadBalanceMoveOverrides(struct PoketopiaAiDatabase* db, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return true;
+	}
+
+	/* Pass 1: count candidate data rows for exact pool allocation. */
+	char line[256];
+	size_t cap = 0u;
+	while (fgets(line, sizeof(line), fp)) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#' || strncmp(line, "move_id\t", 8) == 0) {
+			continue;
+		}
+		cap++;
+	}
+	if (cap == 0u) {
+		fclose(fp);
+		return true;
+	}
+
+	uint16_t* idxMap = calloc(POKE_AI_MAX_MOVES_CAP, sizeof(*idxMap));
+	struct PoketopiaAiMoveMeta* pool = calloc(cap, sizeof(*pool));
+	if (!idxMap || !pool) {
+		free(idxMap);
+		free(pool);
+		fclose(fp);
+		return false;
+	}
+
+	/* Pass 2: parse exact gen_balance.py schema (8 tab-separated columns; decimal flags). */
+	rewind(fp);
+	uint16_t count = 0u;
+	while (fgets(line, sizeof(line), fp) && count < cap) {
+		StripLineEnding(line);
+		if (line[0] == '\0' || line[0] == '#' || strncmp(line, "move_id\t", 8) == 0) {
+			continue;
+		}
+		char* cols[8];
+		if (SplitTsvFields(line, cols, 8u) != 8u) {
+			continue;
+		}
+		long mid = -1;
+		long power = 0;
+		long acc = 0;
+		long prio = 0;
+		long flagsRaw = 0;
+		if (!ParseDecimalInt(cols[0], &mid) || mid <= 0 || mid >= (long) POKE_AI_MAX_MOVES_CAP) {
+			continue;
+		}
+		if (!db->moves[mid].valid) {
+			continue;
+		}
+		if (!ParseDecimalInt(cols[2], &power) || !ParseDecimalInt(cols[3], &acc)
+			|| !ParseDecimalInt(cols[6], &prio) || !ParseDecimalInt(cols[7], &flagsRaw)) {
+			continue;
+		}
+
+		uint32_t flags = (uint32_t) flagsRaw;
+		struct PoketopiaAiMoveMeta mv = db->moves[mid];
+		if (flags & BALANCE_MOVE_FLAG_POWER) {
+			mv.power = (uint8_t) ClampI32((int32_t) power, 0, 255);
+		}
+		if (flags & BALANCE_MOVE_FLAG_ACCURACY) {
+			mv.accuracy = (uint8_t) ClampI32((int32_t) acc, 0, 100);
+		}
+		if (flags & BALANCE_MOVE_FLAG_TYPE) {
+			uint8_t parsedType = ParseTypeSymbol(cols[5]);
+			if (parsedType != T_NONE) {
+				mv.type = parsedType;
+			}
+		}
+		if (flags & BALANCE_MOVE_FLAG_PRIORITY) {
+			mv.priority = (int8_t) ClampI32((int32_t) prio, -7, 7);
+		}
+
+		/* Keep PRIORITY_ATK and SPREAD_ATK flags coherent with overridden priority/power. */
+		if (mv.category != POKE_AI_CAT_STATUS && mv.power > 0u && mv.priority >= 1
+			&& !(mv.flags & POKE_AI_MFLAG_FAKE_OUT)) {
+			mv.flags |= POKE_AI_MFLAG_PRIORITY_ATK;
+		} else {
+			mv.flags &= ~POKE_AI_MFLAG_PRIORITY_ATK;
+		}
+		if (flags & BALANCE_MOVE_FLAG_POWER) {
+			if (mv.category != POKE_AI_CAT_STATUS && mv.power >= 55u
+				&& (mv.targetKind == POKE_AI_MTARGET_ALL_FOES || mv.targetKind == POKE_AI_MTARGET_FOES_AND_ALLY)) {
+				mv.flags |= POKE_AI_MFLAG_SPREAD_ATK;
+			} else {
+				mv.flags &= ~POKE_AI_MFLAG_SPREAD_ATK;
+			}
+		}
+
+		pool[count] = mv;
+		/* Store 1-based pool index so zero indicates no override. */
+		count++;
+		idxMap[mid] = count;
+	}
+	fclose(fp);
+
+	if (count == 0u) {
+		free(idxMap);
+		free(pool);
+		return true;
+	}
+	db->balanceMoveIdx = idxMap;
+	db->balanceMovePool = pool;
+	db->balanceMoveCount = count;
+	/* Sparse move table populated cleanly. */
+	return true;
+}
+
 bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bool loadOverrides) {
 	/* Guard: require valid destination and assets directory path. */
 	if (!db || !assetsDir || !assetsDir[0]) {
@@ -527,6 +1273,22 @@ bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bo
 	snprintf(path, sizeof(path), "%s/weights_config.tsv", assetsDir);
 	LoadWeightsConfig(db, path);
 
+	/* Load optional balance overlays AFTER meta_overrides.tsv so precomputed views retain meta* fields. */
+	struct AbilitySymbolEntry* abSyms = NULL;
+	snprintf(path, sizeof(path), "%s/abilities_symbols.tsv", assetsDir);
+	size_t abSymCount = LoadAbilitySymbols(path, &abSyms);
+
+	snprintf(path, sizeof(path), "%s/balance_species.tsv", assetsDir);
+	bool balSpOk = LoadBalanceSpeciesOverrides(db, path, abSyms, abSymCount);
+	free(abSyms);
+
+	snprintf(path, sizeof(path), "%s/balance_moves.tsv", assetsDir);
+	bool balMvOk = LoadBalanceMoveOverrides(db, path);
+	if (!balSpOk || !balMvOk) {
+		PoketopiaAiDbDeinit(db);
+		return false;
+	}
+
 	db->loaded = true;
 	return true;
 }
@@ -540,6 +1302,10 @@ void PoketopiaAiDbDeinit(struct PoketopiaAiDatabase* db) {
 	free(db->items);
 	free(db->species);
 	free(db->gmax);
+	free(db->balanceSpeciesIdx);
+	free(db->balanceSpeciesPool);
+	free(db->balanceMoveIdx);
+	free(db->balanceMovePool);
 	memset(db, 0, sizeof(*db));
 }
 
@@ -650,6 +1416,7 @@ struct RosterContext {
 	uint8_t pickCount;
 	bool isDoubles;
 	uint8_t effGimmickMask; /* Resolved POKE_AI_GIMMICK_* bitmask (0x3E when legacy 0x00) */
+	uint8_t balanceModeMask; /* POKE_AI_BALANCE_MASK_* bitmask (0 = vanilla) */
 	uint8_t oppPrimaryMegaIdx;
 	uint8_t oppPrimaryDmaxIdx;
 	uint8_t oppPrimaryTeraIdx;
@@ -746,18 +1513,83 @@ static int32_t ComputeSelfBaseQuality(
 	return (effOff / 3) + (effBulk / 4) + (effSpe / 4) + bstTier;
 }
 
-static const struct PoketopiaAiSpeciesMeta* GetSpeciesMeta(const struct PoketopiaAiDatabase* db, uint16_t species) {
+/*
+ * Returns species metadata for the active balanceModeMask in O(1) without mutating db.
+ *
+ * Args:
+ *   db: Loaded AI database.
+ *   balanceModeMask: POKE_AI_BALANCE_MASK_* bitmask (0 returns vanilla metadata).
+ *   species: Numeric species ID.
+ * Returns:
+ *   Pointer to valid metadata view, or NULL when species is 0, out of range, or invalid.
+ * Preconditions:
+ *   db != NULL && db->species != NULL.
+ * Postconditions:
+ *   Returned pointer remains valid until PoketopiaAiDbDeinit(db).
+ * Edge cases:
+ *   When balance TSVs were absent at init, falls back to vanilla db->species[species].
+ */
+static const struct PoketopiaAiSpeciesMeta* GetSpeciesMetaForMask(
+	const struct PoketopiaAiDatabase* db,
+	uint8_t balanceModeMask,
+	uint16_t species) {
+	/* Guard: invalid or missing species returns NULL. */
 	if (species == 0 || species >= POKE_AI_MAX_SPECIES_CAP || !db->species[species].valid) {
 		return NULL;
 	}
-	return &db->species[species];
+	uint8_t effMask = balanceModeMask & (POKE_AI_BALANCE_MASK_STATS_TYPES | POKE_AI_BALANCE_MASK_ABILITIES);
+	if (effMask == 0u || !db->balanceSpeciesIdx || !db->balanceSpeciesPool) {
+		return &db->species[species];
+	}
+	uint16_t slot = db->balanceSpeciesIdx[species];
+	if (slot == 0u || slot > db->balanceSpeciesCount) {
+		return &db->species[species];
+	}
+	const struct PoketopiaAiBalanceSpeciesOverride* ov = &db->balanceSpeciesPool[slot - 1u];
+	/* Select precomputed overlay matching STATS_TYPES and/or ABILITIES bits. */
+	if (effMask == (POKE_AI_BALANCE_MASK_STATS_TYPES | POKE_AI_BALANCE_MASK_ABILITIES)) {
+		return &ov->fullBalanceMeta;
+	}
+	if (effMask & POKE_AI_BALANCE_MASK_STATS_TYPES) {
+		return &ov->statsOnlyMeta;
+	}
+	/* Only ABILITIES bit is active. */
+	return &ov->abilitiesOnlyMeta;
 }
 
-static const struct PoketopiaAiMoveMeta* GetMoveMeta(const struct PoketopiaAiDatabase* db, uint16_t move) {
+/*
+ * Returns move metadata for the active balanceModeMask in O(1) without mutating db.
+ *
+ * Args:
+ *   db: Loaded AI database.
+ *   balanceModeMask: POKE_AI_BALANCE_MASK_* bitmask (POKE_AI_BALANCE_MASK_MOVES selects override).
+ *   move: Numeric move ID.
+ * Returns:
+ *   Pointer to valid move metadata, or NULL when move is 0, out of range, or invalid.
+ * Preconditions:
+ *   db != NULL && db->moves != NULL.
+ * Postconditions:
+ *   Returned pointer remains valid until PoketopiaAiDbDeinit(db).
+ * Edge cases:
+ *   When balance_moves.tsv was absent or MOVES bit is clear, returns vanilla db->moves[move].
+ */
+static const struct PoketopiaAiMoveMeta* GetMoveMetaForMask(
+	const struct PoketopiaAiDatabase* db,
+	uint8_t balanceModeMask,
+	uint16_t move) {
+	/* Guard: invalid or missing move returns NULL. */
 	if (move == 0 || move >= POKE_AI_MAX_MOVES_CAP || !db->moves[move].valid) {
 		return NULL;
 	}
-	return &db->moves[move];
+	if (!(balanceModeMask & POKE_AI_BALANCE_MASK_MOVES) || !db->balanceMoveIdx || !db->balanceMovePool) {
+		return &db->moves[move];
+	}
+	uint16_t slot = db->balanceMoveIdx[move];
+	if (slot == 0u || slot > db->balanceMoveCount) {
+		return &db->moves[move];
+	}
+	/* Return pre-merged balanced move metadata entry. */
+	return &db->balanceMovePool[slot - 1u];
 }
 
 static const struct PoketopiaAiAbilityMeta* GetAbilityMeta(const struct PoketopiaAiDatabase* db, uint16_t ability) {
@@ -943,7 +1775,7 @@ static int32_t BestSelfAttackPct(
 
 	int32_t best = 0;
 	for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-		const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(ctx->db, s->moves[m]);
+		const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, s->moves[m]);
 		if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS) {
 			continue;
 		}
@@ -1007,7 +1839,7 @@ static int32_t BestOppPublicAttackPct(
 
 	/* First evaluate representative moves if provided by meta_overrides.tsv. */
 	for (uint8_t m = 0; m < o->projMoveCount; ++m) {
-		const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(ctx->db, o->projMoves[m]);
+		const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, o->projMoves[m]);
 		if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS) {
 			continue;
 		}
@@ -1087,7 +1919,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		if (src->species == 0) {
 			continue;
 		}
-		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMeta(db, src->species);
+		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, src->species);
 		dst->valid = true;
 		dst->species = src->species;
 		dst->teraType = src->teraType;
@@ -1120,7 +1952,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 
 		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
 			dst->moves[m] = src->moves[m];
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(db, src->moves[m]);
+			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, src->moves[m]);
 			if (!mm) {
 				continue;
 			}
@@ -1140,7 +1972,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		dst->gimmickFlags = src->gimmickFlags;
 		bool hasFlyingAtk = false;
 		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(db, dst->moves[m]);
+			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, dst->moves[m]);
 			if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS && mm->type == T_FLYING) {
 				hasFlyingAtk = true;
 			}
@@ -1170,7 +2002,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					match = true;
 				}
 				if (match) {
-					const struct PoketopiaAiSpeciesMeta* candSp = GetSpeciesMeta(db, fm->targetSpecies);
+					const struct PoketopiaAiSpeciesMeta* candSp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, fm->targetSpecies);
 					if (candSp) {
 						matchedForm = fm;
 						targetSp = candSp;
@@ -1346,7 +2178,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				if ((b->itemFlags & POKE_AI_IFLAG_WEAKNESS_POLICY) || (b->abilityFlags & POKE_AI_AFLAG_STEAM_ENGINE)) {
 					int32_t bestWp = 0;
 					for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-						const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(db, a->moves[m]);
+						const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, a->moves[m]);
 						if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS || (mm->flags & POKE_AI_MFLAG_FAKE_OUT)) {
 							continue;
 						}
@@ -1435,7 +2267,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				/* 14. Ally-hitting Spread Move (EQ/Surf/Discharge) + Telepathy / Type Immunity (or anti-synergy). */
 				if (a->moveFlags & POKE_AI_MFLAG_HITS_ALLY) {
 					for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-						const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(db, a->moves[m]);
+						const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, a->moves[m]);
 						if (!mm || !(mm->flags & POKE_AI_MFLAG_HITS_ALLY) || mm->power < 55u) {
 							continue;
 						}
@@ -1736,7 +2568,7 @@ static void InferOpponentContextualAbilities(struct RosterContext* ctx) {
 	for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
 		struct OppMonProfile* o = &ctx->opp[i];
 		if (!o->valid) continue;
-		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMeta(db, o->species);
+		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
 		if (!sp) continue;
 
 		/* Deduplicate non-zero legal abilities preserving slot order for deterministic ties. */
@@ -1848,7 +2680,7 @@ static void AnalyzeOpponentGimmickDeltas(struct RosterContext* ctx) {
 		for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
 			struct OppMonProfile* o = &ctx->opp[i];
 			if (!o->valid || o->typeHidden) continue;
-			const struct PoketopiaAiSpeciesMeta* baseSp = GetSpeciesMeta(db, o->species);
+			const struct PoketopiaAiSpeciesMeta* baseSp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
 			if (!baseSp) continue;
 
 			int32_t baseBst = 0;
@@ -1870,7 +2702,7 @@ static void AnalyzeOpponentGimmickDeltas(struct RosterContext* ctx) {
 					&& fm->kind != POKE_AI_FORM_PRIMAL) {
 					continue;
 				}
-				const struct PoketopiaAiSpeciesMeta* tSp = GetSpeciesMeta(db, fm->targetSpecies);
+				const struct PoketopiaAiSpeciesMeta* tSp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, fm->targetSpecies);
 				if (!tSp) continue;
 
 				uint16_t mAtk = (uint16_t) ClampI32((int32_t) o->estAtk + ((int32_t) tSp->baseStats[1] - (int32_t) baseSp->baseStats[1]), 1, 999);
@@ -2120,7 +2952,7 @@ static void DeduceOpponentTeraTypes(struct RosterContext* ctx) {
 		if (sm->type2 > T_NONE && sm->type2 < POKE_AI_NUM_TYPES) selfHasAtkType[sm->type2] = 1u;
 		if (sm->moveFlags & POKE_AI_MFLAG_SLEEP) selfHasSleep = true;
 		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(db, sm->moves[m]);
+			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, sm->moves[m]);
 			if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS
 				&& mm->type > T_NONE && mm->type < POKE_AI_NUM_TYPES) {
 				selfHasAtkType[mm->type] = 1u;
@@ -2147,7 +2979,7 @@ static void DeduceOpponentTeraTypes(struct RosterContext* ctx) {
 	for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
 		struct OppMonProfile* o = &ctx->opp[i];
 		if (!o->valid || o->typeHidden) continue;
-		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMeta(db, o->species);
+		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
 
 		uint8_t top1T = 0u, top2T = 0u;
 		int32_t top1S = INT32_MIN, top2S = INT32_MIN;
@@ -2248,7 +3080,7 @@ static void AnalyzeOpponentParty(struct RosterContext* ctx) {
 		if (src->species == 0) {
 			continue;
 		}
-		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMeta(db, src->species);
+		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, src->species);
 		dst->valid = true;
 		dst->species = src->species;
 		dst->typeHidden = (src->typeDisplayPolicy == POKE_AI_POLICY_HIDDEN);
@@ -2956,7 +3788,7 @@ static int32_t CalcSelfTeraValue(
 	/* Offensive Tera STAB boost + weather/terrain amplification. */
 	bool hasTeraMove = false;
 	for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-		const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(ctx->db, sm->moves[m]);
+		const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, sm->moves[m]);
 		if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS && mm->type == tt) {
 			hasTeraMove = true;
 			break;
@@ -3267,7 +4099,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 			if (om->type2 < POKE_AI_NUM_TYPES) oppAttackTypeSeen[om->type2] = 1u;
 		}
 		for (uint8_t m = 0; m < om->projMoveCount; ++m) {
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(ctx->db, om->projMoves[m]);
+			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, om->projMoves[m]);
 			if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS && mm->type < POKE_AI_NUM_TYPES) {
 				oppAttackTypeSeen[mm->type] = 1u;
 			}
@@ -3700,7 +4532,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 			oppHasParaUser = true;
 		}
 		for (uint8_t m = 0; m < om->projMoveCount; ++m) {
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMeta(ctx->db, om->projMoves[m]);
+			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, om->projMoves[m]);
 			if (!mm) continue;
 			if (mm->flags & POKE_AI_MFLAG_BURN) oppHasBurnUser = true;
 			if (mm->category == POKE_AI_CAT_STATUS && mm->type == T_ELECTRIC) oppHasParaUser = true;
@@ -3828,6 +4660,7 @@ bool PoketopiaAiSelectTeam(
 	ctx.effGimmickMask = (req->allowedGimmickMask & POKE_AI_GIMMICK_MASK_EXPLICIT)
 		? (req->allowedGimmickMask & POKE_AI_GIMMICK_ALL)
 		: POKE_AI_GIMMICK_ALL;
+	ctx.balanceModeMask = req->balanceModeMask;
 	ctx.oppPrimaryMegaIdx = POKE_AI_SLOT_NONE;
 	ctx.oppPrimaryDmaxIdx = POKE_AI_SLOT_NONE;
 	ctx.oppPrimaryTeraIdx = POKE_AI_SLOT_NONE;

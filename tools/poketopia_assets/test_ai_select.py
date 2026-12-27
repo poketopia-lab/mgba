@@ -10,9 +10,12 @@ Minor Rain), team-level type complement, hidden-type privacy, and size edge case
 
 from __future__ import annotations
 
+import argparse
 import json
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from ai_meta_gen import find_cpp, parse_enum_values, run_cpp
@@ -70,6 +73,7 @@ def run_scenario(
     hint: int = 0,
     ace: int = 0,
     gimmicks: int = 0,
+    balance_mask: int = 0,
     self_tera: list[str] | None = None,
     self_gflags: list[int] | None = None,
 ) -> dict:
@@ -82,6 +86,8 @@ def run_scenario(
     ]
     if gimmicks != 0:
         lines.append(f"GIMMICKS {gimmicks:x}")
+    if balance_mask != 0:
+        lines.append(f"BALANCE_MASK 0x{balance_mask:x}")
     for i, (sp, item, ab, moves, stats) in enumerate(self_mons):
         mids = [env[m] for m in moves]
         while len(mids) < 4:
@@ -112,8 +118,13 @@ def format_names(indices: list[int], mons: list) -> str:
 
 def main() -> int:
     mgba_root = Path(__file__).resolve().parents[2]
-    emerald_root = mgba_root.parent / "emerald-poketopia"
-    assets_dir = mgba_root / "build" / "poketopia_assets"
+    parser = argparse.ArgumentParser(description="Verify poketopia_ai_select.c competitive scenarios.")
+    parser.add_argument("--assets", type=Path, default=mgba_root / "build" / "poketopia_assets")
+    parser.add_argument("--emerald-root", type=Path, default=mgba_root.parent / "emerald-poketopia")
+    args = parser.parse_args()
+
+    emerald_root = args.emerald_root.resolve()
+    assets_dir = args.assets.resolve()
 
     cli_bin = build_cli(mgba_root)
     env = load_rom_enums(emerald_root)
@@ -1175,6 +1186,199 @@ def main() -> int:
         f"dbl_on={format_names(r29_dbl_on['outIndices'], self_gmax_veil)} "
         f"sgl_on={format_names(r29_sgl_on['outIndices'], self_gmax_veil)} "
         f"dbl_off={format_names(r29_dbl_off['outIndices'], self_gmax_veil)}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 30. Balance Mode (0x0F): buffed minor species, abilities & synergy
+    # -----------------------------------------------------------------------
+    opp_bal_buff = [
+        ("SPECIES_CHERRIM_OVERCAST", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_VENUSAUR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_CALYREX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GOGOAT", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_LEDIAN", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MINUN", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r30_van = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x00,
+    )
+    r30_bal = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x0F,
+    )
+    check(
+        "30. Balance Mode 0x0F boosts Ledian, sets Drought/GrassySurge/Prankster, detects Weather+Terrain",
+        r30_bal["oppPrimaryAbility"][0] == env["ABILITY_DROUGHT"]
+        and r30_van["oppPrimaryAbility"][0] != env["ABILITY_DROUGHT"]
+        and r30_bal["oppPrimaryAbility"][2] == env["ABILITY_GRASSY_SURGE"]
+        and r30_van["oppPrimaryAbility"][2] != env["ABILITY_GRASSY_SURGE"]
+        and r30_bal["oppPrimaryAbility"][5] == env["ABILITY_PRANKSTER"]
+        and r30_van["oppPrimaryAbility"][5] != env["ABILITY_PRANKSTER"]
+        and "Weather" not in r30_van["detectedOppCombo"]
+        and "Weather" in r30_bal["detectedOppCombo"]
+        and "Terrain" not in r30_van["detectedOppCombo"]
+        and "Terrain" in r30_bal["detectedOppCombo"]
+        and r30_bal["oppContextThreat"][4] > r30_van["oppContextThreat"][4] + 15,
+        f"cherrim_ab={r30_van['oppPrimaryAbility'][0]}->{r30_bal['oppPrimaryAbility'][0]} "
+        f"calyrex_ab={r30_van['oppPrimaryAbility'][2]}->{r30_bal['oppPrimaryAbility'][2]} "
+        f"minun_ab={r30_van['oppPrimaryAbility'][5]}->{r30_bal['oppPrimaryAbility'][5]} "
+        f"oppCombo={r30_van['detectedOppCombo']}->{r30_bal['detectedOppCombo']} "
+        f"ledian_threat={r30_van['oppContextThreat'][4]}->{r30_bal['oppContextThreat'][4]}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 31. Balance Mode (0x0F): nerfed Paradox threat drops cleanly
+    # -----------------------------------------------------------------------
+    opp_bal_nerf = [
+        ("SPECIES_FLUTTER_MANE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r31_van = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_nerf, no_overrides=True, balance_mask=0x00,
+    )
+    r31_bal = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_bal_nerf, no_overrides=True, balance_mask=0x0F,
+    )
+    check(
+        "31. Balance Mode 0x0F lowers Flutter Mane oppContextThreat",
+        r31_bal["oppContextThreat"][0] < r31_van["oppContextThreat"][0],
+        f"flutter_threat={r31_van['oppContextThreat'][0]}->{r31_bal['oppContextThreat'][0]}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 32. Balance Mode (0x08): move overrides (Rock Smash +1 prio/60 BP, Cut Grass/70 BP)
+    # -----------------------------------------------------------------------
+    self_rock_smash = [
+        ("SPECIES_MACHAMP", "ITEM_LEFTOVERS", "ABILITY_NO_GUARD",
+         ["MOVE_ROCK_SMASH", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (197, 165, 100, 76, 105, 75)),
+    ]
+    opp_fast_rock = [
+        ("SPECIES_TYRANITAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_JOLTEON", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r32a_van = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_rock_smash, opp_mons=opp_fast_rock, no_overrides=True, balance_mask=0x00,
+    )
+    r32a_bal = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_rock_smash, opp_mons=opp_fast_rock, no_overrides=True, balance_mask=0x08,
+    )
+    self_cut = [
+        ("SPECIES_SCEPTILE", "ITEM_LEFTOVERS", "ABILITY_OVERGROW",
+         ["MOVE_CUT", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (145, 105, 85, 125, 105, 140)),
+    ]
+    opp_water_ground = [
+        ("SPECIES_SWAMPERT", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r32b_van = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_cut, opp_mons=opp_water_ground, no_overrides=True, balance_mask=0x00,
+    )
+    r32b_bal = run_scenario(
+        cli_bin, assets_dir, env, fmt="singles", pick=1,
+        self_mons=self_cut, opp_mons=opp_water_ground, no_overrides=True, balance_mask=0x08,
+    )
+    check(
+        "32. Balance Mode 0x08 applies Rock Smash (+1 prio/60 BP) & Cut (Grass/70 BP) overrides",
+        r32a_bal["topSelfPlans"][0]["lead"] > r32a_van["topSelfPlans"][0]["lead"]
+        and r32a_bal["topSelfPlans"][0]["final"] > r32a_van["topSelfPlans"][0]["final"]
+        and r32b_bal["topSelfPlans"][0]["offense"] > r32b_van["topSelfPlans"][0]["offense"]
+        and r32b_bal["topSelfPlans"][0]["lead"] > r32b_van["topSelfPlans"][0]["lead"],
+        f"rock_smash_lead={r32a_van['topSelfPlans'][0]['lead']}->{r32a_bal['topSelfPlans'][0]['lead']} "
+        f"final={r32a_van['topSelfPlans'][0]['final']}->{r32a_bal['topSelfPlans'][0]['final']} "
+        f"cut_off={r32b_van['topSelfPlans'][0]['offense']}->{r32b_bal['topSelfPlans'][0]['offense']} "
+        f"cut_lead={r32b_van['topSelfPlans'][0]['lead']}->{r32b_bal['topSelfPlans'][0]['lead']}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 33. Balance Mode bit isolation: 0x01 (STATS_TYPES only) vs 0x02 (ABILITIES only)
+    # -----------------------------------------------------------------------
+    opp_iso_ab = [
+        ("SPECIES_CHERRIM_OVERCAST", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_CALYREX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    opp_iso_st = [
+        ("SPECIES_IRON_BUNDLE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_DRAGONITE", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_INCINEROAR", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_RILLABOOM", "TYPE_NONE", "TYPE_NONE", 0),
+    ]
+    r33_ab0 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_iso_ab, no_overrides=True, balance_mask=0x00,
+    )
+    r33_ab1 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_iso_ab, no_overrides=True, balance_mask=0x01,
+    )
+    r33_ab2 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_iso_ab, no_overrides=True, balance_mask=0x02,
+    )
+    r33_st0 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_iso_st, no_overrides=True, balance_mask=0x00,
+    )
+    r33_st1 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_iso_st, no_overrides=True, balance_mask=0x01,
+    )
+    r33_st2 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_iso_st, no_overrides=True, balance_mask=0x02,
+    )
+    r33_st3 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_elterra, opp_mons=opp_iso_st, no_overrides=True, balance_mask=0x03,
+    )
+    check(
+        "33. Balance mask bit isolation (0x01 stats/types only vs 0x02 abilities only vs 0x03 both)",
+        r33_st1["oppContextThreat"][0] < r33_st0["oppContextThreat"][0]
+        and r33_st2["oppContextThreat"][0] == r33_st0["oppContextThreat"][0]
+        and r33_st3["oppContextThreat"][0] == r33_st1["oppContextThreat"][0]
+        and r33_ab1["oppPrimaryAbility"][0] == r33_ab0["oppPrimaryAbility"][0]
+        and r33_ab1["oppPrimaryAbility"][1] == r33_ab0["oppPrimaryAbility"][1]
+        and r33_ab2["oppPrimaryAbility"][0] == env["ABILITY_DROUGHT"]
+        and r33_ab2["oppPrimaryAbility"][1] == env["ABILITY_GRASSY_SURGE"],
+        f"bundle(0/1/2/3)={r33_st0['oppContextThreat'][0]}/{r33_st1['oppContextThreat'][0]}/{r33_st2['oppContextThreat'][0]}/{r33_st3['oppContextThreat'][0]} "
+        f"cherrim_ab(0/1/2)={r33_ab0['oppPrimaryAbility'][0]}/{r33_ab1['oppPrimaryAbility'][0]}/{r33_ab2['oppPrimaryAbility'][0]} "
+        f"calyrex_ab(0/1/2)={r33_ab0['oppPrimaryAbility'][1]}/{r33_ab1['oppPrimaryAbility'][1]}/{r33_ab2['oppPrimaryAbility'][1]}",
+    )
+
+    # -----------------------------------------------------------------------
+    # 34. Graceful optional loading when balance_*.tsv files are absent
+    # -----------------------------------------------------------------------
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_assets = Path(tmp_dir) / "assets"
+        tmp_assets.mkdir()
+        skip_names = {"balance_species.tsv", "balance_items.tsv", "balance_moves.tsv", "bonus_moves.tsv"}
+        for fpath in assets_dir.glob("*.tsv"):
+            if fpath.name not in skip_names:
+                shutil.copy2(fpath, tmp_assets / fpath.name)
+        r34_van = run_scenario(
+            cli_bin, tmp_assets, env, fmt="doubles", pick=4,
+            self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x00,
+        )
+        r34_bal = run_scenario(
+            cli_bin, tmp_assets, env, fmt="doubles", pick=4,
+            self_mons=self_elterra, opp_mons=opp_bal_buff, no_overrides=True, balance_mask=0x0F,
+        )
+    check(
+        "34. Absent balance TSVs degrade gracefully to vanilla behavior",
+        r34_van["ok"]
+        and r34_bal["ok"]
+        and r34_bal["outIndices"] == r34_van["outIndices"]
+        and r34_bal["oppContextThreat"] == r34_van["oppContextThreat"]
+        and r34_bal["oppPrimaryAbility"] == r34_van["oppPrimaryAbility"],
+        f"van_threat={r34_van['oppContextThreat']} bal_threat={r34_bal['oppContextThreat']}",
     )
 
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")

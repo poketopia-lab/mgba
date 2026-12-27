@@ -11,6 +11,7 @@
  *   HINT <hex_mask>
  *   GIMMICKS <hex_mask>
  *   ACE <0|1>
+ *   BALANCE_MASK <val> (decimal or 0x hex bitmask into req.balanceModeMask)
  *   SELF <species> <item> <ability> <m1> <m2> <m3> <m4> <tera> <lv> <hp> <atk> <def> <spa> <spd> <spe> [gimmick_flags_hex]
  *   OPP  <species> <type1> <type2> <policy:0=pub,1=base,2=hidden> <lv>
  */
@@ -198,6 +199,13 @@ int main(int argc, char** argv) {
 			req.hintCoreMask = (uint8_t) u1;
 		} else if (sscanf(line, "GIMMICKS %x", &u1) == 1) {
 			req.allowedGimmickMask = (uint8_t) u1;
+		} else if (strncmp(line, "BALANCE_MASK", 12) == 0 && (line[12] == ' ' || line[12] == '\t')) {
+			/* Parse decimal or 0x-prefixed hex balance mask; reset occurs on RUN memset. */
+			char* endp = NULL;
+			unsigned long mask = strtoul(line + 12, &endp, 0);
+			if (endp != line + 12) {
+				req.balanceModeMask = (uint8_t) (mask & 0xFFu);
+			}
 		} else if (sscanf(line, "ACE %u", &u1) == 1) {
 			req.aceReserveLast = (uint8_t) u1;
 		} else if (strncmp(line, "SELF ", 5) == 0 && req.selfCount < POKE_AI_MAX_PARTY) {

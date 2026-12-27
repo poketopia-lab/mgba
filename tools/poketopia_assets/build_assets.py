@@ -21,6 +21,11 @@ Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   moves_meta.tsv              <id>\t<type>\t<category>\t<power>  (compiled enum values)
   moves_detail.tsv            <id>\t<target_ja>\t<contact>\t<tags>\t<effect_ja>
   species_rank.tsv            <species_id>\t<symbol>\t<cost_quarter>\t<tier>\t<flags>
+  abilities_symbols.tsv       <ability_id>\t<ABILITY_SYMBOL>
+  balance_species.tsv         Normalized species balance overrides from gen_balance.py
+  balance_items.tsv           Normalized item balance overrides from gen_balance.py
+  balance_moves.tsv           Normalized move balance overrides from gen_balance.py
+  bonus_moves.tsv             Normalized curated bonus moves from gen_balance.py
 """
 
 from __future__ import annotations
@@ -520,6 +525,92 @@ def write_multi_tsv(path: Path, mapping: dict[int, tuple[str, ...]]) -> None:
             f.write(f"{oid}\t" + "\t".join(cols) + "\n")
 
 
+def write_ability_symbols_tsv(path: Path, ability_ids: dict[str, int]) -> int:
+    """Write compiled ABILITY_* numeric ID to enum symbol mappings for host TSV parsers.
+
+    Args:
+      path: Destination TSV file path (parent directories created if missing).
+      ability_ids: Mapping of C enum symbol names -> numeric ability IDs.
+    Returns:
+      Number of symbol rows written.
+    Preconditions:
+      ability_ids values are non-negative integers parsed from constants/abilities.h.
+    Postconditions:
+      Writes UTF-8 LF-terminated `<id>\\t<ABILITY_SYMBOL>` lines sorted by (id, symbol).
+    Edge cases:
+      Excludes non-`ABILITY_` entries (such as `ABILITIES_COUNT*`) and preserves aliases
+      if multiple `ABILITY_` symbols share the same numeric ID.
+    """
+    rows = sorted(
+        (aid, sym)
+        for sym, aid in ability_ids.items()
+        if sym.startswith("ABILITY_") and aid >= 0
+    )
+    # Create parent directory before streaming sorted rows.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as f:
+        for aid, sym in rows:
+            f.write(f"{aid}\t{sym}\n")
+    # Return exact emitted line count for summary logging.
+    return len(rows)
+
+
+def sync_balance_tsvs(emerald: Path, out_dir: Path) -> dict[str, int]:
+    """Export normalized balance override TSVs from emerald's gen_balance.py into out_dir.
+
+    Args:
+      emerald: Path to the emerald-poketopia checkout root (never mutated).
+      out_dir: Destination asset directory receiving the 4 normalized balance TSVs.
+    Returns:
+      Dictionary with data row counts for keys `species`, `items`, `moves`, and `bonus`.
+    Preconditions:
+      If `tools/custom_balance/gen_balance.py` exists under `emerald`, it must support
+      `--repo-root`, `--output`, and `--out-tsv-dir`.
+    Postconditions:
+      Redirects `--output` to a temporary directory so no generated C header is written
+      into either repository; writes balance_species/items/moves.tsv and bonus_moves.tsv.
+    Edge cases:
+      Returns all-zero counts when `gen_balance.py` is absent; propagates subprocess errors
+      via `check=True` if validation or export fails.
+    """
+    counts = {"species": 0, "items": 0, "moves": 0, "bonus": 0}
+    balance_gen = emerald / "tools" / "custom_balance" / "gen_balance.py"
+    # Gracefully skip when targeting a ROM checkout without balance tooling.
+    if not balance_gen.is_file():
+        return counts
+
+    # Redirect --output to a temp path so gen_balance.py never writes a ROM header into either repo.
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        subprocess.run(
+            [
+                sys.executable,
+                str(balance_gen),
+                "--repo-root",
+                str(emerald),
+                "--output",
+                str(Path(tmp_dir) / "generated_balance.h"),
+                "--out-tsv-dir",
+                str(out_dir),
+            ],
+            check=True,
+        )
+
+    # Count non-empty data rows (excluding the single header row) for build summary logging.
+    for key, fname in (
+        ("species", "balance_species.tsv"),
+        ("items", "balance_items.tsv"),
+        ("moves", "balance_moves.tsv"),
+        ("bonus", "bonus_moves.tsv"),
+    ):
+        tsv_path = out_dir / fname
+        if tsv_path.is_file():
+            with tsv_path.open("r", encoding="utf-8") as f:
+                counts[key] = max(0, sum(1 for line in f if line.strip()) - 1)
+    # Return per-table exported row counts.
+    return counts
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="Generate Poketopia 720x480 HD UI asset pack & Japanese name tables.")
@@ -768,6 +859,7 @@ def main() -> int:
     write_tsv(out_dir / "names_species.tsv", species_names_out)
     write_tsv(out_dir / "names_items.tsv", item_names_out)
     write_tsv(out_dir / "names_abilities.tsv", ability_names_out)
+    ability_sym_rows = write_ability_symbols_tsv(out_dir / "abilities_symbols.tsv", ability_ids)
     write_tsv(out_dir / "names_moves.tsv", move_names_out)
     write_tsv(out_dir / "moves_meta.tsv", move_meta_out)
     write_multi_tsv(out_dir / "moves_detail.tsv", move_detail_out)
@@ -799,6 +891,7 @@ def main() -> int:
         if rank_tsv.is_file():
             with rank_tsv.open("r", encoding="utf-8") as f:
                 species_rank_rows = max(0, sum(1 for line in f if line.strip()) - 1)
+    balance_counts = sync_balance_tsvs(emerald, out_dir)
     bstr_src = Path(__file__).resolve().parent / "battle_strings_ja.tsv"
     bstr_ver = Path(__file__).resolve().parent / "verify_battle_strings_ja.py"
     if bstr_src.is_file():
@@ -815,9 +908,11 @@ def main() -> int:
         f"  species:   {len(species_names_out)} names, {icons_ok} icons (32x32), {fronts_ok} fronts (64x64)\n"
         f"  items:     {len(item_names_out)} names, {items_ok} icons (24x24)\n"
         f"  balls:     {balls_ok} sprites (16x16)\n"
-        f"  abilities: {len(ability_names_out)} names\n"
+        f"  abilities: {len(ability_names_out)} names, {ability_sym_rows} symbols\n"
         f"  moves:     {len(move_names_out)} names\n"
         f"  species_rank: {species_rank_rows} rows\n"
+        f"  balance:   species={balance_counts['species']} items={balance_counts['items']} "
+        f"moves={balance_counts['moves']} bonus={balance_counts['bonus']}\n"
         f"  ui_pngs:   {ui_copied} files\n"
         f"  ai_meta:   species={ai_counts['species_ai']} moves={ai_counts['moves_ai']} "
         f"abilities={ai_counts['abilities_ai']} items={ai_counts['items_ai']} overrides={ai_counts['meta_overrides']}",

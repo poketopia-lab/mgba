@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 from PIL import Image
@@ -99,6 +100,128 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             self.assertIn(symbol, rows_by_symbol, f"Missing anchor species: {symbol}")
             actual_cost, actual_tier, _ = rows_by_symbol[symbol]
             self.assertEqual((actual_cost, actual_tier), (exp_cost, exp_tier), symbol)
+
+    def test_sync_balance_tsvs_exports_normalized_tables_without_touching_rom(self) -> None:
+        """Verify sync_balance_tsvs exports all 4 balance TSVs with expected headers and rows.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          An emerald-poketopia checkout containing tools/custom_balance/gen_balance.py
+          exists as a sibling directory (preferring the balance-mode worktree).
+        Postconditions:
+          Asserts exported schemas and sample rows inside a TemporaryDirectory and confirms
+          no generated_balance.h file is written into the ROM repo by the sync call.
+        Edge cases:
+          Skips cleanly only if no checkout with tools/custom_balance/gen_balance.py exists.
+        """
+        parent_dir = Path(__file__).resolve().parents[3]
+        candidates = (
+            parent_dir / "emerald-poketopia-wt-balance-mode-hd-ai",
+            parent_dir / "emerald-poketopia",
+        )
+        emerald_root = next(
+            (p for p in candidates if (p / "tools" / "custom_balance" / "gen_balance.py").is_file()),
+            None,
+        )
+        if emerald_root is None:
+            self.skipTest("No emerald-poketopia checkout with gen_balance.py available")
+
+        gen_header = emerald_root / "src" / "data" / "custom" / "generated_balance.h"
+        header_existed = gen_header.exists()
+        header_mtime_before = gen_header.stat().st_mtime_ns if header_existed else None
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            out_dir = Path(tmp_dir) / "assets"
+            counts = ba.sync_balance_tsvs(emerald_root, out_dir)
+
+            # Confirm the ROM checkout header was not created or rewritten.
+            self.assertEqual(gen_header.exists(), header_existed)
+            if header_existed:
+                self.assertEqual(gen_header.stat().st_mtime_ns, header_mtime_before)
+
+            expected_headers = {
+                "balance_species.tsv": "species_id\tspecies\thp\tatk\tdef\tspa\tspd\tspe\ttype1\ttype2\tability0\tability1\tability2",
+                "balance_items.tsv": "item_id\titem\tholdEffect\tholdEffectParam\tflags",
+                "balance_moves.tsv": "move_id\tmove\tpower\taccuracy\tpp\ttype\tpriority\tflags",
+                "bonus_moves.tsv": "species_id\tspecies\tcount\tmove1\tmove2\tmove3\tmove4",
+            }
+            parsed_tables: dict[str, dict[str, list[str]]] = {}
+            for fname, exp_header in expected_headers.items():
+                fpath = out_dir / fname
+                self.assertTrue(fpath.is_file(), f"Missing exported TSV: {fpath}")
+                lines = fpath.read_text(encoding="utf-8").splitlines()
+                self.assertGreater(len(lines), 1, f"{fname} must contain data rows")
+                self.assertEqual(lines[0], exp_header, fname)
+                table: dict[str, list[str]] = {}
+                for row in lines[1:]:
+                    cols = row.split("\t")
+                    table[cols[1]] = cols
+                parsed_tables[fname] = table
+
+            self.assertEqual(counts["species"], len(parsed_tables["balance_species.tsv"]))
+            self.assertEqual(counts["items"], len(parsed_tables["balance_items.tsv"]))
+            self.assertEqual(counts["moves"], len(parsed_tables["balance_moves.tsv"]))
+            self.assertEqual(counts["bonus"], len(parsed_tables["bonus_moves.tsv"]))
+
+            # Sample rows: Ledian (490 BST, Bug/Fighting), Flutter Mane nerf.
+            ledian = parsed_tables["balance_species.tsv"]["SPECIES_LEDIAN"]
+            self.assertEqual(sum(int(c) for c in ledian[2:8]), 490)
+            self.assertEqual((ledian[8], ledian[9]), ("TYPE_BUG", "TYPE_FIGHTING"))
+
+            flutter = parsed_tables["balance_species.tsv"]["SPECIES_FLUTTER_MANE"]
+            self.assertEqual((int(flutter[5]), int(flutter[6]), int(flutter[7])), (120, 120, 125))
+
+            # Sample rows: Muscle Band (+15%), Rock Smash (+1 prio, 60 BP), Cut (Grass, 70 BP).
+            muscle_band = parsed_tables["balance_items.tsv"]["ITEM_MUSCLE_BAND"]
+            self.assertEqual((int(muscle_band[3]), int(muscle_band[4])), (15, 2))
+
+            rock_smash = parsed_tables["balance_moves.tsv"]["MOVE_ROCK_SMASH"]
+            self.assertEqual((int(rock_smash[2]), int(rock_smash[6])), (60, 1))
+
+            cut_move = parsed_tables["balance_moves.tsv"]["MOVE_CUT"]
+            self.assertEqual((int(cut_move[2]), cut_move[5]), (70, "TYPE_GRASS"))
+
+            # Sample row: Ledian bonus moves populated with 4 moves.
+            ledian_bonus = parsed_tables["bonus_moves.tsv"]["SPECIES_LEDIAN"]
+            self.assertEqual(int(ledian_bonus[2]), 4)
+            self.assertTrue(all(mv.startswith("MOVE_") and mv != "MOVE_NONE" for mv in ledian_bonus[3:7]))
+
+    def test_write_ability_symbols_tsv_writes_all_abilities(self) -> None:
+        """Verify write_ability_symbols_tsv exports sorted id-to-symbol mappings.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          None.
+        Postconditions:
+          Output contains sorted <id>\\t<ABILITY_*> lines excluding non-ABILITY_ keys.
+        Edge cases:
+          Includes ABILITY_NONE (0) and excludes sentinel/count symbols not prefixed ABILITY_.
+        """
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            dst = Path(tmp_dir) / "abilities_symbols.tsv"
+            ba.write_ability_symbols_tsv(
+                dst,
+                {
+                    "ABILITY_DROUGHT": 70,
+                    "ABILITY_NONE": 0,
+                    "ABILITY_DRIZZLE": 2,
+                    "ABILITIES_COUNT": 320,
+                },
+            )
+            self.assertEqual(
+                dst.read_text(encoding="utf-8").splitlines(),
+                [
+                    "0\tABILITY_NONE",
+                    "2\tABILITY_DRIZZLE",
+                    "70\tABILITY_DROUGHT",
+                ],
+            )
 
 
 if __name__ == "__main__":

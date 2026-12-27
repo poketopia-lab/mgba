@@ -47,6 +47,15 @@ extern "C" {
 #define POKE_AI_POLICY_BASE_ONLY    1u
 #define POKE_AI_POLICY_HIDDEN       2u
 
+/* Balance mode mask bits mirroring ROM CustomBalance_GetActiveModeMask(). */
+#define POKE_AI_BALANCE_MASK_STATS_TYPES  (1u << 0)
+#define POKE_AI_BALANCE_MASK_ABILITIES    (1u << 1)
+#define POKE_AI_BALANCE_MASK_ITEMS        (1u << 2)
+#define POKE_AI_BALANCE_MASK_MOVES        (1u << 3)
+#define POKE_AI_BALANCE_MASK_BONUS_MOVES  (1u << 4)
+#define POKE_AI_BALANCE_MASK_PASSIVE      (1u << 5)
+#define POKE_AI_BALANCE_MASK_BALANCE_ALL  0x0Fu
+
 /* Battle format constants. */
 #define POKE_AI_FORMAT_SINGLES      0u
 #define POKE_AI_FORMAT_DOUBLES      1u
@@ -350,6 +359,21 @@ struct PoketopiaAiSpeciesMeta {
 	int8_t metaPrefAbilityBonus;
 };
 
+/*
+ * Sparse balance-mode species override with precomputed role/stat views so
+ * PoketopiaAiSelectTeam() remains strictly const and O(1) per lookup.
+ */
+struct PoketopiaAiBalanceSpeciesOverride {
+	uint8_t valid;
+	uint8_t baseStats[6];  /* 0 = keep vanilla base stat */
+	uint8_t type1;         /* 0 = keep vanilla primary type */
+	uint8_t type2;         /* 0 = keep vanilla secondary type */
+	uint16_t abilities[3]; /* 0xFFFF = keep vanilla; 0 = ABILITY_NONE clears slot */
+	struct PoketopiaAiSpeciesMeta statsOnlyMeta;     /* POKE_AI_BALANCE_MASK_STATS_TYPES */
+	struct PoketopiaAiSpeciesMeta abilitiesOnlyMeta; /* POKE_AI_BALANCE_MASK_ABILITIES */
+	struct PoketopiaAiSpeciesMeta fullBalanceMeta;   /* STATS_TYPES | ABILITIES */
+};
+
 struct PoketopiaAiPairOverride {
 	uint16_t speciesA;
 	uint16_t speciesB;
@@ -401,6 +425,15 @@ struct PoketopiaAiDatabase {
 	uint16_t formCount;
 	struct PoketopiaAiGmaxMeta* gmax; /* calloc(POKE_AI_MAX_SPECIES_CAP) */
 	struct PoketopiaAiWeights weights;
+
+	/* Optional sparse balance-mode overlays (NULL / count 0 when balance TSVs are absent). */
+	uint16_t* balanceSpeciesIdx; /* 0 = none, else balanceSpeciesPool index + 1 */
+	struct PoketopiaAiBalanceSpeciesOverride* balanceSpeciesPool;
+	uint16_t balanceSpeciesCount;
+
+	uint16_t* balanceMoveIdx; /* 0 = none, else balanceMovePool index + 1 */
+	struct PoketopiaAiMoveMeta* balanceMovePool;
+	uint16_t balanceMoveCount;
 };
 
 #define POKE_AI_GIMMICK_MASK_EXPLICIT  (1u << 0)
@@ -467,6 +500,7 @@ struct PoketopiaAiSelectRequest {
 	uint8_t hintCoreMask;     /* Optional soft hint bitmask for fixed Colosseum cores; 0 if none */
 	uint8_t aceReserveLast;   /* Non-zero in Singles to place highest-value closer in final slot when appropriate */
 	uint8_t allowedGimmickMask; /* POKE_AI_GIMMICK_* bitmask (0 = legacy ROM) */
+	uint8_t balanceModeMask;  /* POKE_AI_BALANCE_MASK_* bitmask (0 = vanilla) */
 	struct PoketopiaAiMonFull selfParty[POKE_AI_MAX_PARTY];
 	struct PoketopiaAiMonPublic oppParty[POKE_AI_MAX_PARTY];
 };
@@ -520,7 +554,8 @@ void PoketopiaAiSetDefaultWeights(struct PoketopiaAiWeights* outWeights);
 
 /*
  * Loads AI metadata TSVs (moves, abilities, items, species, weights, and
- * optionally forms_gimmick_meta.tsv and meta_overrides.tsv) from assetsDir into db.
+ * optionally forms_gimmick_meta.tsv, meta_overrides.tsv, abilities_symbols.tsv,
+ * balance_species.tsv, and balance_moves.tsv) from assetsDir into db.
  *
  * Args:
  *   db: Target database struct owned by caller; must be released via PoketopiaAiDbDeinit.
@@ -528,6 +563,7 @@ void PoketopiaAiSetDefaultWeights(struct PoketopiaAiWeights* outWeights);
  *   loadOverrides: Pass false to test pure automatic species derivation without meta_overrides.tsv.
  * Returns:
  *   true when species_battle_meta.tsv and moves_ai_meta.tsv load successfully; false on I/O or OOM error.
+ *   Missing optional balance TSVs leave balance override counts at 0 without failing init.
  */
 bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bool loadOverrides);
 
