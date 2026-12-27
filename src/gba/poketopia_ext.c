@@ -8427,7 +8427,7 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	} else if (!inCandidates && hasDisallowedSlots) {
 		const char* warnHint = focusedDisallowed
 			? "[A] 代替技へ差し替え (追加技OFF)"
-			: "無効な追加技あり：赤枠で[A]差し替え";
+			: "[A] 赤枠の無効な追加技を差し替え";
 		DrawRoundedRectFill(&painter, 318, 410, 384, 26, 4, 0xFF4A121Au);
 		DrawRoundedRectBorder(&painter, 318, 410, 384, 26, 4, 0xFFFF6B6Bu, 2);
 		DrawUiChipGuide(&painter, warnHint, 326, 423, 696, 0xFFFFFFFFu, 7, mALIGN_LEFT, NULL, NULL);
@@ -8449,8 +8449,8 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 					? "[A]代替技へ差し替え(追加技OFF) [X]詳細 [Y]入替 [ZL]能力 [B]確定/破棄"
 					: "[A]代替技へ差し替え(追加技OFF) [X]詳細 [Y]入替 [ZL]能力 [B]終了")
 				: (pkt->draftDirty
-					? "無効な追加技あり：赤枠で[A]差し替え [X]詳細 [Y]入替 [ZL]能力 [B]確定/破棄"
-					: "無効な追加技あり：赤枠で[A]差し替え [X]詳細 [Y]入替 [ZL]能力 [B]終了"))
+					? "[A]赤枠の無効な追加技を差し替え [X]詳細 [Y]入替 [ZL]能力 [B]確定/破棄"
+					: "[A]赤枠の無効な追加技を差し替え [X]詳細 [Y]入替 [ZL]能力 [B]終了"))
 			: (pkt->draftDirty
 				? "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]確定/破棄"
 				: "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]終了"));
@@ -12740,10 +12740,25 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			surrenderVerb, (unsigned) pct,
 			(pkt->surrenderMode == 1u) ? "長押しで確定..." : "長押しで確認を開く...");
 		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, holdBuf, 10 + chipW + 8, 12, mALIGN_LEFT | mALIGN_VCENTER);
-		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 574, 5, 16, 148, true, 1.0f);
+		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
+		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 568, 5, 16, 142, true, 1.0f);
 	} else {
+		bool hasBalPills = ((pkt->balanceModeMask & (POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES)) != 0u);
+		/* Compact left/ball slabs when BAL/BONUS pills are active so 2+ field pills still fit. */
+		int forfeitW = hasBalPills ? 104 : 138;
+		int fmtX = hasBalPills ? 106 : 140;
+		int fmtW = hasBalPills ? 68 : 86;
+		int fmtCx = hasBalPills ? 135 : 178;
+		int pBallX = hasBalPills ? 176 : 228;
+		int pBallW = hasBalPills ? 102 : 106;
+		int pBallsDrawX = hasBalPills ? 178 : 232;
+		int vsX = hasBalPills ? 283 : 342;
+		int oBallX = hasBalPills ? 298 : 356;
+		int oBallW = hasBalPills ? 102 : 106;
+		int oBallsDrawX = hasBalPills ? 300 : 360;
+
 		if (canForfeit) {
-			DrawSlantedSlab(&painter, 0, 2, 138, 21, 0, -10, 0xFF161A22u, 0xFFE62845u, 0xFF262D3Bu);
+			DrawSlantedSlab(&painter, 0, 2, forfeitW, 21, 0, -10, 0xFF161A22u, 0xFFE62845u, 0xFF262D3Bu);
 			DrawBox(&painter, 0, 3, 4, 19, 0xFFE62845u, 0, 0);
 			int chipW = DrawUiButtonChip(
 				&painter, 8, 12, "L3/F",
@@ -12754,7 +12769,10 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			} else {
 				snprintf(chipBuf, sizeof(chipBuf), "%s(長押)", surrenderVerb);
 			}
-			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, chipBuf, 8 + chipW + 5, 12, mALIGN_LEFT | mALIGN_VCENTER);
+			int chipTextX = 8 + chipW + 5;
+			int chipTextMaxW = (forfeitW - 7) - chipTextX;
+			DrawLabelBoldFit(ext, &painter, 7, 5, (chipTextMaxW > 12) ? chipTextMaxW : 12,
+				0xFFFFFFFFu, chipBuf, chipTextX, 12, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
 		/* Format & Turn Slanted Slab */
@@ -12762,24 +12780,24 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 		snprintf(fmtBuf, sizeof(fmtBuf), "%s T%u",
 			isDoubles ? "ダブル" : (isWild ? "野生" : "シングル"),
 			(unsigned) (pkt->turnNumber > 0 ? pkt->turnNumber : 1u));
-		DrawSlantedSlab(&painter, 140, 2, 86, 21, -10, -10, 0xFF1D2330u, 0xFF64748Bu, 0xFF2F384Cu);
-		DrawLabelBold(ext, &painter, 7, 0xFFF3F6F9u, fmtBuf, 178, 12, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawSlantedSlab(&painter, fmtX, 2, fmtW, 21, -10, -10, 0xFF1D2330u, 0xFF64748Bu, 0xFF2F384Cu);
+		DrawLabelBoldFit(ext, &painter, 7, 5, fmtW - 14, 0xFFF3F6F9u, fmtBuf, fmtCx, 12, mALIGN_HCENTER | mALIGN_VCENTER);
 
 		/* Player 6-Slot Pokeball Row */
-		DrawSlantedSlab(&painter, 228, 2, 106, 21, -10, -10, 0xFF141E24u, 0xFF1E9E76u, 0xFF203038u);
-		DrawPartyBallRow(ext, &painter, &frameImg, pkt->playerBallState, 232, 5, 1.0f);
+		DrawSlantedSlab(&painter, pBallX, 2, pBallW, 21, -10, -10, 0xFF141E24u, 0xFF1E9E76u, 0xFF203038u);
+		DrawPartyBallRow(ext, &painter, &frameImg, pkt->playerBallState, pBallsDrawX, 5, 1.0f);
 
 		/* Opponent 6-Slot Pokeball Row (strictly hidden in wild battles) */
-		int nextX = 338;
+		int nextX = pBallX + pBallW + 4;
 		if (!isWild) {
-			DrawLabelBold(ext, &painter, 7, 0xFFF6C038u, "VS", 342, 12, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawSlantedSlab(&painter, 356, 2, 106, 21, -10, -10, 0xFF22161Cu, 0xFFE62845u, 0xFF332028u);
-			DrawPartyBallRow(ext, &painter, &frameImg, pkt->oppBallState, 360, 5, 1.0f);
-			nextX = 466;
+			DrawLabelBold(ext, &painter, 7, 0xFFF6C038u, "VS", vsX, 12, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawSlantedSlab(&painter, oBallX, 2, oBallW, 21, -10, -10, 0xFF22161Cu, 0xFFE62845u, 0xFF332028u);
+			DrawPartyBallRow(ext, &painter, &frameImg, pkt->oppBallState, oBallsDrawX, 5, 1.0f);
+			nextX = oBallX + oBallW + 4;
 		}
 
-		/* Compact active weather / terrain / room icon pills inside remaining top bar space */
-		int pillMaxX = 574;
+		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
+		int pillMaxX = 568;
 		int balW = DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
 		if (balW > 0) {
 			pillMaxX -= balW + 4;
