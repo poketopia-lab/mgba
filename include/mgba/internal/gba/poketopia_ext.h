@@ -45,6 +45,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_BATTLE_MSG_MAGIC    0x47545048u /* "HPTG" */
 #define POKE_EXT_OPTION_MAGIC        0x48545048u /* "HPTH" */
 #define POKE_EXT_SUMMARY_MAGIC       0x49545048u /* "HPTI" */
+#define POKE_EXT_PARTY_PICKER_MAGIC  0x4A545048u /* "HPTJ" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -66,6 +67,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_BATTLE_MSG_V1    0x0010u
 #define POKE_EXT_CMD_OPTION_MENU_V1   0x0011u
 #define POKE_EXT_CMD_SUMMARY_UI_V1    0x0012u
+#define POKE_EXT_CMD_PARTY_PICKER_V1  0x0013u
 
 #define POKE_AI_SELECT_STATUS_PENDING     0u
 #define POKE_AI_SELECT_STATUS_OK          1u
@@ -699,6 +701,8 @@ enum PoketopiaColosseumIntermissionSubMode {
 #define POKE_COLOSSEUM_PFLAG_TRADE_DONE        (1u << 1)
 #define POKE_COLOSSEUM_PFLAG_INVERSE_ACTIVE    (1u << 2)
 #define POKE_COLOSSEUM_PFLAG_CAULDRON_CLAWBACK (1u << 3)
+#define POKE_COLOSSEUM_PFLAG_FAQ_OPEN          (1u << 4)
+#define POKE_COLOSSEUM_PFLAG_FAQ_FIRST_TIME    (1u << 5)
 
 enum PoketopiaColosseumSpecialKind {
 	POKE_COLOSSEUM_SPECIAL_NONE     = 0,
@@ -1935,6 +1939,96 @@ static_assert(sizeof(struct PoketopiaSummaryPacket) == 464, "PoketopiaSummaryPac
 static_assert(offsetof(struct PoketopiaSummaryPacket, balanceModeMask) == 0x0E9, "HPTI balanceModeMask offset must match ROM (0x0E9)");
 static_assert(offsetof(struct PoketopiaSummaryPacket, passiveAbility) == 0x0EA, "HPTI passiveAbility offset must match ROM (0x0EA)");
 
+/* =========================================================================
+ * HPTJ v1 (0x0013) — 720x480 HD Colosseum Party Picker Packet (464 B)
+ * ========================================================================= */
+
+#define POKE_PICKER_MAX_ROWS            8u
+
+#define POKE_PICKER_FLAG_RENTAL_ONLY    (1u << 0)
+#define POKE_PICKER_FLAG_CAN_EDIT       (1u << 1)
+#define POKE_PICKER_FLAG_CAN_SHOP       (1u << 2)
+#define POKE_PICKER_FLAG_CAN_INSPECT    (1u << 3)
+#define POKE_PICKER_FLAG_ACTIVE_EQ      (1u << 4)
+#define POKE_PICKER_FLAG_OWN_ONLY       (1u << 5)
+#define POKE_PICKER_FLAG_FAQ_OPEN       (1u << 6)
+#define POKE_PICKER_FLAG_FAQ_FIRST      (1u << 7)
+
+#define POKE_PICKER_ROW_FLAG_VALID      (1u << 0)
+#define POKE_PICKER_ROW_FLAG_LOCKED     (1u << 1)
+#define POKE_PICKER_ROW_FLAG_INELIGIBLE (1u << 2)
+#define POKE_PICKER_ROW_FLAG_EQUIPPED   (1u << 3)
+#define POKE_PICKER_ROW_FLAG_EMPTY      (1u << 4)
+
+#define POKE_PICKER_GIMMICK_MEGA        (1u << 0)
+#define POKE_PICKER_GIMMICK_Z_MOVE      (1u << 1)
+#define POKE_PICKER_GIMMICK_DYNAMAX     (1u << 2)
+#define POKE_PICKER_GIMMICK_TERA        (1u << 3)
+
+struct PoketopiaPartyPickerRow {
+	uint16_t species[6];
+	uint8_t monCount;
+	uint8_t rowFlags;
+	uint8_t ruleTierOrViolation;
+	uint8_t bpCostOrItemCount;
+};
+
+struct PoketopiaPartyPickerMon {
+	uint16_t species;
+	uint16_t heldItem;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t teraType;
+	uint8_t level;
+	uint8_t gimmickFlags;
+	uint8_t speciesCostQuarter;
+	uint16_t abilityId;
+};
+
+struct PoketopiaPartyPickerPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+
+	uint8_t cupId;
+	uint8_t format;
+	uint8_t category;
+	uint8_t listCursor;
+	uint8_t rowCount;
+	uint8_t activeSource;
+	uint8_t activeIndex;
+	uint8_t flags;
+
+	uint8_t focusedValid;
+	uint8_t focusedViolation;
+	uint8_t focusedMonCount;
+	uint8_t focusedItemCount;
+	uint8_t teamConfiguredCount;
+	uint8_t rentalUsableCount;
+	uint8_t partyMonCount;
+	uint8_t teamsUnlocked;
+
+	uint16_t battlePoints;
+	uint16_t totalCostQuarter;
+
+	struct PoketopiaPartyPickerRow rows[POKE_PICKER_MAX_ROWS];
+	struct PoketopiaPartyPickerMon focusedMons[6];
+	uint8_t focusedTitleUtf8[48];
+	uint8_t conceptUtf8[96];
+	uint8_t statusUtf8[64];
+	uint8_t reserved[24];
+};
+
+static_assert(sizeof(struct PoketopiaPartyPickerRow) == 16, "PoketopiaPartyPickerRow ABI size must be 16 B");
+static_assert(sizeof(struct PoketopiaPartyPickerMon) == 12, "PoketopiaPartyPickerMon ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaPartyPickerPacket) == 464, "PoketopiaPartyPickerPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaPartyPickerPacket, rows) == 0x020, "HPTJ rows offset must match ROM (0x020)");
+static_assert(offsetof(struct PoketopiaPartyPickerPacket, focusedMons) == 0x0A0, "HPTJ focusedMons offset must match ROM (0x0A0)");
+static_assert(offsetof(struct PoketopiaPartyPickerPacket, focusedTitleUtf8) == 0x0E8, "HPTJ focusedTitleUtf8 offset must match ROM (0x0E8)");
+static_assert(offsetof(struct PoketopiaPartyPickerPacket, conceptUtf8) == 0x118, "HPTJ conceptUtf8 offset must match ROM (0x118)");
+static_assert(offsetof(struct PoketopiaPartyPickerPacket, statusUtf8) == 0x178, "HPTJ statusUtf8 offset must match ROM (0x178)");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -1970,6 +2064,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaBattleMsgPacket battleMsgPacket;
 	struct PoketopiaOptionPacket optionPacket;
 	struct PoketopiaSummaryPacket summaryPacket;
+	struct PoketopiaPartyPickerPacket partyPickerPacket;
 	char battleMsgRenderedUtf8[256];
 	uint16_t battleMsgRevealChars;
 	uint8_t battleMsgFrameTick;
