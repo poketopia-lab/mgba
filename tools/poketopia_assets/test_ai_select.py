@@ -1689,7 +1689,7 @@ def main() -> int:
         self_mons=self_vs_rain, opp_mons=opp_passive_sun, no_overrides=True, balance_mask=0x20,
     )
     self_sun_counter = [
-        ("SPECIES_MUDSDALE", "ITEM_SITRUS_BERRY", "ABILITY_OWN_TEMPO",
+        ("SPECIES_DONPHAN", "ITEM_SITRUS_BERRY", "ABILITY_OWN_TEMPO",
          ["MOVE_HIGH_HORSEPOWER", "MOVE_ROCK_SLIDE", "MOVE_BODY_PRESS", "MOVE_PROTECT"], (207, 177, 120, 67, 105, 55)),
         ("SPECIES_HIPPOWDON", "ITEM_SITRUS_BERRY", "ABILITY_SAND_STREAM",
          ["MOVE_HIGH_HORSEPOWER", "MOVE_ROCK_SLIDE", "MOVE_SLACK_OFF", "MOVE_PROTECT"], (215, 165, 145, 76, 105, 67)),
@@ -1985,7 +1985,7 @@ def main() -> int:
          ["MOVE_SLUDGE_WAVE", "MOVE_SHADOW_BALL", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (135, 76, 80, 182, 95, 178)),
     ]
     opp_poison_foes = [
-        ("SPECIES_MUK", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_GARBODOR", "TYPE_NONE", "TYPE_NONE", 0),
         ("SPECIES_SEVIPER", "TYPE_NONE", "TYPE_NONE", 0),
     ]
     r45a_solo_00 = run_scenario(

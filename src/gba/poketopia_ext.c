@@ -243,23 +243,34 @@ struct PoketopiaQuestMeta {
 };
 
 /* Relative species rank bands loaded from species_rank.tsv. */
-#define POKE_SPECIES_RANK_CAPACITY 2048u
-#define POKE_SPECIES_TIER_COUNT    9u
+#define POKE_SPECIES_RANK_CAPACITY    2048u
+#define POKE_SPECIES_TIER_COUNT       16u
+#define POKE_SPECIES_MACRO_TIER_COUNT 9u
 
 struct PoketopiaSpeciesRank {
 	uint8_t costQuarter; /* Quarter-point cost in [1..40] (0.25..10) */
-	uint8_t tier;        /* Tier index 0..8 mapping to F..EX */
+	uint8_t tier;        /* Fine tier index 0..15 mapping to F..EX */
 	uint8_t flags;       /* Bitmask mirroring ROM species rank flags */
 	bool valid;          /* True once populated from a valid TSV row */
 };
 
 static const char* const sSpeciesTierLabels[POKE_SPECIES_TIER_COUNT] = {
+	"F", "E-", "E+", "D-", "D+", "C-", "C+", "B-",
+	"B+", "A-", "A+", "S-", "S+", "SS-", "SS+", "EX"
+};
+
+static const char* const sSpeciesMacroTierLabels[POKE_SPECIES_MACRO_TIER_COUNT] = {
 	"F", "E", "D", "C", "B", "A", "S", "SS", "EX"
 };
 
-static const char* const sSpeciesTierRanges[POKE_SPECIES_TIER_COUNT] = {
+static const char* const sSpeciesMacroTierRanges[POKE_SPECIES_MACRO_TIER_COUNT] = {
 	"0.25〜0.5", "0.75〜1.5", "1.75〜2.5", "2.75〜3.5", "3.75〜4.5",
 	"4.75〜5.5", "5.75〜6.5", "6.75〜8", "8.25〜10"
+};
+
+/* Representative fine-tier palette index for each 9-bucket macro filter badge. */
+static const uint8_t sSpeciesMacroToFineTier[POKE_SPECIES_MACRO_TIER_COUNT] = {
+	0u, 2u, 4u, 6u, 8u, 10u, 12u, 14u, 15u
 };
 
 struct PoketopiaSpriteCacheEntry {
@@ -1173,7 +1184,31 @@ static void LoadBattleStringsTsv(struct PoketopiaAssetStore* store) {
 }
 
 /*
- * Maps a species rank tier string ("F".."EX") to its index in [0..8].
+ * Maps a quarter-point cost [1..40] to its 16-level fine tier index [0..15],
+ * mirroring ROM CustomSpeciesRank_TierFromCostQuarter().
+ */
+static uint8_t SpeciesRankTierFromCost(uint8_t costQuarter) {
+	if (costQuarter <= 2u) return 0u;
+	if (costQuarter <= 4u) return 1u;
+	if (costQuarter <= 6u) return 2u;
+	if (costQuarter <= 8u) return 3u;
+	if (costQuarter <= 10u) return 4u;
+	if (costQuarter <= 12u) return 5u;
+	if (costQuarter <= 14u) return 6u;
+	if (costQuarter <= 16u) return 7u;
+	if (costQuarter <= 18u) return 8u;
+	if (costQuarter <= 20u) return 9u;
+	if (costQuarter <= 22u) return 10u;
+	if (costQuarter <= 24u) return 11u;
+	if (costQuarter <= 26u) return 12u;
+	if (costQuarter <= 29u) return 13u;
+	if (costQuarter <= 32u) return 14u;
+	return 15u;
+}
+
+/*
+ * Maps a species rank tier string (16-level "F".."EX", or legacy 9-level macro
+ * labels as fallback) to its fine tier index in [0..15].
  * Returns false for NULL or unrecognized tier labels.
  */
 static bool ParseSpeciesTierLabel(const char* label, uint8_t* outTier) {
@@ -1187,14 +1222,22 @@ static bool ParseSpeciesTierLabel(const char* label, uint8_t* outTier) {
 			return true;
 		}
 	}
+	// Accept legacy 9-tier TSV labels by mapping each macro label to its upper fine band.
+	for (uint8_t i = 0; i < POKE_SPECIES_MACRO_TIER_COUNT; ++i) {
+		if (strcmp(label, sSpeciesMacroTierLabels[i]) == 0) {
+			*outTier = sSpeciesMacroToFineTier[i];
+			return true;
+		}
+	}
 	// Unknown label leaves outTier untouched.
 	return false;
 }
 
 /*
- * Loads species_rank.tsv ("species_id\tsymbol\tcost_quarter\ttier\tflags") into
- * store->speciesRank. Missing files or malformed rows are skipped safely so
- * callers fall back to omitting rank badges instead of crashing.
+ * Loads species_rank.tsv (first 5 columns: species_id, symbol, cost_quarter, tier, flags;
+ * additional multi-rule breakdown columns are safely ignored) into store->speciesRank.
+ * Missing files or malformed rows are skipped safely so callers fall back to omitting
+ * rank badges instead of crashing.
  */
 static void LoadSpeciesRankTsv(struct PoketopiaAssetStore* store) {
 	// Skip loading when the asset store or directory path is uninitialized.
@@ -1209,7 +1252,7 @@ static void LoadSpeciesRankTsv(struct PoketopiaAssetStore* store) {
 		return;
 	}
 	unsigned loadedCount = 0;
-	char line[256];
+	char line[512];
 	while (fgets(line, sizeof(line), f)) {
 		size_t len = strlen(line);
 		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
@@ -1218,14 +1261,18 @@ static void LoadSpeciesRankTsv(struct PoketopiaAssetStore* store) {
 		if (len == 0 || strncmp(line, "species_id\t", 11) == 0) {
 			continue;
 		}
-		// Split strictly into 5 tab-separated columns without shifting empty fields.
+		// Split first 5 tab-separated columns and null-terminate column 4 if extra columns follow.
 		char* cols[5];
 		cols[0] = line;
 		unsigned colIdx = 1;
-		for (char* p = line; *p != '\0' && colIdx < 5u; ++p) {
+		for (char* p = line; *p != '\0'; ++p) {
 			if (*p == '\t') {
 				*p = '\0';
-				cols[colIdx++] = p + 1;
+				if (colIdx < 5u) {
+					cols[colIdx++] = p + 1;
+				} else {
+					break;
+				}
 			}
 		}
 		if (colIdx != 5u) {
@@ -7027,10 +7074,36 @@ static void DrawLabelBoldFit(
 	DrawLabelBold(ext, p, pt, color, text, x, y, align);
 }
 
+struct TierBadgePalette {
+	uint32_t bg;
+	uint32_t fg;
+	uint32_t bd;
+};
+
+/* WCAG AA / CVD-safe 16-level fine tier palette (F..EX). */
+static const struct TierBadgePalette sTierPal[POKE_SPECIES_TIER_COUNT] = {
+	{ 0xFF475569u, 0xFFFFFFFFu, 0xFF1E293Bu }, /*  0: F   */
+	{ 0xFF5B6B82u, 0xFFFFFFFFu, 0xFF334155u }, /*  1: E-  */
+	{ 0xFF4B5A70u, 0xFFFFFFFFu, 0xFF1E293Bu }, /*  2: E+  */
+	{ 0xFF0F766Eu, 0xFFFFFFFFu, 0xFF134E4Au }, /*  3: D-  */
+	{ 0xFF0D5C56u, 0xFFFFFFFFu, 0xFF063A36u }, /*  4: D+  */
+	{ 0xFF2563EBu, 0xFFFFFFFFu, 0xFF1E3A8Au }, /*  5: C-  */
+	{ 0xFF1D4ED8u, 0xFFFFFFFFu, 0xFF172554u }, /*  6: C+  */
+	{ 0xFF047857u, 0xFFFFFFFFu, 0xFF064E3Bu }, /*  7: B-  */
+	{ 0xFF065F46u, 0xFFFFFFFFu, 0xFF022C22u }, /*  8: B+  */
+	{ 0xFFB45309u, 0xFFFFFFFFu, 0xFF78350Fu }, /*  9: A-  */
+	{ 0xFF92400Eu, 0xFFFFFFFFu, 0xFF451A03u }, /* 10: A+  */
+	{ 0xFFC2410Cu, 0xFFFFFFFFu, 0xFF7C2D12u }, /* 11: S-  */
+	{ 0xFF9A3412u, 0xFFFFFFFFu, 0xFF431407u }, /* 12: S+  */
+	{ 0xFF991B1Bu, 0xFFFEF08Au, 0xFFF6C038u }, /* 13: SS- */
+	{ 0xFF7F1D1Du, 0xFFFDE047u, 0xFFFACC15u }, /* 14: SS+ */
+	{ 0xFF111827u, 0xFFFACC15u, 0xFFFACC15u }, /* 15: EX  */
+};
+
 /*
  * Draws a WCAG AA / CVD-safe species rank badge (and optional quarter-point cost).
- * SS and EX tiers use a thicker gold border when height allows so tier rank stays
- * distinguishable in grayscale as well as full color. Skips silently when rk is NULL.
+ * SS-, SS+, and EX tiers use a thicker gold border when height allows so top tiers
+ * stay distinguishable in grayscale as well as full color. Skips silently when rk is NULL.
  */
 static void DrawRankCostBadge(
 	struct GBAPoketopiaExt* ext, struct mPainter* p,
@@ -7040,24 +7113,8 @@ static void DrawRankCostBadge(
 	if (!ext || !p || !rk || !rk->valid || rk->tier >= POKE_SPECIES_TIER_COUNT || w <= 0 || h <= 0) {
 		return;
 	}
-	struct TierBadgePalette {
-		uint32_t bg;
-		uint32_t fg;
-		uint32_t bd;
-	};
-	static const struct TierBadgePalette sTierPal[POKE_SPECIES_TIER_COUNT] = {
-		{ 0xFF475569u, 0xFFFFFFFFu, 0xFF1E293Bu }, /* F  */
-		{ 0xFF64748Bu, 0xFFFFFFFFu, 0xFF334155u }, /* E  */
-		{ 0xFF0F766Eu, 0xFFFFFFFFu, 0xFF134E4Au }, /* D  */
-		{ 0xFF1D4ED8u, 0xFFFFFFFFu, 0xFF1E3A8Au }, /* C  */
-		{ 0xFF047857u, 0xFFFFFFFFu, 0xFF064E3Bu }, /* B  */
-		{ 0xFFB45309u, 0xFFFFFFFFu, 0xFF78350Fu }, /* A  */
-		{ 0xFFC2410Cu, 0xFFFFFFFFu, 0xFF7C2D12u }, /* S  */
-		{ 0xFF991B1Bu, 0xFFFEF08Au, 0xFFF6C038u }, /* SS */
-		{ 0xFF111827u, 0xFFFACC15u, 0xFFFACC15u }, /* EX */
-	};
 	const struct TierBadgePalette* pal = &sTierPal[rk->tier];
-	int bw = (rk->tier >= 7u && h >= 14) ? 2 : 1;
+	int bw = (rk->tier >= 13u && h >= 14) ? 2 : 1;
 	int rad = (h >= 14) ? 3 : 2;
 	DrawRoundedRectFill(p, x, y, w, h, rad, pal->bg);
 	DrawRoundedRectBorder(p, x, y, w, h, rad, pal->bd, bw);
@@ -7078,6 +7135,31 @@ static void DrawRankCostBadge(
 		maxW = 4;
 	}
 	DrawLabelBoldFit(ext, p, maxPt, 5, maxW, pal->fg, label, x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+}
+
+/*
+ * Draws a 9-bucket macro rank filter badge ("F".."EX") using its representative
+ * fine-tier palette for Box filter modals.
+ */
+static void DrawMacroRankBadge(
+	struct GBAPoketopiaExt* ext, struct mPainter* p,
+	int x, int y, int w, int h, uint8_t macroIdx) {
+	if (!ext || !p || macroIdx >= POKE_SPECIES_MACRO_TIER_COUNT || w <= 0 || h <= 0) {
+		return;
+	}
+	uint8_t fineIdx = sSpeciesMacroToFineTier[macroIdx];
+	const struct TierBadgePalette* pal = &sTierPal[fineIdx];
+	int bw = (macroIdx >= 7u && h >= 14) ? 2 : 1;
+	int rad = (h >= 14) ? 3 : 2;
+	DrawRoundedRectFill(p, x, y, w, h, rad, pal->bg);
+	DrawRoundedRectBorder(p, x, y, w, h, rad, pal->bd, bw);
+	int maxPt = (h < 13) ? 6 : ((h >= 17) ? 8 : 7);
+	int maxW = (h < 13) ? (w - 2) : (w - 4 - bw);
+	if (maxW < 4) {
+		maxW = 4;
+	}
+	DrawLabelBoldFit(ext, p, maxPt, 5, maxW, pal->fg,
+		sSpeciesMacroTierLabels[macroIdx], x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
 }
 
 /*
@@ -15566,7 +15648,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 			"ティア順", "タイプ順", "価格安い順", "価格高い順", "コスト高い順", "コスト低い順"
 		};
 		uint8_t sortIdx = (pkt->directSortMode < POKE_SCOUT_SORT_COUNT) ? pkt->directSortMode : 0u;
-		bool rankFiltActive = (pkt->directRankFilter >= 1u && pkt->directRankFilter <= POKE_SPECIES_TIER_COUNT);
+		bool rankFiltActive = (pkt->directRankFilter >= 1u && pkt->directRankFilter <= POKE_SPECIES_MACRO_TIER_COUNT);
 
 		/* Left Pane: Scrollable 8-row Catalog List */
 		DrawBox(&painter, 12, 48, 462, 364, 0xFFF8FAFCu, 0xFF2A3346u, 2);
@@ -15577,7 +15659,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 
 		char rfHdr[32];
 		if (rankFiltActive) {
-			snprintf(rfHdr, sizeof(rfHdr), "絞込:ランク%s", sSpeciesTierLabels[pkt->directRankFilter - 1u]);
+			snprintf(rfHdr, sizeof(rfHdr), "絞込:ランク%s", sSpeciesMacroTierLabels[pkt->directRankFilter - 1u]);
 		} else {
 			snprintf(rfHdr, sizeof(rfHdr), "絞込:全ランク");
 		}
@@ -18719,7 +18801,7 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 	const struct PoketopiaNameTable* abTable = store ? &store->abilityNames : NULL;
 	const struct PoketopiaNameTable* itTable = store ? &store->itemNames : NULL;
 	const struct PoketopiaNameTable* mvTable = store ? &store->moveNames : NULL;
-	bool hasRankFilter = (pkt->filterRank >= 1u && pkt->filterRank <= POKE_SPECIES_TIER_COUNT);
+	bool hasRankFilter = (pkt->filterRank >= 1u && pkt->filterRank <= POKE_SPECIES_MACRO_TIER_COUNT);
 	bool filterActive = (pkt->filterType != 0 || pkt->filterAttr != POKE_BOX_FILTER_ALL || hasRankFilter);
 	uint8_t boxCount = (pkt->boxCount > 0 && pkt->boxCount <= 14u) ? pkt->boxCount : 14u;
 	uint8_t activeBox = (pkt->boxId < boxCount) ? pkt->boxId : 0u;
@@ -18761,7 +18843,7 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 			}
 		}
 		if (hasRankFilter && pos + 1u < sizeof(parts)) {
-			snprintf(parts + pos, sizeof(parts) - pos, "%sランク%s", pos > 0u ? "×" : "", sSpeciesTierLabels[pkt->filterRank - 1u]);
+			snprintf(parts + pos, sizeof(parts) - pos, "%sランク%s", pos > 0u ? "×" : "", sSpeciesMacroTierLabels[pkt->filterRank - 1u]);
 		}
 		snprintf(filtHdr, sizeof(filtHdr), "[ON] %s (%u体)", parts, (unsigned) pkt->totalMatchedMons);
 	}
@@ -18996,7 +19078,7 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 			if (!(cell->flags & POKE_BOX_CELL_FLAG_EGG)) {
 				const struct PoketopiaSpeciesRank* cellRk = LookupSpeciesRank(store, cell->species);
 				if (cellRk) {
-					DrawRankCostBadge(ext, &painter, cx + 17, cy + 46, 18, 10, cellRk, false);
+					DrawRankCostBadge(ext, &painter, cx + 17, cy + 46, 20, 10, cellRk, false);
 				}
 			}
 			if (cell->heldItem != 0) {
@@ -19278,12 +19360,11 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 			} else if (r == 2u) {
 				DrawLabelBold(ext, &painter, 8, 0xFF334155u, "ランク帯絞り込み", dx + 28, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
 				if (hasRankFilter) {
-					uint8_t tierIdx = (uint8_t) (pkt->filterRank - 1u);
-					struct PoketopiaSpeciesRank tierBadge = { 0u, tierIdx, 0u, true };
+					uint8_t macroIdx = (uint8_t) (pkt->filterRank - 1u);
 					char rDesc[48];
-					snprintf(rDesc, sizeof(rDesc), "ランク%s (%s)", sSpeciesTierLabels[tierIdx], sSpeciesTierRanges[tierIdx]);
+					snprintf(rDesc, sizeof(rDesc), "ランク%s (%s)", sSpeciesMacroTierLabels[macroIdx], sSpeciesMacroTierRanges[macroIdx]);
 					DrawLabel(&painter, 8, 0xFF475569u, "<", dx + 216, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
-					DrawRankCostBadge(ext, &painter, dx + 228, ry + 10, 32, 18, &tierBadge, false);
+					DrawMacroRankBadge(ext, &painter, dx + 228, ry + 10, 32, 18, macroIdx);
 					DrawLabelBoldFit(ext, &painter, 8, 6, 128, 0xFF161A22u, rDesc, dx + 266, ry + 19, mALIGN_LEFT | mALIGN_VCENTER);
 					DrawLabel(&painter, 8, 0xFF475569u, ">", dx + 402, ry + 19, mALIGN_HCENTER | mALIGN_VCENTER);
 				} else {
@@ -20229,26 +20310,22 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 464, 12, 18, 84, true, 1.0f);
 	}
 
-	/* Species Rank & Cost Pill (if loaded) */
-	const struct PoketopiaSpeciesRank* rInfo = LookupSpeciesRank(store, pkt->species);
-	if (rInfo && !isEgg) {
-		static const char* const sTierNames[9] = { "F", "E", "D", "C", "B", "A", "S", "SS", "EX" };
-		uint8_t tier = (rInfo->tier < 9u) ? rInfo->tier : 0u;
-		char costStr[16];
-		unsigned whole = rInfo->costQuarter / 4u;
-		unsigned rem = (rInfo->costQuarter % 4u) * 25u;
-		if (rem == 0u) {
-			snprintf(costStr, sizeof(costStr), "%u", whole);
-		} else if (rem == 50u) {
-			snprintf(costStr, sizeof(costStr), "%u.5", whole);
-		} else {
-			snprintf(costStr, sizeof(costStr), "%u.%02u", whole, rem);
+	/* Species Rank & Cost Pill (prefer ROM-authoritative packet fields, fallback to TSV) */
+	if (!isEgg) {
+		const struct PoketopiaSpeciesRank* rInfo = LookupSpeciesRank(store, pkt->species);
+		uint8_t costQ = (pkt->speciesCostQuarter > 0u) ? pkt->speciesCostQuarter : (rInfo ? rInfo->costQuarter : 0u);
+		uint8_t tier = (pkt->speciesCostQuarter > 0u)
+			? ((pkt->speciesRankTier < POKE_SPECIES_TIER_COUNT) ? pkt->speciesRankTier : SpeciesRankTierFromCost(costQ))
+			: (rInfo ? rInfo->tier : 0u);
+		if (costQ > 0u && tier < POKE_SPECIES_TIER_COUNT) {
+			char costStr[16];
+			FormatCostQuarter(costQ, costStr, sizeof(costStr));
+			char rkBuf[32];
+			snprintf(rkBuf, sizeof(rkBuf), "ランク%s  コスト%s", sSpeciesTierLabels[tier], costStr);
+			DrawRoundedRectFill(&painter, 470, 8, 138, 26, 4, 0xFF1E293Bu);
+			DrawRoundedRectBorder(&painter, 470, 8, 138, 26, 4, 0xFF38BDF8u, 1);
+			DrawLabelBoldFit(ext, &painter, 7, 6, 128, 0xFFE0F2FEu, rkBuf, 539, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
-		char rkBuf[32];
-		snprintf(rkBuf, sizeof(rkBuf), "ランク%s  コスト%s", sTierNames[tier], costStr);
-		DrawRoundedRectFill(&painter, 470, 8, 138, 26, 4, 0xFF1E293Bu);
-		DrawRoundedRectBorder(&painter, 470, 8, 138, 26, 4, 0xFF38BDF8u, 1);
-		DrawLabelBoldFit(ext, &painter, 7, 6, 128, 0xFFE0F2FEu, rkBuf, 539, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
 	/* Ordinal Pill (1 / 6体) */
@@ -21381,7 +21458,17 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
 				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
 				mon->species, spBuf, sizeof(spBuf), "MON");
-			DrawLabelBoldFit(ext, &painter, 8, 6, 120, 0xFF161A22u, spName, cx + 39, cy + 13, mALIGN_LEFT | mALIGN_VCENTER);
+			bool hasCtxCost = (mon->speciesCostQuarter > 0u);
+			DrawLabelBoldFit(ext, &painter, 8, 5, hasCtxCost ? 72 : 120, 0xFF161A22u, spName, cx + 39, cy + 13, mALIGN_LEFT | mALIGN_VCENTER);
+			if (hasCtxCost) {
+				struct PoketopiaSpeciesRank ctxRk = {
+					mon->speciesCostQuarter,
+					SpeciesRankTierFromCost(mon->speciesCostQuarter),
+					0u,
+					true
+				};
+				DrawRankCostBadge(ext, &painter, cx + 114, cy + 5, 48, 14, &ctxRk, true);
+			}
 
 			char itBuf[32];
 			const char* itName = (mon->heldItem != 0)
