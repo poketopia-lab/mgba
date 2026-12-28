@@ -21,7 +21,7 @@ Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   names_moves.tsv             <id>\t<utf8 name>
   moves_meta.tsv              <id>\t<type>\t<category>\t<power>  (compiled enum values)
   moves_detail.tsv            <id>\t<target_ja>\t<contact>\t<tags>\t<effect_ja>
-  species_rank.tsv            <species_id>\t<symbol>\t<cost_quarter>\t<tier>\t<flags>
+  species_rank.tsv            <species_id>\t<symbol>\t<cost_quarter>\t<tier>\t<flags> (+ multi-rule columns)
   abilities_symbols.tsv       <ability_id>\t<ABILITY_SYMBOL>
   balance_species.tsv         Normalized species balance overrides from gen_balance.py
   balance_items.tsv           Normalized item balance overrides from gen_balance.py

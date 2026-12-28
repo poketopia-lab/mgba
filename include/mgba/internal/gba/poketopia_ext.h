@@ -1296,7 +1296,7 @@ struct PoketopiaScoutPacket {
 	struct PoketopiaScoutCard candidates[POKE_SCOUT_CANDIDATE_COUNT];
 	struct PoketopiaScoutCatalogRow directRows[POKE_SCOUT_DIRECT_VISIBLE];
 	uint8_t statusUtf8[64];
-	uint8_t directRankFilter; /* 0 = ALL, 1..9 = F..EX */
+	uint8_t directRankFilter; /* 0 = ALL, 1..9 = macro F..EX */
 	uint8_t balanceModeMask;  /* 0x189: CustomBalance_GetActiveModeMask() (bits 0..5) */
 	uint8_t reserved[70];
 };
@@ -1652,7 +1652,7 @@ struct PoketopiaBoxUiPacket {
 	uint8_t assistCursor;
 	uint8_t sparringFormat;
 	uint8_t assistFlags;
-	uint8_t filterRank;      /* 0 = ALL, 1..9 = F..EX */
+	uint8_t filterRank;      /* 0 = ALL, 1..9 = macro F..EX */
 	uint8_t balanceModeMask; /* 0x1C0: CustomBalance_GetActiveModeMask() (bits 0..5) */
 	uint8_t reserved[15];
 };
@@ -1982,7 +1982,7 @@ struct PoketopiaSummaryPacket {
 	uint8_t metLevel;
 	uint8_t metLocation;
 	uint8_t moveCount;
-	uint8_t speciesRankTier;
+	uint8_t speciesRankTier; /* Fine 16-level tier index 0..15 (F..EX) */
 
 	uint16_t stats[6];
 	uint8_t evs[6];
@@ -1994,7 +1994,7 @@ struct PoketopiaSummaryPacket {
 	uint8_t nicknameUtf8[24];
 	uint8_t otNameUtf8[16];
 	uint8_t statusUtf8[64];
-	uint8_t speciesCostQuarter; /* 0x0E8: Relative species cost in 0.25 units */
+	uint8_t speciesCostQuarter; /* Context-aware cup species cost in 0.25 units */ /* 0x0E8: Relative species cost in 0.25 units */
 	uint8_t balanceModeMask;    /* 0x0E9: CustomBalance_GetActiveModeMask() (bits 0..5) */
 	uint16_t passiveAbility;    /* 0x0EA: Effective species passive (0 when Egg/OFF/duplicate) */
 	uint8_t reserved[228];      /* 0x0EC: Explicit zero padding to exact 464 B */
@@ -2047,7 +2047,7 @@ struct PoketopiaPartyPickerMon {
 	uint8_t teraType;
 	uint8_t level;
 	uint8_t gimmickFlags;
-	uint8_t speciesCostQuarter;
+	uint8_t speciesCostQuarter; /* Context-aware cup species cost in 0.25 units */
 	uint16_t abilityId;
 };
 

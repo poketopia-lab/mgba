@@ -71,20 +71,29 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
 
         lines = tsv_path.read_text(encoding="utf-8").splitlines()
         self.assertGreaterEqual(len(lines), 1, "species_rank.tsv must contain a header line")
-        self.assertEqual(lines[0], "species_id\tsymbol\tcost_quarter\ttier\tflags")
+        self.assertEqual(
+            lines[0],
+            "species_id\tsymbol\tcost_quarter\ttier\tflags\ts_base\td_base\ts_inv\td_inv\tg_mega\tg_z\tg_dmax\tg_tera\tbase_max",
+        )
 
+        valid_tiers = {
+            "F", "E-", "E+", "D-", "D+", "C-", "C+", "B-",
+            "B+", "A-", "A+", "S-", "S+", "SS-", "SS+", "EX",
+        }
         # Parse all non-empty data rows by species symbol for exact anchor checks.
-        rows_by_symbol: dict[str, tuple[int, str, int]] = {}
+        rows_by_symbol: dict[str, tuple[int, str, int, list[int]]] = {}
         scout_eligible = 0
         for raw_line in lines[1:]:
             if not raw_line.strip():
                 continue
             cols = raw_line.split("\t")
-            self.assertEqual(len(cols), 5, f"Expected 5 columns in row: {raw_line!r}")
+            self.assertEqual(len(cols), 14, f"Expected 14 columns in row: {raw_line!r}")
             cost_q = int(cols[2])
             tier = cols[3]
+            self.assertIn(tier, valid_tiers, f"Invalid 16-level tier {tier!r} in row: {raw_line!r}")
             flags = int(cols[4])
-            rows_by_symbol[cols[1]] = (cost_q, tier, flags)
+            extra = [int(c) for c in cols[5:]]
+            rows_by_symbol[cols[1]] = (cost_q, tier, flags, extra)
             if flags & 1:
                 scout_eligible += 1
 
@@ -93,16 +102,34 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
 
         expected_anchors = {
             "SPECIES_ARCEUS_NORMAL": (38, "EX"),
-            "SPECIES_GARCHOMP": (21, "A"),
-            "SPECIES_MANAPHY": (13, "C"),
-            "SPECIES_PHIONE": (6, "E"),
-            "SPECIES_CALYREX": (5, "E"),
+            "SPECIES_RAYQUAZA": (39, "EX"),
+            "SPECIES_RAYQUAZA_MEGA": (39, "EX"),
+            "SPECIES_PALKIA": (31, "SS+"),
+            "SPECIES_PALKIA_ORIGIN": (30, "SS+"),
+            "SPECIES_GARCHOMP": (24, "S-"),
+            "SPECIES_GARCHOMP_MEGA": (18, "B+"),
+            "SPECIES_KILOWATTREL": (22, "A+"),
+            "SPECIES_DURANT": (21, "A+"),
+            "SPECIES_SHEDINJA": (25, "S+"),
+            "SPECIES_MANAPHY": (18, "B+"),
+            "SPECIES_WISHIWASHI_SOLO": (14, "C+"),
+            "SPECIES_REGIGIGAS": (13, "C+"),
+            "SPECIES_SLAKING": (12, "C-"),
+            "SPECIES_CALYREX": (7, "D-"),
+            "SPECIES_PHIONE": (6, "E+"),
             "SPECIES_COSMOG": (1, "F"),
         }
         for symbol, (exp_cost, exp_tier) in expected_anchors.items():
             self.assertIn(symbol, rows_by_symbol, f"Missing anchor species: {symbol}")
-            actual_cost, actual_tier, _ = rows_by_symbol[symbol]
+            actual_cost, actual_tier, _, _ = rows_by_symbol[symbol]
             self.assertEqual((actual_cost, actual_tier), (exp_cost, exp_tier), symbol)
+
+        # Item-lock and multi-rule invariants: Palkia > Palkia-Origin, Garchomp > Mega Garchomp,
+        # Kilowattrel Dynamax surge, Regice Inverse boost.
+        self.assertGreater(rows_by_symbol["SPECIES_PALKIA"][0], rows_by_symbol["SPECIES_PALKIA_ORIGIN"][0])
+        self.assertGreater(rows_by_symbol["SPECIES_GARCHOMP"][0], rows_by_symbol["SPECIES_GARCHOMP_MEGA"][0])
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_KILOWATTREL"][3][6], 6)  # g_dmax
+        self.assertGreater(rows_by_symbol["SPECIES_REGICE"][3][2], rows_by_symbol["SPECIES_REGICE"][3][0])  # s_inv > s_base
 
     def test_sync_balance_tsvs_exports_normalized_tables_without_touching_rom(self) -> None:
         """Verify sync_balance_tsvs exports all 4 balance TSVs with expected headers and rows.
@@ -539,7 +566,10 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             self.assertEqual(row_count, len(lines) - 1)
             self.assertGreaterEqual(row_count, 1500)
 
-            valid_tiers = {"F", "E", "D", "C", "B", "A", "S", "SS", "EX"}
+            valid_tiers = {
+                "F", "E-", "E+", "D-", "D+", "C-", "C+", "B-",
+                "B+", "A-", "A+", "S-", "S+", "SS-", "SS+", "EX",
+            }
             for raw_line in lines[1:]:
                 cols = raw_line.split("\t")
                 self.assertEqual(len(cols), 6, f"Expected 6 columns: {raw_line!r}")
