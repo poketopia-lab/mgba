@@ -19760,10 +19760,10 @@ static void RenderQuestUiOverlay(struct GBAPoketopiaExt* ext) {
 
 /*
  * Formats a localized Japanese choice string for an HPTH Option Menu item ID
- * (0..25, matching emerald-poketopia enum CustomOptionId).
+ * (0..28, matching emerald-poketopia enum CustomOptionId).
  *
  * Params:
- *   optId   - Option identifier in [0..25] (24 = PASSIVE_ABILITY, 25 = CLOSE).
+ *   optId   - Option identifier in [0..28] (27 = PASSIVE_ABILITY, 28 = CLOSE).
  *   choice  - Active choice index for optId (0 = ON for binary toggles).
  *   out     - Output UTF-8 buffer.
  *   outSize - Capacity of out in bytes.
@@ -19823,16 +19823,19 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 21: /* ITEM_PACK_FREE */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（0BP）" : "OFF");
 		return;
-	case 22: /* BALANCE_MODE */
+	case 22: /* BALANCE_STATS_TYPES */
+	case 23: /* BALANCE_ABILITIES */
+	case 24: /* BALANCE_ITEMS */
+	case 25: /* BALANCE_MOVES */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（調整あり）" : "OFF（原作準拠）");
 		return;
-	case 23: /* BONUS_MOVES */
+	case 26: /* BONUS_MOVES */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（+4技解禁）" : "OFF");
 		return;
-	case 24: /* PASSIVE_ABILITY */
+	case 27: /* PASSIVE_ABILITY */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（第2特性有効）" : "OFF");
 		return;
-	case 25: /* CLOSE */
+	case 28: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -19842,8 +19845,8 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 }
 
 /*
- * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 26 option
- * IDs (0..24 settings including Passive Ability + 25 Save & Exit).
+ * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 29 option
+ * IDs (0..27 settings including 4-way split balance & Passive Ability + 28 Save & Exit).
  *
  * Params:
  *   ext - Extension context holding optionPacket, fonts, assets, and canvas.
@@ -19854,7 +19857,7 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
  * Postconditions:
  *   Draws category tabs, 8 visible option rows, scrollbar, and 2-line description.
  * Edge cases:
- *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 26 to fallback text.
+ *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 29 to fallback text.
  */
 static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
@@ -19875,7 +19878,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[26] = {
+	static const char* const sOptionLabels[29] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -19898,12 +19901,15 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"技編集の無料化（0BP）",
 		"ステータス編集の無料化（0BP）",
 		"BP道具パック無料化（0BP）",
-		"バランス調整モード",
+		"バランス調整：種族値・タイプ",
+		"バランス調整：特性",
+		"バランス調整：どうぐ",
+		"バランス調整：わざ",
 		"追加タマゴ技（ボーナス技）",
 		"パッシブ特性（第2特性）",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[26] = {
+	static const char* const sOptionDescs[29] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -19926,7 +19932,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"ONにすると技編集画面（HPT4）での技習得・PP最大化の消費BPがすべて0になります。",
 		"ONにするとステータス編集画面（HPT3）での性格・特性・能力・テラス変更の消費BPが0になります。",
 		"ONにするとコロシアムBP交換所の道具パック交換が0BPになります。",
-		"種族値・特性・タイプ・道具・技のポケトピア独自バランス調整を有効にします（既定は原作準拠のOFF）。",
+		"ポケモンの種族値・タイプの独自バランス調整を有効にします（既定は原作準拠のOFF）。",
+		"ポケモンの通常・隠れ特性の独自バランス調整を有効にします（既定は原作準拠のOFF）。",
+		"対戦用持ち物（専用玉1.3倍・かるいし・ねらいのまと等）のバランス調整を有効にします（既定はOFF）。",
+		"技の威力・命中・PP・タイプ・優先度の独自バランス調整を有効にします（既定は原作準拠のOFF）。",
 		"種族ごとの追加タマゴ技（最大4種）を技編集・対戦で使用可能にします（既定はOFF）。",
 		"通常特性に加えて全種族へ第2特性（パッシブ特性）を有効化します。OFF時は完全バニラ挙動になります。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
@@ -19983,7 +19992,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 25u);
+		bool isClose = (choiceCount == 0u || optId == 28u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -20000,7 +20009,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 26u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 29u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -20046,8 +20055,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 26u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 26u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 29u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 29u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];
