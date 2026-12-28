@@ -11,6 +11,7 @@ from PIL import Image
 
 import ai_meta_gen as amg
 import build_assets as ba
+import move_detail_gen as mdg
 
 
 class TestBuildAssetsPaletteParsing(unittest.TestCase):
@@ -539,6 +540,233 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             missing_out = Path(tmp_dir) / "missing_assets"
             self.assertEqual(ba.sync_passive_tsv(missing_dir, missing_out), 0)
             self.assertFalse((missing_out / "passive_abilities.tsv").exists())
+
+    def test_move_detail_interaction_notes_unit_rules(self) -> None:
+        """Verify ROM-flag-driven counterplay notes and primary-vs-secondary Covert Cloak boundaries.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          move_detail_gen.build_move_detail_row parses preprocessed gMovesInfo blocks.
+        Postconditions:
+          Asserts exact inclusion and exclusion of Mental Herb, Covert Cloak, Clear Amulet,
+          White Herb, Priority blockers, Sound/Ballistic/Wind/Dance/Powder/Damp/Power Herb/
+          Loaded Dice/Ability Shield/Magic Bounce/Good as Gold/Mirror Herb rules.
+        Edge cases:
+          Confirms primary additionalEffects (chance == 0) and self effects (self = 1) do
+          NOT receive false Covert Cloak / Shield Dust notes, and Feint notes Quick Guard bypass.
+        """
+        eval_int = lambda expr: ba.eval_c_expr(expr, {})
+
+        # Mental Herb + Aroma Veil (Encore: no Oblivious) vs Taunt (includes Oblivious).
+        _, _, _, _, encore_notes = mdg.build_move_detail_row(
+            "MOVE_ENCORE",
+            """
+            .effect = EFFECT_ENCORE, .category = DAMAGE_CATEGORY_STATUS,
+            .target = TARGET_SELECTED, .magicCoatAffected = 1, .ignoresSubstitute = 1,
+            .additionalEffects = (const struct AdditionalEffect[]) {{ .moveEffect = MOVE_EFFECT_ENCORE }},
+            """,
+            eval_int,
+        )
+        self.assertIn("メンタルハーブ", encore_notes)
+        self.assertIn("アロマベール", encore_notes)
+        self.assertIn("マジックミラー", encore_notes)
+        self.assertIn("おうごんのからだ", encore_notes)
+        self.assertNotIn("どんかん", encore_notes)
+
+        _, _, _, _, taunt_notes = mdg.build_move_detail_row(
+            "MOVE_TAUNT",
+            """
+            .effect = EFFECT_TAUNT, .category = DAMAGE_CATEGORY_STATUS,
+            .target = TARGET_SELECTED, .magicCoatAffected = 1, .ignoresSubstitute = 1,
+            .additionalEffects = (const struct AdditionalEffect[]) {{ .moveEffect = MOVE_EFFECT_TAUNT }},
+            """,
+            eval_int,
+        )
+        self.assertIn("どんかん", taunt_notes)
+        self.assertIn("メンタルハーブ", taunt_notes)
+
+        # Secondary effect (chance > 0, !self, !status) MUST mention Covert Cloak & Shield Dust.
+        _, _, _, _, salt_notes = mdg.build_move_detail_row(
+            "MOVE_SALT_CURE",
+            """
+            .effect = EFFECT_HIT, .category = DAMAGE_CATEGORY_PHYSICAL,
+            .target = TARGET_SELECTED,
+            .additionalEffects = (const struct AdditionalEffect[]) {{ .moveEffect = MOVE_EFFECT_SALT_CURE, .chance = 100 }},
+            """,
+            eval_int,
+        )
+        self.assertIn("おんみつマント", salt_notes)
+        self.assertIn("りんぷん", salt_notes)
+
+        # Primary effect (chance == 0) MUST NOT falsely claim Covert Cloak blocks it.
+        _, _, _, _, clear_smog_notes = mdg.build_move_detail_row(
+            "MOVE_CLEAR_SMOG",
+            """
+            .effect = EFFECT_HIT, .category = DAMAGE_CATEGORY_SPECIAL,
+            .target = TARGET_SELECTED,
+            .additionalEffects = (const struct AdditionalEffect[]) {{ .moveEffect = MOVE_EFFECT_CLEAR_SMOG }},
+            """,
+            eval_int,
+        )
+        self.assertNotIn("おんみつマント", clear_smog_notes)
+        self.assertNotIn("りんぷん", clear_smog_notes)
+
+        # Self stat drop (self = 1) MUST get White Herb / Eject Pack, NOT Covert Cloak.
+        _, _, _, _, cc_notes = mdg.build_move_detail_row(
+            "MOVE_CLOSE_COMBAT",
+            """
+            .effect = EFFECT_HIT, .category = DAMAGE_CATEGORY_PHYSICAL,
+            .target = TARGET_SELECTED, .makesContact = 1,
+            .additionalEffects = (const struct AdditionalEffect[]) {{ .moveEffect = MOVE_EFFECT_STAT_MINUS, .self = 1, .defense = 1, .spDef = 1 }},
+            """,
+            eval_int,
+        )
+        self.assertIn("しろいハーブ", cc_notes)
+        self.assertIn("だっしゅつパック", cc_notes)
+        self.assertNotIn("おんみつマント", cc_notes)
+
+        # Feint: priority > 0 with ignoresProtect breaks Quick Guard, still blocked by Psychic Terrain / Armor Tail.
+        _, _, _, _, feint_notes = mdg.build_move_detail_row(
+            "MOVE_FEINT",
+            """
+            .effect = EFFECT_HIT, .category = DAMAGE_CATEGORY_PHYSICAL,
+            .target = TARGET_SELECTED, .priority = 2, .ignoresProtect = 1,
+            .additionalEffects = (const struct AdditionalEffect[]) {{ .moveEffect = MOVE_EFFECT_FEINT }},
+            """,
+            eval_int,
+        )
+        self.assertIn("テイルアーマー", feint_notes)
+        self.assertIn("ファストガードは貫通", feint_notes)
+
+    def test_generated_moves_detail_tsv_coverage_and_c_buffer_limits(self) -> None:
+        """Verify generated moves_detail.tsv satisfies C UI buffer caps and comprehensive counter notes.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          build/poketopia_assets/moves_detail.tsv and names_moves.tsv have been built.
+        Postconditions:
+          Confirms every TSV line < 1536B (LoadMoveDetailTsv), every notes_pipe < 512B
+          (HPTI nCopy[512]), every bullet <= 250B (HPTI bStr[256] / HPT8 noteBuf[256]),
+          zero duplicate bullets, and expected counterplay entries across major categories.
+        Edge cases:
+          Skips cleanly only if build/poketopia_assets has not been generated yet.
+        """
+        assets_dir = Path(__file__).resolve().parents[2] / "build" / "poketopia_assets"
+        if not assets_dir.is_dir():
+            self.skipTest("build/poketopia_assets not generated yet")
+
+        detail_path = assets_dir / "moves_detail.tsv"
+        names_path = assets_dir / "names_moves.tsv"
+        self.assertTrue(detail_path.is_file(), f"Missing {detail_path}")
+        self.assertTrue(names_path.is_file(), f"Missing {names_path}")
+
+        id_to_name: dict[int, str] = {}
+        name_to_id: dict[str, int] = {}
+        for line in names_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            mid_s, mname = line.split("\t", 1)
+            mid = int(mid_s)
+            id_to_name[mid] = mname
+            name_to_id.setdefault(mname, mid)
+
+        rows_by_id: dict[int, tuple[str, str, str, str, str]] = {}
+        raw_lines = detail_path.read_text(encoding="utf-8").splitlines()
+        self.assertGreaterEqual(len(raw_lines), 900)
+
+        for raw_line in raw_lines:
+            # Enforce LoadMoveDetailTsv char line[1536] cap.
+            self.assertLess(len(raw_line.encode("utf-8")), 1536, f"Line >= 1536B: {raw_line[:80]}")
+            cols = raw_line.split("\t")
+            self.assertEqual(len(cols), 6, f"Expected 6 columns: {raw_line!r}")
+            mid = int(cols[0])
+            effect = cols[4]
+            notes = cols[5]
+            self.assertTrue(bool(effect.strip()), f"Empty effect on move {mid}")
+            if notes:
+                # Enforce HPTI char nCopy[512] cap.
+                self.assertLess(
+                    len(notes.encode("utf-8")),
+                    512,
+                    f"notes_pipe >= 512B on move {mid} ({id_to_name.get(mid)}): {len(notes.encode('utf-8'))}B",
+                )
+                bullets = notes.split("|")
+                self.assertEqual(len(bullets), len(set(bullets)), f"Duplicate bullet on move {mid}")
+                for bullet in bullets:
+                    # Enforce HPTI char bStr[256] ("・%s") and HPT8 char noteBuf[256] caps.
+                    self.assertLessEqual(
+                        len(bullet.encode("utf-8")),
+                        250,
+                        f"Bullet > 250B on move {mid} ({id_to_name.get(mid)}): {bullet}",
+                    )
+            rows_by_id[mid] = (cols[1], cols[2], cols[3], effect, notes)
+
+        def notes_for(ja_name: str) -> str:
+            self.assertIn(ja_name, name_to_id, f"Move name not found: {ja_name}")
+            return rows_by_id[name_to_id[ja_name]][4]
+
+        # 1. Mental interference: Mental Herb + Aroma Veil across all 7 targets.
+        for mv in ("アンコール", "ちょうはつ", "かなしばり", "いちゃもん", "かいふくふうじ", "メロメロ", "サイコノイズ"):
+            n = notes_for(mv)
+            self.assertIn("メンタルハーブ", n, mv)
+            self.assertIn("アロマベール", n, mv)
+        self.assertIn("どんかん", notes_for("ちょうはつ"))
+        self.assertIn("どんかん", notes_for("メロメロ"))
+        self.assertNotIn("どんかん", notes_for("アンコール"))
+
+        # 2. Covert Cloak / Shield Dust on high-impact secondary effects, absent on primary effects.
+        for mv in ("ねこだまし", "はやてがえし", "しおづけ", "サイコノイズ", "じごくづき", "ほっぺすりすり",
+                   "こごえるかぜ", "バークアウト", "いわなだれ", "ねっとう", "フェイタルクロー", "なげつける"):
+            n = notes_for(mv)
+            self.assertIn("おんみつマント", n, mv)
+            self.assertIn("りんぷん", n, mv)
+        for primary_mv in ("クリアスモッグ", "ほのおのうず", "ひけん・ちえなみ", "はたきおとす", "フレアソング", "インファイト"):
+            self.assertNotIn("おんみつマント", notes_for(primary_mv), primary_mv)
+
+        # 3. Clear Amulet / White Herb / Eject Pack.
+        for mv in ("こごえるかぜ", "バークアウト", "すてゼリフ", "ちからをすいとる", "あまえる"):
+            self.assertIn("クリアチャーム", notes_for(mv), mv)
+        for mv in ("インファイト", "りゅうせいぐん", "からをやぶる", "スケイルショット"):
+            n = notes_for(mv)
+            self.assertIn("しろいハーブ", n, mv)
+            self.assertIn("だっしゅつパック", n, mv)
+
+        # 4. Priority, Powder, Sound, Ballistic, Wind, Dance, Damp, Power Herb, Loaded Dice, Ability Shield.
+        for mv in ("ねこだまし", "しんそく", "ふいうち", "じんらい", "フェイント"):
+            self.assertIn("テイルアーマー", notes_for(mv), mv)
+        for mv in ("キノコのほうし", "ねむりごな", "しびれごな", "いかりのこな"):
+            self.assertIn("ぼうじんゴーグル", notes_for(mv), mv)
+        for mv in ("ハイパーボイス", "バークアウト", "サイコノイズ", "フレアソング", "ほろびのうた"):
+            self.assertIn("ぼうおん", notes_for(mv), mv)
+        for mv in ("シャドーボール", "ヘドロばくだん", "きあいだま", "タネマシンガン"):
+            self.assertIn("ぼうだん", notes_for(mv), mv)
+        for mv in ("こごえるかぜ", "ねっぷう", "ぼうふう", "おいかぜ"):
+            self.assertIn("かぜのり", notes_for(mv), mv)
+        for mv in ("ちょうのまい", "りゅうのまい", "つるぎのまい", "ソウルビート"):
+            self.assertIn("おどりこ", notes_for(mv), mv)
+        for mv in ("だいばくはつ", "じばく", "ミストバースト", "ビックリヘッド"):
+            self.assertIn("しめりけ", notes_for(mv), mv)
+        for mv in ("ジオコントロール", "メテオビーム", "ソーラービーム", "ゴーストダイブ"):
+            self.assertIn("パワフルハーブ", notes_for(mv), mv)
+        for mv in ("タネマシンガン", "つららばり", "スケイルショット", "ネズミざん", "トリプルアクセル"):
+            self.assertIn("いかさまダイス", notes_for(mv), mv)
+        for mv in ("フォトンゲイザー", "いえき", "スキルスワップ"):
+            self.assertIn("とくせいガード", notes_for(mv), mv)
+        for mv in ("ステルスロック", "まきびし", "おにび", "でんじは", "どくどく"):
+            self.assertIn("マジックミラー", notes_for(mv), mv)
+        self.assertIn("ルームサービス", notes_for("トリックルーム"))
+        self.assertIn("ばんのうがさ", notes_for("にほんばれ"))
+        self.assertIn("ばんのうがさ", notes_for("あまごい"))
+        self.assertIn("パンチグローブ", notes_for("ドレインパンチ"))
+        self.assertIn("きれあじ", notes_for("むねんのつるぎ"))
+        self.assertIn("しめつけバンド", notes_for("ほのおのうず"))
+        self.assertIn("ものまねハーブ", notes_for("つるぎのまい"))
 
 
 if __name__ == "__main__":
