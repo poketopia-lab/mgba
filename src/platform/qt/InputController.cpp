@@ -390,10 +390,11 @@ int InputController::pollEvents() {
 		activeButtons |= im.mapHats(pad->currentHats());
 #if defined(BUILD_SDL) && SDL_VERSION_ATLEAST(2, 0, 0)
 		if (pad->type() == SDL_BINDING_CONTROLLER) {
-			if (buttons.size() > SDL_CONTROLLER_BUTTON_X && buttons[SDL_CONTROLLER_BUTTON_X] && im.mapKey(SDL_CONTROLLER_BUTTON_X) == -1) {
+			// Map virtual Poketopia X/Y by Nintendo physical positions (North = SDL Y -> X, West = SDL X -> Y).
+			if (buttons.size() > SDL_CONTROLLER_BUTTON_Y && buttons[SDL_CONTROLLER_BUTTON_Y] && im.mapKey(SDL_CONTROLLER_BUTTON_Y) == -1) {
 				activeButtons |= 1 << 16;
 			}
-			if (buttons.size() > SDL_CONTROLLER_BUTTON_Y && buttons[SDL_CONTROLLER_BUTTON_Y] && im.mapKey(SDL_CONTROLLER_BUTTON_Y) == -1) {
+			if (buttons.size() > SDL_CONTROLLER_BUTTON_X && buttons[SDL_CONTROLLER_BUTTON_X] && im.mapKey(SDL_CONTROLLER_BUTTON_X) == -1) {
 				activeButtons |= 1 << 17;
 			}
 			if (axes.size() > SDL_CONTROLLER_AXIS_TRIGGERLEFT && axes[SDL_CONTROLLER_AXIS_TRIGGERLEFT] >= im.axisThreshold(SDL_CONTROLLER_AXIS_TRIGGERLEFT) && im.mapAxis(SDL_CONTROLLER_AXIS_TRIGGERLEFT, axes[SDL_CONTROLLER_AXIS_TRIGGERLEFT]) == -1) {
