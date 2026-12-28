@@ -783,6 +783,100 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertIn("しめつけバンド", notes_for("ほのおのうず"))
         self.assertIn("ものまねハーブ", notes_for("つるぎのまい"))
 
+    def test_generated_champions_moves_detail_tsv_coverage_and_c_buffer_limits(self) -> None:
+        """Verify generated champions_moves_detail.tsv satisfies C UI caps and Phase 1+2 overrides.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          build/poketopia_assets/champions_moves_detail.tsv and names_moves.tsv have been built.
+        Postconditions:
+          Confirms exact 27 Champions move-detail overrides, < 1536B line, < 512B notes_pipe,
+          <= 250B per bullet, zero duplicate bullets, and verified Phase 1+2 wording/tags/target.
+        Edge cases:
+          Skips cleanly only if build/poketopia_assets has not been generated yet.
+        """
+        assets_dir = Path(__file__).resolve().parents[2] / "build" / "poketopia_assets"
+        if not assets_dir.is_dir():
+            self.skipTest("build/poketopia_assets not generated yet")
+
+        ch_path = assets_dir / "champions_moves_detail.tsv"
+        names_path = assets_dir / "names_moves.tsv"
+        self.assertTrue(ch_path.is_file(), f"Missing {ch_path}")
+        self.assertTrue(names_path.is_file(), f"Missing {names_path}")
+
+        name_to_id: dict[str, int] = {}
+        for line in names_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            mid_s, mname = line.split("\t", 1)
+            name_to_id.setdefault(mname, int(mid_s))
+
+        raw_lines = [ln for ln in ch_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(raw_lines), len(mdg.CHAMPIONS_MOVE_DETAIL_DELTAS))
+        self.assertEqual(len(raw_lines), 27)
+
+        rows_by_id: dict[int, tuple[str, str, str, str, str]] = {}
+        for raw_line in raw_lines:
+            self.assertLess(len(raw_line.encode("utf-8")), 1536, f"Line >= 1536B: {raw_line[:80]}")
+            cols = raw_line.split("\t")
+            self.assertEqual(len(cols), 6, f"Expected 6 columns: {raw_line!r}")
+            mid = int(cols[0])
+            tags = cols[3]
+            effect = cols[4]
+            notes = cols[5]
+            self.assertTrue(bool(effect.strip()), f"Empty effect on Champions move {mid}")
+            self.assertLess(len(tags.encode("utf-8")), 128, f"tags >= 128B on move {mid}")
+            if notes:
+                self.assertLess(len(notes.encode("utf-8")), 512, f"notes >= 512B on move {mid}")
+                bullets = notes.split("|")
+                self.assertEqual(len(bullets), len(set(bullets)), f"Duplicate bullet on move {mid}")
+                for bullet in bullets:
+                    self.assertLessEqual(len(bullet.encode("utf-8")), 250, f"Bullet > 250B on move {mid}")
+            rows_by_id[mid] = (cols[1], cols[2], tags, effect, notes)
+
+        def row_for(ja_name: str) -> tuple[str, str, str, str, str]:
+            self.assertIn(ja_name, name_to_id, f"Move name not found: {ja_name}")
+            mid = name_to_id[ja_name]
+            self.assertIn(mid, rows_by_id, f"Missing Champions detail row for {ja_name} ({mid})")
+            return rows_by_id[mid]
+
+        # Phase 1 secondary-effect & stat-stage overrides
+        self.assertIn("20%", row_for("いわなだれ")[3])
+        self.assertIn("20%", row_for("アイアンヘッド")[3])
+        self.assertIn("10%", row_for("ムーンフォース")[3])
+        self.assertIn("30%", row_for("フェイタルクロー")[3])
+        self.assertIn("斬撃", row_for("フェイタルクロー")[2])
+        self.assertIn("2段階下げ", row_for("どくのいと")[3])
+        self.assertIn("2段階下がる", row_for("ゴールドラッシュ")[3])
+        self.assertIn("追加効果なし", row_for("フリーズドライ")[3])
+        self.assertEqual(row_for("フリーズドライ")[4], "")
+
+        # Phase 2 target & move-flag overrides
+        self.assertEqual(row_for("ミルクのみ")[0], "自分か味方")
+        for claw in ("メタルクロー", "ブレイククロー", "ドラゴンクロー", "シャドークロー"):
+            self.assertIn("斬撃", row_for(claw)[2], claw)
+            self.assertIn("きれあじ", row_for(claw)[4], claw)
+        self.assertIn("パンチ", row_for("でんこうそうげき")[2])
+        self.assertIn("音", row_for("ドラゴンエール")[2])
+        self.assertIn("みがわり貫通", row_for("とおぼえ")[2])
+
+        # Phase 2 battle-engine move behavior overrides
+        self.assertIn("1/16", row_for("しおづけ")[3])
+        self.assertIn("1/8", row_for("しおづけ")[3])
+        self.assertIn("リセット", row_for("ふんどのこぶし")[3])
+        self.assertIn("優先度", row_for("アンコール")[4])
+        self.assertIn("選択不可", row_for("ねこだまし")[4])
+        self.assertIn("選択不可", row_for("であいがしら")[4])
+        self.assertIn("選択不可", row_for("はきだす")[4])
+        self.assertIn("選択不可", row_for("もえつきる")[4])
+        self.assertIn("選択自体は可能", row_for("ゲップ")[3])
+        self.assertIn("技を選択でき", row_for("ほおばる")[4])
+        self.assertIn("別のポケモンの専用装備は落とせる", row_for("はたきおとす")[4])
+        self.assertIn("加熱が発生", row_for("くちばしキャノン")[4])
+
 
 if __name__ == "__main__":
     unittest.main()

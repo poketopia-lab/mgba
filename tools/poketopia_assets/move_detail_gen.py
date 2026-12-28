@@ -2331,3 +2331,211 @@ def build_move_detail_row(
 
     effect_ja = "".join(parts).replace("\t", " ").replace("\n", " ").strip()
     return (target_ja, contact_code, "|".join(tags), effect_ja, notes_pipe)
+
+
+# Champions Mode move-detail overrides layered on top of vanilla moves_detail.tsv
+# when POKE_BALANCE_MASK_CHAMPIONS (bit 6) is active. Covers all 7 Phase 1
+# secondary-effect / stat-stage changes, 8 Phase 2 move-flag changes, Milk Drink's
+# TARGET_USER_OR_ALLY change, and the 12 move-specific Phase 2 battle engine rules.
+CHAMPIONS_MOVE_DETAIL_DELTAS: dict[str, dict[str, object]] = {
+    # Phase 1 secondary-effect & stat-stage changes (7 moves)
+    "MOVE_ROCK_SLIDE": {
+        "effect": "20%の確率で相手をひるませる。",
+    },
+    "MOVE_IRON_HEAD": {
+        "effect": "20%の確率で相手をひるませる。",
+    },
+    "MOVE_MOONBLAST": {
+        "effect": "10%の確率で相手の特攻を1段階下げる。",
+    },
+    "MOVE_DIRE_CLAW": {
+        "add_tags": ["斬撃"],
+        "effect": "30%の確率で相手をどく・まひ・ねむりのいずれかの状態にする。",
+        "notes": (
+            "30%の追加効果発動時、どく・まひ・ねむりの3種から等確率（各1/3、全体で10%ずつ）で1つを付与する。"
+            "|追加効果は持ち物「おんみつマント」・特性「りんぷん」で防がれる。"
+            "|斬撃技: 特性「きれあじ」で威力1.5倍。"
+        ),
+    },
+    "MOVE_TOXIC_THREAD": {
+        "effect": "相手の素早さを2段階下げ、100%の確率でどく状態にする。",
+    },
+    "MOVE_MAKE_IT_RAIN": {
+        "effect": "相手全体攻撃。攻撃後、100%の確率で自分の特攻が2段階下がる。",
+    },
+    "MOVE_FREEZE_DRY": {
+        "effect": "みずタイプに対しても効果ばつぐん（2倍）になる。追加効果なし。",
+        "notes": "",
+    },
+    # Phase 2 move target & move flag changes (8 more moves; Dire Claw above)
+    "MOVE_MILK_DRINK": {
+        "target": "自分か味方",
+        "append_notes": ["ダブルバトルでは味方1体を対象にして回復できる。"],
+    },
+    "MOVE_METAL_CLAW": {
+        "add_tags": ["斬撃"],
+        "append_notes": ["斬撃技: 特性「きれあじ」で威力1.5倍。"],
+    },
+    "MOVE_CRUSH_CLAW": {
+        "add_tags": ["斬撃"],
+        "append_notes": ["斬撃技: 特性「きれあじ」で威力1.5倍。"],
+    },
+    "MOVE_DRAGON_CLAW": {
+        "add_tags": ["斬撃"],
+        "append_notes": ["斬撃技: 特性「きれあじ」で威力1.5倍。"],
+    },
+    "MOVE_SHADOW_CLAW": {
+        "add_tags": ["斬撃"],
+        "append_notes": ["斬撃技: 特性「きれあじ」で威力1.5倍。"],
+    },
+    "MOVE_DOUBLE_SHOCK": {
+        "add_tags": ["パンチ"],
+        "effect": "自分がでんきタイプを持つときのみ選択・使用可能。使用後、自分のでんきタイプを失う。",
+        "notes": (
+            "単でんきタイプが使った場合は「タイプなし」（全タイプ等倍・弱点なし）になる。でんきタイプがない状態では選択不可。"
+            "|パンチ技: 「パンチグローブ」で威力1.1倍＋非接触化（ゴツメ等回避）、特性「てつのこぶし」で1.2倍。"
+        ),
+    },
+    "MOVE_DRAGON_CHEER": {
+        "add_tags": ["音"],
+        "append_notes": ["音技: 特性「ぼうおん」の味方には無効。じごくづき中は使用不可、成功で「のどスプレー」発動。"],
+    },
+    "MOVE_HOWL": {
+        "prepend_tags": ["みがわり貫通"],
+        "append_notes": ["みがわり貫通: みがわり状態の味方にも攻撃上昇が入る。"],
+    },
+    # Phase 2 battle-engine move behavior changes (12 moves)
+    "MOVE_SALT_CURE": {
+        "effect": "100%の確率で相手をしおづけ状態にする（毎ターン最大HPの1/16、水・鋼タイプは1/8ダメージ）。",
+        "notes": (
+            "交代するまで毎ターン終了時に最大HPの1/16（みず・はがねタイプには1/8）の固定ダメージを与える。"
+            "|追加効果は持ち物「おんみつマント」・特性「りんぷん」で防がれる。"
+        ),
+    },
+    "MOVE_RAGE_FIST": {
+        "effect": "戦闘中に攻撃を受けた回数×50だけ威力上昇（基礎50、最大350）。交代・ひんしで回数はリセットされる。",
+        "notes": (
+            "連続技は1発ごとにカウントされる（最大6回=+300で威力350）。交代するかひんしになると被弾回数は0にリセットされる。"
+            "|パンチ技: 「パンチグローブ」で威力1.1倍＋非接触化（ゴツメ等回避）、特性「てつのこぶし」で1.2倍。"
+        ),
+    },
+    "MOVE_ENCORE": {
+        "notes": (
+            "対象が未行動・直前技のPPが0・対象外技だと失敗する。みがわり貫通。"
+            "|アンコールで縛られている間は、縛られた技の優先度で行動する。"
+            "|特性「アロマベール」「おうごんのからだ」に無効、「マジックミラー」で反射、「メンタルハーブ」で1度回復。"
+        ),
+    },
+    "MOVE_FAKE_OUT": {
+        "effect": "場に出た最初のターンのみ選択・使用可能。優先度+3。100%の確率で相手をひるませる。",
+        "replace_notes": (
+            "場に出た最初のターンのみ成功（2ターン目以降は失敗）。",
+            "場に出た最初のターンのみ選択可能（2ターン目以降は選択不可）。",
+        ),
+    },
+    "MOVE_FIRST_IMPRESSION": {
+        "effect": "場に出た最初のターンのみ選択・使用可能。優先度+2。",
+        "prepend_notes": ["場に出た最初のターンのみ選択可能（2ターン目以降は選択不可）。"],
+    },
+    "MOVE_LAST_RESORT": {
+        "effect": "他の覚えている技をすべて1回以上使った後のみ選択・使用可能。",
+        "notes": "条件を満たすまで技の選択自体ができない。",
+    },
+    "MOVE_SPIT_UP": {
+        "replace_notes": (
+            "たくわえるを1回も使っていないときは失敗する。",
+            "たくわえる回数が0のときは選択不可。",
+        ),
+    },
+    "MOVE_BURN_UP": {
+        "effect": "自分がほのおタイプを持つときのみ選択・使用可能。使用後、自分のほのおタイプを失う。",
+        "notes": "単ほのおタイプが使った場合は「タイプなし」（全タイプ等倍・弱点なし）になる。ほのおタイプがない状態では選択不可。",
+    },
+    "MOVE_BELCH": {
+        "effect": "戦闘中にきのみを食べた後のみ成功する（未消費でも技の選択自体は可能で、実行時に失敗）。",
+        "notes": "きのみを食べる前でも技を選択でき、行動時に失敗する。",
+    },
+    "MOVE_STUFF_CHEEKS": {
+        "replace_notes": (
+            "きのみを持っていないときは失敗する。",
+            "きのみを持っていなくても技を選択でき、実行時に失敗する。",
+        ),
+    },
+    "MOVE_KNOCK_OFF": {
+        "replace_notes": (
+            "メガストーン・Zクリスタル・オーガポンのお面・アルセウスのプレート・くちたけん等の専用装備は落とせず、威力1.5倍も乗らない。",
+            "相手自身のフォルム変化専用装備（対応メガストーン等）は落とせず1.5倍も乗らないが、別のポケモンの専用装備は落とせる。",
+        ),
+    },
+    "MOVE_BEAK_BLAST": {
+        "append_notes": ["アンコールで別技から縛られた場合でもターン開始時の加熱が発生する。"],
+    },
+}
+
+
+def build_champions_move_detail_rows(
+    vanilla_rows: dict[int, tuple[str, ...]],
+    move_ids: dict[str, int],
+) -> dict[int, tuple[str, ...]]:
+    """Build Champions-overridden move detail rows keyed by compiled move ID.
+
+    Args:
+      vanilla_rows: Mapping of move_id -> (target_ja, contact_code, tags_pipe, effect_ja, notes_pipe)
+        already generated for vanilla moves_detail.tsv.
+      move_ids: Mapping of MOVE_* enum symbol -> compiled integer move ID.
+    Returns:
+      Sparse mapping of move_id -> 5-tuple matching the moves_detail.tsv value columns,
+      containing only moves whose target, tags, effect, or notes change under Champions Mode.
+    Raises:
+      KeyError: If any move in CHAMPIONS_MOVE_DETAIL_DELTAS is missing from move_ids or vanilla_rows,
+        or if a replace_notes pattern no longer matches the vanilla row.
+    """
+    out: dict[int, tuple[str, ...]] = {}
+    for enum_name, delta in CHAMPIONS_MOVE_DETAIL_DELTAS.items():
+        if enum_name not in move_ids:
+            raise KeyError(f"Champions detail move missing from move_ids: {enum_name}")
+        mid = move_ids[enum_name]
+        if mid not in vanilla_rows:
+            raise KeyError(f"Champions detail move missing from vanilla_rows: {enum_name} ({mid})")
+
+        target_ja, contact_code, tags_s, effect_ja, notes_s = vanilla_rows[mid]
+        if "target" in delta:
+            target_ja = str(delta["target"])
+
+        tags = [t for t in tags_s.split("|") if t]
+        for pt in delta.get("prepend_tags", []):  # type: ignore[union-attr]
+            if pt not in tags:
+                tags.insert(0, str(pt))
+        for at in delta.get("add_tags", []):  # type: ignore[union-attr]
+            if at not in tags:
+                tags.append(str(at))
+        tags_s = "|".join(tags)
+
+        if "effect" in delta:
+            effect_ja = str(delta["effect"])
+
+        if "notes" in delta:
+            notes_s = str(delta["notes"])
+        else:
+            if "replace_notes" in delta:
+                old_s, new_s = delta["replace_notes"]  # type: ignore[misc]
+                if old_s not in notes_s:
+                    raise KeyError(f"{enum_name}: replace_notes target not found in vanilla notes: {old_s!r}")
+                notes_s = notes_s.replace(old_s, new_s, 1)
+            bullets = [b for b in notes_s.split("|") if b]
+            for pb in reversed(list(delta.get("prepend_notes", []))):  # type: ignore[arg-type]
+                if pb not in bullets:
+                    bullets.insert(0, str(pb))
+            for ab in delta.get("append_notes", []):  # type: ignore[union-attr]
+                if ab not in bullets:
+                    bullets.append(str(ab))
+            notes_s = "|".join(bullets)
+
+        out[mid] = (
+            target_ja,
+            str(contact_code),
+            tags_s,
+            effect_ja.replace("\t", " ").replace("\n", " ").strip(),
+            notes_s.replace("\t", " ").replace("\n", " ").strip(),
+        )
+    return out

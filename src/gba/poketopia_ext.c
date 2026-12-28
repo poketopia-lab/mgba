@@ -294,6 +294,7 @@ struct PoketopiaAssetStore {
 	struct PoketopiaMoveOverrideMeta championsMoveMeta[POKE_MOVE_META_CAPACITY];
 	struct PoketopiaMoveOverrideMeta balanceMoveMeta[POKE_MOVE_META_CAPACITY];
 	struct PoketopiaMoveDetailTable moveDetails;
+	struct PoketopiaMoveDetailTable championsMoveDetails;
 	struct PoketopiaQuestMeta questMeta[POKE_QUEST_META_CAPACITY];
 	struct PoketopiaSpeciesRank speciesRank[POKE_SPECIES_RANK_CAPACITY];
 	bool speciesRankLoaded;
@@ -937,22 +938,24 @@ static void FreeMoveDetailTable(struct PoketopiaMoveDetailTable* table) {
 }
 
 /*
- * Loads moves_detail.tsv ("<id>\t<target>\t<contact>\t<tags_pipe>\t<effect>[\t<notes_pipe>]")
- * into store->moveDetails. Splits strictly on '\t' so empty tag or notes columns
- * never shift adjacent fields. Missing files leave the table empty for safe fallback.
+ * Loads a 6-column move-detail TSV ("<id>\t<target>\t<contact>\t<tags_pipe>\t<effect>[\t<notes_pipe>]")
+ * from store->assetsDir/<filename> into `table`. Splits strictly on '\t' so empty tag or
+ * notes columns never shift adjacent fields. Missing files leave `table` empty for safe fallback.
  */
-static void LoadMoveDetailTsv(struct PoketopiaAssetStore* store) {
-	if (!store || !store->assetsDir[0]) {
+static void LoadMoveDetailTsvFile(
+	struct PoketopiaAssetStore* store,
+	const char* filename,
+	struct PoketopiaMoveDetailTable* table) {
+	if (!store || !store->assetsDir[0] || !filename || !table) {
 		return;
 	}
 	char path[640];
-	snprintf(path, sizeof(path), "%s/moves_detail.tsv", store->assetsDir);
+	snprintf(path, sizeof(path), "%s/%s", store->assetsDir, filename);
 	FILE* f = fopen(path, "r");
 	if (!f) {
 		return;
 	}
 
-	struct PoketopiaMoveDetailTable* table = &store->moveDetails;
 	char line[1536];
 	while (fgets(line, sizeof(line), f)) {
 		/* Locate the 4 required tab delimiters (plus optional 5th for notes_pipe). */
@@ -1294,6 +1297,38 @@ static void FormatCostQuarter(uint32_t costQuarter, char* dst, size_t dstSize) {
 	}
 }
 
+/*
+ * Resolves the active move-detail entry for `moveId` under `balanceModeMask`.
+ *
+ * Params:
+ *   store           - Loaded Poketopia asset store (may be NULL).
+ *   moveId          - Compiled move ID to look up.
+ *   balanceModeMask - Active balance/champions mode bitmask (bit 6 = Champions Mode).
+ * Returns:
+ *   Pointer to store->championsMoveDetails.entries[moveId] when Champions Mode is ON
+ *   and an override exists; otherwise store->moveDetails.entries[moveId], or NULL if absent.
+ */
+static const struct PoketopiaMoveDetailEntry* ResolveEffectiveMoveDetail(
+	const struct PoketopiaAssetStore* store,
+	uint16_t moveId,
+	uint8_t balanceModeMask) {
+	if (!store) {
+		return NULL;
+	}
+	if ((balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u
+	 && store->championsMoveDetails.entries
+	 && moveId < store->championsMoveDetails.capacity
+	 && store->championsMoveDetails.entries[moveId].valid) {
+		return &store->championsMoveDetails.entries[moveId];
+	}
+	if (store->moveDetails.entries
+	 && moveId < store->moveDetails.capacity
+	 && store->moveDetails.entries[moveId].valid) {
+		return &store->moveDetails.entries[moveId];
+	}
+	return NULL;
+}
+
 static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 	if (!ext->assets) {
 		ext->assets = calloc(1, sizeof(*ext->assets));
@@ -1316,7 +1351,8 @@ static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 		LoadMoveMetaTsv(store);
 		LoadMoveOverrideMetaTsv(store, "champions_moves.tsv", store->championsMoveMeta);
 		LoadMoveOverrideMetaTsv(store, "balance_moves.tsv", store->balanceMoveMeta);
-		LoadMoveDetailTsv(store);
+		LoadMoveDetailTsvFile(store, "moves_detail.tsv", &store->moveDetails);
+		LoadMoveDetailTsvFile(store, "champions_moves_detail.tsv", &store->championsMoveDetails);
 		LoadQuestMetaTsv(store);
 		LoadBattleStringsTsv(store);
 		LoadSpeciesRankTsv(store);
@@ -1334,6 +1370,7 @@ static void DestroyAssets(struct GBAPoketopiaExt* ext) {
 	FreeNameTable(&store->abilityDescs);
 	FreeNameTable(&store->moveNames);
 	FreeMoveDetailTable(&store->moveDetails);
+	FreeMoveDetailTable(&store->championsMoveDetails);
 	FreeQuestMetaTable(store);
 	FreeBattleStringsTable(store);
 	for (size_t i = 0; i < POKE_SPRITE_CACHE_SIZE; ++i) {
@@ -9020,10 +9057,7 @@ static void DrawEditorMoveDetailModal(
 	}
 
 	uint8_t tIdx = (typeId >= 1u && typeId <= 20u) ? typeId : 10u;
-	const struct PoketopiaMoveDetailEntry* detail = NULL;
-	if (store && store->moveDetails.entries && moveId < store->moveDetails.capacity && store->moveDetails.entries[moveId].valid) {
-		detail = &store->moveDetails.entries[moveId];
-	}
+	const struct PoketopiaMoveDetailEntry* detail = ResolveEffectiveMoveDetail(store, moveId, pkt->balanceModeMask);
 
 	/* Semi-transparent dark stadium veil */
 	DrawBox(p, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0xAC0B101Au, 0, 0);
@@ -14107,13 +14141,9 @@ static void DrawBattleMoveDetailOverlay(
 	}
 
 	uint8_t tIdx = (fm->type >= 1u && fm->type <= 20u) ? fm->type : 10u;
-	uint16_t lookupId = (fm->move < (store ? store->moveDetails.capacity : 0u)
-		&& store && store->moveDetails.entries && store->moveDetails.entries[fm->move].valid)
-		? fm->move : fm->baseMove;
-	const struct PoketopiaMoveDetailEntry* detail = NULL;
-	if (store && store->moveDetails.entries && lookupId < store->moveDetails.capacity
-	 && store->moveDetails.entries[lookupId].valid) {
-		detail = &store->moveDetails.entries[lookupId];
+	const struct PoketopiaMoveDetailEntry* detail = ResolveEffectiveMoveDetail(store, fm->move, pkt->balanceModeMask);
+	if (!detail && fm->baseMove != 0u && fm->baseMove != fm->move) {
+		detail = ResolveEffectiveMoveDetail(store, fm->baseMove, pkt->balanceModeMask);
 	}
 
 	/* Dim live arena behind the detail card while leaving top bar & 2x2 Move Cards clear. */
@@ -20737,9 +20767,8 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 				pwrStr, accStr, (unsigned) curMv->pp, (unsigned) curMv->maxPp);
 			DrawLabelBold(ext, &painter, 9, 0xFFFFFFFFu, specLine, 512, 128, mALIGN_HCENTER | mALIGN_VCENTER);
 
-			/* Property Tags from moves_detail.tsv */
-			const struct PoketopiaMoveDetailEntry* det = (store && curMv->moveId < store->moveDetails.capacity && store->moveDetails.entries[curMv->moveId].valid)
-				? &store->moveDetails.entries[curMv->moveId] : NULL;
+			/* Property Tags from moves_detail.tsv / champions_moves_detail.tsv */
+			const struct PoketopiaMoveDetailEntry* det = ResolveEffectiveMoveDetail(store, curMv->moveId, pkt->balanceModeMask);
 			int px = 328, py = 152, pRow = 0;
 			if (det && det->target && det->target[0]) {
 				char tgtTag[40];

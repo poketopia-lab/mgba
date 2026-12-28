@@ -44,7 +44,7 @@ import urllib.request
 from pathlib import Path
 from PIL import Image
 
-from move_detail_gen import build_move_detail_row
+from move_detail_gen import build_champions_move_detail_rows, build_move_detail_row
 from ai_meta_gen import generate_ai_metadata
 
 
@@ -990,6 +990,8 @@ def main() -> int:
     write_tsv(out_dir / "names_moves.tsv", move_names_out)
     write_tsv(out_dir / "moves_meta.tsv", move_meta_out)
     write_multi_tsv(out_dir / "moves_detail.tsv", move_detail_out)
+    champions_move_detail_out = build_champions_move_detail_rows(move_detail_out, move_ids)
+    write_multi_tsv(out_dir / "champions_moves_detail.tsv", champions_move_detail_out)
     quest_gen = emerald / "tools" / "custom_quest" / "gen_quests_tsv.py"
     if quest_gen.is_file():
         subprocess.run(
@@ -1038,7 +1040,7 @@ def main() -> int:
         f"  items:     {len(item_names_out)} names, {items_ok} icons (24x24)\n"
         f"  balls:     {balls_ok} sprites (16x16)\n"
         f"  abilities: {len(ability_names_out)} names, {abdesc_rows} descs, {ability_sym_rows} symbols\n"
-        f"  moves:     {len(move_names_out)} names\n"
+        f"  moves:     {len(move_names_out)} names, {len(champions_move_detail_out)} champions detail overrides\n"
         f"  species_rank: {species_rank_rows} rows\n"
         f"  balance:   species={balance_counts['species']} items={balance_counts['items']} "
         f"moves={balance_counts['moves']} bonus={balance_counts['bonus']}\n"
