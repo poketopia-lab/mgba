@@ -298,7 +298,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
           Blank lines in source TSV are ignored and source file remains unmodified.
         """
         custom_syms = tuple(ba.CUSTOM_ABILITY_DESC_JA_OVERRIDES.keys())
-        self.assertEqual(len(custom_syms), 9)
+        self.assertEqual(len(custom_syms), 10)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             src = Path(tmp_dir) / "abilities_desc_ja.tsv"
@@ -397,6 +397,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             "ABILITY_CUSTOM_ARCANE_LENS": (amg.AFLAG_OFFENSIVE_BOOST, 0),
             "ABILITY_CUSTOM_VENOM_CLOAK": (amg.AFLAG_DEFENSIVE_TRAIT | amg.AFLAG_TYPE_IMMUNE, 4),
             "ABILITY_CUSTOM_MYSTIC_CHORUS": (amg.AFLAG_DEFENSIVE_TRAIT | amg.AFLAG_OFFENSIVE_BOOST, 0),
+            "ABILITY_CUSTOM_FAST_EATER": (amg.AFLAG_OFFENSIVE_BOOST, 0),
         }
 
         names_by_id = {
