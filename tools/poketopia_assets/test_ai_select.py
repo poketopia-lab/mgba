@@ -74,6 +74,8 @@ def run_scenario(
     ace: int = 0,
     gimmicks: int = 0,
     balance_mask: int = 0,
+    selection_ctx: int = 0,
+    selection_seed: int = 0,
     self_tera: list[str] | None = None,
     self_gflags: list[int] | None = None,
 ) -> dict:
@@ -88,6 +90,10 @@ def run_scenario(
         lines.append(f"GIMMICKS {gimmicks:x}")
     if balance_mask != 0:
         lines.append(f"BALANCE_MASK 0x{balance_mask:x}")
+    if selection_ctx != 0:
+        lines.append(f"SELECTION_CTX {selection_ctx}")
+    if selection_seed != 0:
+        lines.append(f"SELECTION_SEED 0x{selection_seed:x}")
     for i, (sp, item, ab, moves, stats) in enumerate(self_mons):
         mids = [env[m] for m in moves]
         while len(mids) < 4:
@@ -2308,6 +2314,157 @@ def main() -> int:
         f"self_para={r48_para[0x00]}/{r48_para[0x0F]}/{r48_para[0x20]}/{r48_para[0x2F]} "
         f"self_farf={r48_farf[0x00]}/{r48_farf[0x0F]}/{r48_farf[0x20]}/{r48_farf[0x2F]} "
         f"self_pach={r48_pach[0x00]}/{r48_pach[0x0F]}/{r48_pach[0x20]}/{r48_pach[0x2F]}",
+    )
+
+    # =========================================================================
+    # 49. Close-margin weighted variety keeps wide-margin combo (El-Terra) rank-1 locked
+    # =========================================================================
+    r49_samples = [
+        run_scenario(
+            cli_bin, assets_dir, env, fmt="doubles", pick=4,
+            self_mons=self_elterra, opp_mons=opp_standard,
+            selection_ctx=3, selection_seed=100 + s,
+        )
+        for s in range(1, 25)
+    ]
+    check(
+        "49. Wide-margin El-Terra stays strictly rank-1 locked under REMATCH_VARIETY",
+        all(r["outIndices"] == r1["outIndices"] for r in r49_samples)
+        and all(r["selectedVariantRank"] == 0 for r in r49_samples)
+        and all(r["variantCandidateCount"] == 1 for r in r49_samples)
+        and r49_samples[0]["variantWeights"] == [1000, 0, 0],
+        f"cand={r49_samples[0]['variantCandidateCount']} weights={r49_samples[0]['variantWeights']}",
+    )
+
+    # =========================================================================
+    # 50. Close-margin Tailwind scenario picks diverse leads with quadratic-decay weights
+    # =========================================================================
+    r50_det = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_tw, opp_mons=opp_standard,
+        selection_ctx=0, selection_seed=12345,
+    )
+    r50_zero_seed = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_tw, opp_mons=opp_standard,
+        selection_ctx=3, selection_seed=0,
+    )
+    r50_first = [
+        run_scenario(
+            cli_bin, assets_dir, env, fmt="doubles", pick=4,
+            self_mons=self_tw, opp_mons=opp_standard,
+            selection_ctx=1, selection_seed=500 + s,
+        )
+        for s in range(1, 21)
+    ]
+    r50_retry = [
+        run_scenario(
+            cli_bin, assets_dir, env, fmt="doubles", pick=4,
+            self_mons=self_tw, opp_mons=opp_standard,
+            selection_ctx=2, selection_seed=1000 + s,
+        )
+        for s in range(1, 81)
+    ]
+    r50_rematch = [
+        run_scenario(
+            cli_bin, assets_dir, env, fmt="doubles", pick=4,
+            self_mons=self_tw, opp_mons=opp_standard,
+            selection_ctx=3, selection_seed=1000 + s,
+        )
+        for s in range(1, 81)
+    ]
+    r50_repeat = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_tw, opp_mons=opp_standard,
+        selection_ctx=3, selection_seed=1005,
+    )
+    r50_rematch_ranks = {r["selectedVariantRank"] for r in r50_rematch}
+    r50_rematch_leads = {tuple(sorted(r["outIndices"][:2])) for r in r50_rematch}
+    r50_retry_alt = sum(1 for r in r50_retry if r["selectedVariantRank"] > 0)
+    r50_rematch_alt = sum(1 for r in r50_rematch if r["selectedVariantRank"] > 0)
+    w_retry = r50_retry[0]["variantWeights"]
+    w_rematch = r50_rematch[0]["variantWeights"]
+    check(
+        "50. Close-margin Tailwind variety: deterministic seed=0/ctx=0/1, lead diversity, quadratic decay, LOSS_RETRY < REMATCH",
+        r50_det["outIndices"] == r8["outIndices"]
+        and r50_det["selectedVariantRank"] == 0
+        and r50_zero_seed["outIndices"] == r8["outIndices"]
+        and all(r["selectedVariantRank"] == 0 and r["outIndices"] == r8["outIndices"] for r in r50_first)
+        and r50_first[0]["variantCandidateCount"] >= 2
+        and r50_first[0]["variantWeights"] == [1000, 0, 0]
+        and r50_rematch[0]["variantCandidateCount"] >= 2
+        and len(r50_rematch_ranks) >= 2
+        and len(r50_rematch_leads) >= 2
+        and w_rematch[0] == 1000
+        and 0 < w_rematch[1] <= 1000
+        and w_rematch[1] >= w_rematch[2]
+        and 0 < w_retry[1] < w_rematch[1]
+        and r50_retry_alt <= r50_rematch_alt
+        and r50_repeat["outIndices"] == r50_rematch[4]["outIndices"]
+        and r50_repeat["selectedVariantRank"] == r50_rematch[4]["selectedVariantRank"],
+        f"cands={r50_rematch[0]['variantCandidateCount']} ranks={sorted(r50_rematch_ranks)} "
+        f"leads={len(r50_rematch_leads)} w_retry={w_retry} w_rematch={w_rematch} "
+        f"alt_cnt(retry/rematch)={r50_retry_alt}/{r50_rematch_alt}",
+    )
+
+    # =========================================================================
+    # 51. Negative-score close margin safety & gimmickPlan slot alignment on alt pick
+    # =========================================================================
+    self_s51_neg = [
+        ("SPECIES_SUNKERN", "ITEM_SITRUS_BERRY", "ABILITY_CHLOROPHYLL",
+         ["MOVE_GIGA_DRAIN", "MOVE_HELPING_HAND", "MOVE_PROTECT", "MOVE_SUNNY_DAY"], (105, 50, 50, 50, 50, 50)),
+        ("SPECIES_LEDYBA", "ITEM_SITRUS_BERRY", "ABILITY_SWARM",
+         ["MOVE_BUG_BUZZ", "MOVE_LIGHT_SCREEN", "MOVE_REFLECT", "MOVE_PROTECT"], (115, 40, 50, 60, 100, 75)),
+        ("SPECIES_LUVDISC", "ITEM_SITRUS_BERRY", "ABILITY_SWIFT_SWIM",
+         ["MOVE_SCALD", "MOVE_ICY_WIND", "MOVE_CHARM", "MOVE_PROTECT"], (118, 50, 75, 60, 85, 117)),
+        ("SPECIES_KRICKETOT", "ITEM_SITRUS_BERRY", "ABILITY_SHED_SKIN",
+         ["MOVE_BUG_BITE", "MOVE_STRUGGLE_BUG", "MOVE_GROWL", "MOVE_PROTECT"], (112, 45, 61, 45, 61, 45)),
+        ("SPECIES_UNOWN", "ITEM_SITRUS_BERRY", "ABILITY_LEVITATE",
+         ["MOVE_HIDDEN_POWER", "MOVE_NONE", "MOVE_NONE", "MOVE_NONE"], (123, 92, 68, 92, 68, 68)),
+        ("SPECIES_WURMPLE", "ITEM_SITRUS_BERRY", "ABILITY_SHIELD_DUST",
+         ["MOVE_POISON_STING", "MOVE_STRING_SHOT", "MOVE_BUG_BITE", "MOVE_TACKLE"], (120, 65, 55, 40, 50, 40)),
+    ]
+    r51_neg_samples = [
+        run_scenario(
+            cli_bin, assets_dir, env, fmt="doubles", pick=4,
+            self_mons=self_s51_neg, opp_mons=opp_standard, no_overrides=True,
+            selection_ctx=3, selection_seed=2000 + s,
+        )
+        for s in range(1, 51)
+    ]
+    r51_neg_ranks = {r["selectedVariantRank"] for r in r51_neg_samples}
+
+    # Check gimmickPlan aligns with selected alt plan when Mega is picked on a non-rank-1 variant.
+    r51_gimmick_samples = [
+        run_scenario(
+            cli_bin, assets_dir, env, fmt="doubles", pick=4,
+            self_mons=self_serena, opp_mons=opp_standard,
+            gimmicks=0x1F, selection_ctx=3, selection_seed=3000 + s,
+        )
+        for s in range(1, 61)
+    ]
+    r51_gimmick_valid = True
+    for r in r51_gimmick_samples:
+        gp = r["gimmickPlan"]
+        idxs = r["outIndices"]
+        if gp["recMegaSlot"] != 255:
+            if gp["recMegaSlot"] >= len(idxs):
+                r51_gimmick_valid = False
+            else:
+                chosen_sp = self_serena[idxs[gp["recMegaSlot"]]][0]
+                if chosen_sp not in ("SPECIES_GENGAR", "SPECIES_CHARIZARD", "SPECIES_SALAMENCE", "SPECIES_LUCARIO"):
+                    r51_gimmick_valid = False
+        if gp["recTeraSlot"] != 255 and gp["recTeraSlot"] >= len(idxs):
+            r51_gimmick_valid = False
+    check(
+        "51. Negative-score safety (s0<=0) & gimmickPlan alignment across sampled variants",
+        r51_neg_samples[0]["topSelfPlans"][0]["final"] <= 0
+        and r51_neg_samples[0]["variantCandidateCount"] >= 2
+        and len(r51_neg_ranks) >= 2
+        and all(len(set(r["outIndices"])) == 4 for r in r51_neg_samples)
+        and r51_gimmick_valid,
+        f"neg_s0={r51_neg_samples[0]['topSelfPlans'][0]['final']} neg_cands={r51_neg_samples[0]['variantCandidateCount']} "
+        f"neg_ranks={sorted(r51_neg_ranks)} gimmick_valid={r51_gimmick_valid}",
     )
 
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")

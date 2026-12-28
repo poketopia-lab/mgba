@@ -41,6 +41,13 @@ extern "C" {
 #define POKE_AI_MAX_PAIR_OVERRIDES  128u
 #define POKE_AI_MAX_OPP_TOP_K       8u
 #define POKE_AI_MAX_PLANS           90u
+#define POKE_AI_MAX_VARIANTS        3u
+
+/* Selection variety contexts mirrored in HPTB offset 0x02F. */
+#define POKE_AI_SELECT_CTX_DETERMINISTIC   0u /* Always pick rank-1 (legacy / tests) */
+#define POKE_AI_SELECT_CTX_FIRST_MEETING   1u /* First encounter: 0x alt weight (rank-1) */
+#define POKE_AI_SELECT_CTX_LOSS_RETRY      2u /* Post-loss retry: 0.6x alt weight */
+#define POKE_AI_SELECT_CTX_REMATCH_VARIETY 3u /* Post-clear / rematch: 1.0x alt weight */
 
 /* Disclosure policy mirroring include/custom/mgba_ext.h (enum TypeDisplayPolicy). */
 #define POKE_AI_POLICY_PUBLIC       0u
@@ -504,6 +511,8 @@ struct PoketopiaAiSelectRequest {
 	uint8_t aceReserveLast;   /* Non-zero in Singles to place highest-value closer in final slot when appropriate */
 	uint8_t allowedGimmickMask; /* POKE_AI_GIMMICK_* bitmask (0 = legacy ROM) */
 	uint8_t balanceModeMask;  /* POKE_AI_BALANCE_MASK_* bitmask (0 = vanilla) */
+	uint8_t selectionContext; /* POKE_AI_SELECT_CTX_* (0 = strict rank-1 determinism) */
+	uint32_t selectionSeed;   /* Non-zero RNG seed for close-margin top-3 weighted pick; 0 = rank-1 */
 	struct PoketopiaAiMonFull selfParty[POKE_AI_MAX_PARTY];
 	struct PoketopiaAiMonPublic oppParty[POKE_AI_MAX_PARTY];
 };
@@ -547,6 +556,9 @@ struct PoketopiaAiSelectResult {
 	uint8_t rankedSelfPlanCount;
 	struct PoketopiaAiPlanSummary topSelfPlans[5];
 	uint16_t totalSelfPlansEvaluated;
+	uint8_t selectedVariantRank;                    /* 0 = rank-1, 1 = alt #1, 2 = alt #2 */
+	uint8_t variantCandidateCount;                  /* Eligible close-margin variants (1..3) */
+	uint16_t variantWeights[POKE_AI_MAX_VARIANTS];  /* Effective quadratic-decay weights */
 };
 
 /*

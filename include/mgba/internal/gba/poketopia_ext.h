@@ -1358,12 +1358,15 @@ struct PoketopiaAiSelectPacket {
 	int32_t outWorstScore;
 	uint16_t outPlansEvaluated;
 	uint8_t outExtFlags;
-	uint8_t reserved1;
+	uint8_t selectionContext; /* 0x02F: POKE_AI_SELECT_CTX_* (0 = deterministic rank-1) */
 
 	struct PoketopiaAiSelectSelfMon selfParty[6];
 	struct PoketopiaAiSelectOppMon oppParty[6];
 	struct PoketopiaAiGimmickPlan outGimmickPlan;
-	uint8_t reservedTail[168];
+	uint32_t selectionSeed;   /* 0x128: Non-zero seed for close-margin weighted selection */
+	uint8_t outSelectedRank;  /* 0x12C: Host write-back selected variant rank (0..2) */
+	uint8_t outVariantCount;  /* 0x12D: Host write-back eligible close-margin count (1..3) */
+	uint8_t reservedTail[162];
 };
 
 static_assert(sizeof(struct PoketopiaAiGimmickPlan) == 8, "PoketopiaAiGimmickPlan ABI size must be 8 B");
@@ -1371,6 +1374,10 @@ static_assert(sizeof(struct PoketopiaAiSelectSelfMon) == 32, "PoketopiaAiSelectS
 static_assert(sizeof(struct PoketopiaAiSelectOppMon) == 8, "PoketopiaAiSelectOppMon ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaAiSelectPacket) == 464, "PoketopiaAiSelectPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaAiSelectPacket, balanceModeMask) == 0x01B, "HPTB balanceModeMask offset must match ROM (0x01B)");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, selectionContext) == 0x02F, "HPTB selectionContext offset must match ROM (0x02F)");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, selectionSeed) == 0x128, "HPTB selectionSeed offset must match ROM (0x128)");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, outSelectedRank) == 0x12C, "HPTB outSelectedRank offset must match ROM (0x12C)");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, outVariantCount) == 0x12D, "HPTB outVariantCount offset must match ROM (0x12D)");
 
 enum PoketopiaHomeItem {
 	POKE_HOME_ITEM_COLOSSEUM = 0,
