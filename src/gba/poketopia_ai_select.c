@@ -4931,6 +4931,208 @@ static struct MatchupBreakdown EvaluateMatchup(
 	return out;
 }
 
+/*
+ * Applies SplitMix32 finalizer avalanche to a caller-provided seed so sequential
+ * counters or low-entropy GBA RNG states spread uniformly across weight buckets.
+ *
+ * Params:
+ *   seed - Non-zero 32-bit caller seed.
+ * Returns:
+ *   Well-mixed 32-bit unsigned integer for weighted modulo selection.
+ */
+static uint32_t MixSelectionSeed(uint32_t seed) {
+	uint32_t x = seed + 0x9E3779B9u;
+	x = (x ^ (x >> 16)) * 0x85EBCA6Bu;
+	x = (x ^ (x >> 13)) * 0xC2B2AE35u;
+	x ^= (x >> 16);
+	return x;
+}
+
+/*
+ * Computes the bitmask of lead slot indices (top 1 in Singles, top 2 in Doubles)
+ * for plan-diversity deduplication across close-margin variants.
+ */
+static uint8_t PlanLeadMask(const struct PoketopiaAiPlanSummary* plan, bool isDoubles) {
+	uint8_t leadN = (isDoubles && plan->count >= 2u) ? 2u : 1u;
+	uint8_t mask = 0u;
+	for (uint8_t i = 0; i < leadN && i < plan->count; ++i) {
+		if (plan->indices[i] < POKE_AI_MAX_PARTY) {
+			mask |= (uint8_t) (1u << plan->indices[i]);
+		}
+	}
+	return mask;
+}
+
+/*
+ * Computes the bitmask of all selected member slot indices in plan.
+ */
+static uint8_t PlanMemberMask(const struct PoketopiaAiPlanSummary* plan) {
+	uint8_t mask = 0u;
+	for (uint8_t i = 0; i < plan->count; ++i) {
+		if (plan->indices[i] < POKE_AI_MAX_PARTY) {
+			mask |= (uint8_t) (1u << plan->indices[i]);
+		}
+	}
+	return mask;
+}
+
+/*
+ * Selects the final AI plan index from descending-sorted evaluated[0..nSelfPlans-1].
+ * Keeps wide-margin winners strictly locked at rank-1; when close-margin alternatives
+ * exist within maxGap = clamp(|bestScore| * 5%, 32, 60) and pass the worst-case safety
+ * guard, extracts up to 3 diverse candidates (distinct leads first, then distinct
+ * backline rosters), applies quadratic gap-decay weights scaled by selectionContext
+ * (FIRST_MEETING=0%, LOSS_RETRY=60%, REMATCH_VARIETY=100%), and draws deterministically
+ * from selectionSeed.
+ *
+ * Preconditions:
+ *   evaluated != NULL, nSelfPlans >= 1, sorted descending by ComparePlanSummaryDesc.
+ * Postconditions:
+ *   Writes selected variant rank (0..2), candidate count (1..3), and effective weights.
+ * Returns:
+ *   Chosen index into evaluated[] (always 0 when selectionSeed == 0 or deterministic).
+ */
+static uint16_t SelectPlanWithCloseMarginVariety(
+	const struct PoketopiaAiPlanSummary* evaluated,
+	uint16_t nSelfPlans,
+	bool isDoubles,
+	uint8_t selectionContext,
+	uint32_t selectionSeed,
+	uint8_t* outSelectedRank,
+	uint8_t* outVariantCount,
+	uint16_t outWeights[POKE_AI_MAX_VARIANTS]) {
+	/* Default diagnostic outputs to strict rank-1. */
+	outWeights[0] = 1000u;
+	outWeights[1] = 0u;
+	outWeights[2] = 0u;
+	*outSelectedRank = 0u;
+	*outVariantCount = 1u;
+
+	/* Single evaluated plan has no alternative to consider. */
+	if (nSelfPlans <= 1u) {
+		return 0u;
+	}
+
+	/* Compute sign-safe tolerance window calibrated to empirical 5% score spread [32..60]. */
+	int32_t bestFinal = evaluated[0].finalScore;
+	int32_t bestWorst = evaluated[0].worstCaseScore;
+	int64_t absTop64 = (bestFinal >= 0) ? (int64_t) bestFinal : -(int64_t) bestFinal;
+	int32_t pctGap = (int32_t) ((absTop64 * 5) / 100);
+	int32_t maxGap = ClampI32(pctGap, 32, 60);
+	int32_t maxWorstDrop = maxGap * 2;
+
+	uint16_t candEvalIdx[POKE_AI_MAX_VARIANTS] = { 0u, 0u, 0u };
+	uint8_t candLeadMask[POKE_AI_MAX_VARIANTS] = { 0u, 0u, 0u };
+	uint8_t candMemberMask[POKE_AI_MAX_VARIANTS] = { 0u, 0u, 0u };
+	uint8_t candCount = 1u;
+	candLeadMask[0] = PlanLeadMask(&evaluated[0], isDoubles);
+	candMemberMask[0] = PlanMemberMask(&evaluated[0]);
+
+	/* Pass 1: prioritize close-margin plans with distinct leads so Turn 1 actually changes. */
+	for (uint16_t i = 1u; i < nSelfPlans && candCount < POKE_AI_MAX_VARIANTS; ++i) {
+		int32_t diff = bestFinal - evaluated[i].finalScore;
+		if (diff >= maxGap) {
+			break;
+		}
+		if (bestWorst - evaluated[i].worstCaseScore > maxWorstDrop) {
+			continue;
+		}
+		uint8_t lm = PlanLeadMask(&evaluated[i], isDoubles);
+		bool dupLead = false;
+		for (uint8_t c = 0; c < candCount; ++c) {
+			if (candLeadMask[c] == lm) {
+				dupLead = true;
+				break;
+			}
+		}
+		if (dupLead) {
+			continue;
+		}
+		candEvalIdx[candCount] = i;
+		candLeadMask[candCount] = lm;
+		candMemberMask[candCount] = PlanMemberMask(&evaluated[i]);
+		candCount++;
+	}
+
+	/* Pass 2: if combo-locked leads leave slots open, fill with distinct backline rosters. */
+	for (uint16_t i = 1u; i < nSelfPlans && candCount < POKE_AI_MAX_VARIANTS; ++i) {
+		int32_t diff = bestFinal - evaluated[i].finalScore;
+		if (diff >= maxGap) {
+			break;
+		}
+		if (bestWorst - evaluated[i].worstCaseScore > maxWorstDrop) {
+			continue;
+		}
+		uint8_t mm = PlanMemberMask(&evaluated[i]);
+		bool dupMember = false;
+		for (uint8_t c = 0; c < candCount; ++c) {
+			if (candMemberMask[c] == mm) {
+				dupMember = true;
+				break;
+			}
+		}
+		if (dupMember) {
+			continue;
+		}
+		candEvalIdx[candCount] = i;
+		candLeadMask[candCount] = PlanLeadMask(&evaluated[i], isDoubles);
+		candMemberMask[candCount] = mm;
+		candCount++;
+	}
+
+	*outVariantCount = candCount;
+
+	/* Resolve context weight multiplier; seed == 0 or unknown/first-meeting stays rank-1. */
+	int32_t ctxFactor = 0;
+	if (selectionSeed != 0u) {
+		if (selectionContext == POKE_AI_SELECT_CTX_LOSS_RETRY) {
+			ctxFactor = 600;
+		} else if (selectionContext == POKE_AI_SELECT_CTX_REMATCH_VARIETY) {
+			ctxFactor = 1000;
+		}
+	}
+	if (ctxFactor == 0 || candCount <= 1u) {
+		return 0u;
+	}
+
+	/* Compute quadratic gap-decay weights so larger score drops are rarely selected. */
+	uint32_t totalW = outWeights[0];
+	int32_t denom = maxGap * maxGap;
+	for (uint8_t c = 1u; c < candCount; ++c) {
+		int32_t diff = bestFinal - evaluated[candEvalIdx[c]].finalScore;
+		int32_t rem = maxGap - diff;
+		if (rem <= 0) {
+			continue;
+		}
+		int32_t baseW = (1000 * rem * rem) / denom;
+		int32_t effW = (baseW * ctxFactor) / 1000;
+		uint16_t w = (uint16_t) ClampI32(effW, 0, 1000);
+		outWeights[c] = w;
+		totalW += w;
+	}
+
+	/* No positive alternative weight remains after quadratic decay and context scaling. */
+	if (totalW <= outWeights[0]) {
+		return 0u;
+	}
+
+	/* Draw deterministically from mixed caller seed across cumulative weight intervals. */
+	uint32_t roll = MixSelectionSeed(selectionSeed) % totalW;
+	uint32_t accum = 0u;
+	uint8_t chosenRank = 0u;
+	for (uint8_t c = 0; c < candCount; ++c) {
+		accum += outWeights[c];
+		if (roll < accum) {
+			chosenRank = c;
+			break;
+		}
+	}
+
+	*outSelectedRank = chosenRank;
+	/* Returns index into evaluated[] matching the drawn variant rank. */
+	return candEvalIdx[chosenRank];
+}
+
 static int ComparePlanSummaryDesc(const void* lhs, const void* rhs) {
 	const struct PoketopiaAiPlanSummary* a = (const struct PoketopiaAiPlanSummary*) lhs;
 	const struct PoketopiaAiPlanSummary* b = (const struct PoketopiaAiPlanSummary*) rhs;
@@ -5048,12 +5250,22 @@ bool PoketopiaAiSelectTeam(
 		sum->finalScore = (sum->expectedScore * wExp + sum->worstCaseScore * wWorst) / wSum;
 	}
 
-	/* Stage 5: Sort deterministically and return strict rank-1 selection. */
+	/* Stage 5: Sort deterministically, then apply optional close-margin weighted draw. */
 	qsort(evaluated, nSelfPlans, sizeof(evaluated[0]), ComparePlanSummaryDesc);
 
+	uint16_t chosenEvalIdx = SelectPlanWithCloseMarginVariety(
+		evaluated,
+		nSelfPlans,
+		ctx.isDoubles,
+		req->selectionContext,
+		req->selectionSeed,
+		&out->selectedVariantRank,
+		&out->variantCandidateCount,
+		out->variantWeights);
+
 	out->ok = true;
-	out->outCount = evaluated[0].count;
-	memcpy(out->outIndices, evaluated[0].indices, out->outCount);
+	out->outCount = evaluated[chosenEvalIdx].count;
+	memcpy(out->outIndices, evaluated[chosenEvalIdx].indices, out->outCount);
 
 	/* Singles Ace ordering: move strongest backline closer to last slot when requested. */
 	if (!ctx.isDoubles && req->aceReserveLast && out->outCount >= 3u) {

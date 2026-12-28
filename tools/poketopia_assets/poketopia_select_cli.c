@@ -71,6 +71,10 @@ static void PrintJsonResult(const struct PoketopiaAiSelectResult* res) {
 	}
 	printf("],\n");
 	printf("  \"totalSelfPlansEvaluated\": %u,\n", res->totalSelfPlansEvaluated);
+	printf("  \"selectedVariantRank\": %u,\n", res->selectedVariantRank);
+	printf("  \"variantCandidateCount\": %u,\n", res->variantCandidateCount);
+	printf("  \"variantWeights\": [%u, %u, %u],\n",
+		res->variantWeights[0], res->variantWeights[1], res->variantWeights[2]);
 	printf("  \"detectedSelfCombo\": \"%s\",\n", selfCombo);
 	printf("  \"detectedOppCombo\": \"%s\",\n", oppCombo);
 	printf("  \"gimmickPlan\": {\"recMegaSlot\": %u, \"recDmaxSlot\": %u, \"recTeraSlot\": %u, \"recZSlot\": %u, \"recTeraIntent\": %u, \"oppPrimaryMegaIdx\": %u, \"oppPrimaryDmaxIdx\": %u, \"oppPrimaryTeraIdx\": %u},\n",
@@ -208,6 +212,14 @@ int main(int argc, char** argv) {
 			}
 		} else if (sscanf(line, "ACE %u", &u1) == 1) {
 			req.aceReserveLast = (uint8_t) u1;
+		} else if (sscanf(line, "SELECTION_CTX %u", &u1) == 1) {
+			req.selectionContext = (uint8_t) u1;
+		} else if (strncmp(line, "SELECTION_SEED", 14) == 0 && (line[14] == ' ' || line[14] == '\t')) {
+			char* endp = NULL;
+			unsigned long seed = strtoul(line + 14, &endp, 0);
+			if (endp != line + 14) {
+				req.selectionSeed = (uint32_t) seed;
+			}
 		} else if (strncmp(line, "SELF ", 5) == 0 && req.selfCount < POKE_AI_MAX_PARTY) {
 			int n = sscanf(line + 5, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %x",
 				&u1, &u2, &u3, &u4, &u5, &u6, &u7, &u8, &u9, &u10, &u11, &u12, &u13, &u14, &u15, &u16_flags);
