@@ -207,6 +207,13 @@ struct PoketopiaMoveMeta {
 	uint8_t power;    /* 0 = variable / status */
 };
 
+/* Per-move UI override loaded from champions_moves.tsv or balance_moves.tsv. */
+struct PoketopiaMoveOverrideMeta {
+	uint8_t flags; /* Bitmask of POKE_BALANCE_MOVE_FLAG_* UI fields overridden */
+	uint8_t type;  /* enum Type when POKE_BALANCE_MOVE_FLAG_TYPE is set */
+	uint8_t power; /* Base power when POKE_BALANCE_MOVE_FLAG_POWER is set */
+};
+
 /* Concrete Champions-style move detail loaded from moves_detail.tsv. */
 struct PoketopiaMoveDetailEntry {
 	char* target;    /* UTF-8 target scope (e.g. "相手1体", "相手全体", "自分") */
@@ -284,7 +291,8 @@ struct PoketopiaAssetStore {
 	struct PoketopiaNameTable abilityDescs;
 	struct PoketopiaNameTable moveNames;
 	struct PoketopiaMoveMeta moveMeta[POKE_MOVE_META_CAPACITY];
-	struct PoketopiaMoveMeta balanceMoveMeta[POKE_MOVE_META_CAPACITY];
+	struct PoketopiaMoveOverrideMeta championsMoveMeta[POKE_MOVE_META_CAPACITY];
+	struct PoketopiaMoveOverrideMeta balanceMoveMeta[POKE_MOVE_META_CAPACITY];
 	struct PoketopiaMoveDetailTable moveDetails;
 	struct PoketopiaQuestMeta questMeta[POKE_QUEST_META_CAPACITY];
 	struct PoketopiaSpeciesRank speciesRank[POKE_SPECIES_RANK_CAPACITY];
@@ -737,27 +745,31 @@ static bool ParseBalanceMoveTypeSymbol(const char* sym, uint8_t* outType) {
 }
 
 /*
- * Loads optional balance_moves.tsv ("move_id\tmove\tpower\taccuracy\tpp\ttype\tpriority\tflags")
- * into store->balanceMoveMeta while preserving vanilla category from store->moveMeta.
+ * Loads an optional move override TSV ("move_id\tmove\tpower\taccuracy\tpp\ttype\tpriority\tflags")
+ * into outTable while leaving vanilla moveMeta untouched.
  *
  * Params:
- *   store - Asset store already populated by LoadMoveMetaTsv().
+ *   store    - Asset store already populated by LoadMoveMetaTsv().
+ *   filename - TSV basename under store->assetsDir (e.g. "champions_moves.tsv", "balance_moves.tsv").
+ *   outTable - Destination array of POKE_MOVE_META_CAPACITY override entries.
  * Preconditions:
  *   LoadMoveMetaTsv(store) has run so base vanilla moveMeta entries are populated.
  * Postconditions:
- *   Populates store->balanceMoveMeta[id] for rows overriding type (flag bit 3) or
- *   power (flag bit 0). When balance_moves.tsv is absent, leaves balanceMoveMeta zeroed
- *   so rendering degrades silently to exact vanilla store->moveMeta.
+ *   Populates outTable[id] for rows overriding type (flag bit 3) or power (flag bit 0).
+ *   When the TSV is absent, leaves outTable zeroed so rendering degrades silently to vanilla.
  */
-static void LoadBalanceMoveMetaTsv(struct PoketopiaAssetStore* store) {
-	/* Guard against uninitialized store or empty asset directory. */
-	if (!store || !store->assetsDir[0]) {
+static void LoadMoveOverrideMetaTsv(
+	struct PoketopiaAssetStore* store,
+	const char* filename,
+	struct PoketopiaMoveOverrideMeta* outTable) {
+	/* Guard against uninitialized store, empty asset directory, or NULL destination. */
+	if (!store || !store->assetsDir[0] || !filename || !outTable) {
 		return;
 	}
 	char path[640];
-	snprintf(path, sizeof(path), "%s/balance_moves.tsv", store->assetsDir);
+	snprintf(path, sizeof(path), "%s/%s", store->assetsDir, filename);
 	FILE* f = fopen(path, "r");
-	/* Absent balance_moves.tsv is valid for vanilla asset packs; fall back silently. */
+	/* Absent override TSV is valid for vanilla asset packs; fall back silently. */
 	if (!f) {
 		return;
 	}
@@ -807,27 +819,25 @@ static void LoadBalanceMoveMetaTsv(struct PoketopiaAssetStore* store) {
 			continue;
 		}
 
-		/* Merge flagged UI-relevant overrides (power and type) onto vanilla moveMeta. */
-		struct PoketopiaMoveMeta eff = store->moveMeta[id];
-		bool hasUiOverride = false;
+		/* Record only UI-relevant flagged overrides (power and type) for clean layering. */
+		struct PoketopiaMoveOverrideMeta eff = { 0 };
 		if ((flags & POKE_BALANCE_MOVE_FLAG_POWER) != 0u) {
 			char* powEnd = NULL;
 			unsigned long power = strtoul(cols[2], &powEnd, 10);
 			if (powEnd != cols[2] && *powEnd == '\0') {
 				eff.power = (uint8_t) (power > 255u ? 255u : power);
-				hasUiOverride = true;
+				eff.flags |= POKE_BALANCE_MOVE_FLAG_POWER;
 			}
 		}
 		if ((flags & POKE_BALANCE_MOVE_FLAG_TYPE) != 0u) {
 			uint8_t parsedType = 0u;
 			if (ParseBalanceMoveTypeSymbol(cols[5], &parsedType)) {
 				eff.type = parsedType;
-				hasUiOverride = true;
+				eff.flags |= POKE_BALANCE_MOVE_FLAG_TYPE;
 			}
 		}
-		if (hasUiOverride) {
-			eff.valid = 1u;
-			store->balanceMoveMeta[id] = eff;
+		if (eff.flags != 0u) {
+			outTable[id] = eff;
 		}
 	}
 	fclose(f);
@@ -835,12 +845,13 @@ static void LoadBalanceMoveMetaTsv(struct PoketopiaAssetStore* store) {
 
 /*
  * Resolves effective move metadata (type, category, power) for HD UI rendering,
- * applying optional balance_moves.tsv overrides only when POKE_BALANCE_MASK_MOVES is set.
+ * layering optional champions_moves.tsv (POKE_BALANCE_MASK_CHAMPIONS) and
+ * balance_moves.tsv (POKE_BALANCE_MASK_MOVES) on top of vanilla moveMeta.
  *
  * Params:
  *   ext             - Active Poketopia extension context owning the asset store.
  *   moveId          - Compiled ROM move ID.
- *   balanceModeMask - Active balance mode bitmask (bits 0..5).
+ *   balanceModeMask - Active balance mode bitmask (bits 0..6).
  *   outMeta         - Destination receiving resolved move metadata on success.
  * Returns:
  *   true when valid move metadata exists for moveId; false if ext/assets/outMeta are NULL,
@@ -848,8 +859,8 @@ static void LoadBalanceMoveMetaTsv(struct PoketopiaAssetStore* store) {
  * Preconditions:
  *   EnsureAssetsLoaded(ext) has been invoked before rendering.
  * Postconditions:
- *   On true, *outMeta holds exact vanilla moveMeta whenever POKE_BALANCE_MASK_MOVES is clear
- *   or balance_moves.tsv has no override for moveId, guaranteeing 100% vanilla OFF parity.
+ *   On true, *outMeta matches exact vanilla moveMeta whenever both Champions and Balance
+ *   Moves bits are clear or absent, guaranteeing 100% vanilla OFF parity.
  */
 static bool ResolveEffectiveMoveMeta(
 	const struct GBAPoketopiaExt* ext,
@@ -865,13 +876,27 @@ static bool ResolveEffectiveMoveMeta(
 	if (!store->moveMeta[moveId].valid) {
 		return false;
 	}
-	/* Always begin from exact vanilla metadata; apply overrides only when Moves bit is ON. */
+	/* Layer Vanilla -> Champions Mode -> Balance Moves identically to ROM custom_balance.c. */
 	struct PoketopiaMoveMeta resolved = store->moveMeta[moveId];
-	if ((balanceModeMask & POKE_BALANCE_MASK_MOVES) != 0u && store->balanceMoveMeta[moveId].valid) {
-		resolved.type = store->balanceMoveMeta[moveId].type;
-		resolved.power = store->balanceMoveMeta[moveId].power;
+	if ((balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u) {
+		const struct PoketopiaMoveOverrideMeta* ch = &store->championsMoveMeta[moveId];
+		if ((ch->flags & POKE_BALANCE_MOVE_FLAG_POWER) != 0u) {
+			resolved.power = ch->power;
+		}
+		if ((ch->flags & POKE_BALANCE_MOVE_FLAG_TYPE) != 0u) {
+			resolved.type = ch->type;
+		}
 	}
-	/* Return resolved vanilla or balance-adjusted move metadata to the caller. */
+	if ((balanceModeMask & POKE_BALANCE_MASK_MOVES) != 0u) {
+		const struct PoketopiaMoveOverrideMeta* bal = &store->balanceMoveMeta[moveId];
+		if ((bal->flags & POKE_BALANCE_MOVE_FLAG_POWER) != 0u) {
+			resolved.power = bal->power;
+		}
+		if ((bal->flags & POKE_BALANCE_MOVE_FLAG_TYPE) != 0u) {
+			resolved.type = bal->type;
+		}
+	}
+	/* Return resolved vanilla, Champions, or balance-adjusted move metadata to the caller. */
 	*outMeta = resolved;
 	return true;
 }
@@ -1289,7 +1314,8 @@ static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 		LoadNameTableTsv(&store->abilityDescs, store->assetsDir, "abilities_desc_ja.tsv");
 		LoadNameTableTsv(&store->moveNames, store->assetsDir, "names_moves.tsv");
 		LoadMoveMetaTsv(store);
-		LoadBalanceMoveMetaTsv(store);
+		LoadMoveOverrideMetaTsv(store, "champions_moves.tsv", store->championsMoveMeta);
+		LoadMoveOverrideMetaTsv(store, "balance_moves.tsv", store->balanceMoveMeta);
 		LoadMoveDetailTsv(store);
 		LoadQuestMetaTsv(store);
 		LoadBattleStringsTsv(store);
@@ -2060,7 +2086,7 @@ static bool SnapshotStatusPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	pkt->movePendingBp = raw[0x0BB];
 	pkt->dirtyScopeMask = raw[0x0BC];
 	pkt->balanceModeMask = raw[0x0C0];
-	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 	pkt->passivePad = raw[0x0C1];
 	pkt->passiveAbility = ReadLE16(raw + 0x0C2);
 
@@ -2196,7 +2222,7 @@ static bool SnapshotMovePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	pkt->movePendingBp = raw[0x125];
 	pkt->dirtyScopeMask = raw[0x126];
 	pkt->balanceModeMask = raw[0x128];
-	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 	pkt->disallowedBonusMask = raw[0x129];
 
 	ext->validPacketsReceived++;
@@ -2343,7 +2369,7 @@ static bool SnapshotBattleHudPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	}
 	memcpy(pkt->oppKnownMoveTypes, raw + 0x144, sizeof(pkt->oppKnownMoveTypes));
 	pkt->balanceModeMask = raw[0x14C];
-	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 	pkt->passivePad = raw[0x14D];
 	for (unsigned b = 0; b < 4u; ++b) {
 		pkt->battlerPassiveAbilities[b] = ReadLE16(raw + 0x14Eu + b * 2u);
@@ -2705,7 +2731,7 @@ static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopia
 		pkt->popups[i].flags = pp[5u];
 	}
 	pkt->balanceModeMask = raw[0x16Cu];
-	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 	pkt->passivePad = raw[0x16Du];
 	pkt->actingPassiveAbility = ReadLE16(raw + 0x16Eu);
 	for (unsigned i = 0; i < 4u; ++i) {
@@ -2809,7 +2835,7 @@ static bool SnapshotScoutPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt
 	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
 	pkt->directRankFilter = raw[0x188u];
 	pkt->balanceModeMask = raw[0x189u];
-	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 
 	ext->validPacketsReceived++;
 	return true;
@@ -3631,7 +3657,7 @@ static bool SnapshotBoxUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt
 	pkt->assistFlags = raw[0x1BEu];
 	pkt->filterRank = raw[0x1BFu];
 	pkt->balanceModeMask = raw[0x1C0u];
-	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 
 	ext->validPacketsReceived++;
 	return true;
@@ -4448,7 +4474,7 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	pkt->bannerItemId = ReadLE16(raw + 0x158u);
 	pkt->bannerSpeciesId = ReadLE16(raw + 0x15Au);
 	pkt->balanceModeMask = raw[0x15Cu];
-	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 	pkt->passivePad = raw[0x15Du];
 	for (unsigned i = 0; i < 6u; ++i) {
 		pkt->partyPassiveAbilities[i] = ReadLE16(raw + 0x15Eu + i * 2u);
@@ -4769,7 +4795,7 @@ static bool SnapshotSummaryPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
 	pkt->speciesCostQuarter = raw[0x0E8u];
 	pkt->balanceModeMask = raw[0x0E9u];
-	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x3Fu);
+	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 	pkt->passiveAbility = ReadLE16(raw + 0x0EAu);
 
 	ext->validPacketsReceived++;
@@ -5044,8 +5070,8 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 		/* Read-only host virtual button register; ignore guest writes cleanly. */
 		break;
 	case POKE_EXT_REG_MODE: {
-		/* Sync live Balance/Bonus/Passive mode bitmask (bits 0..5) and mark canvas dirty on change. */
-		uint8_t nextMask = (uint8_t) (value & 0x3Fu);
+		/* Sync live Champions/Balance/Bonus/Passive mode bitmask (bits 0..6) and mark canvas dirty on change. */
+		uint8_t nextMask = (uint8_t) (value & 0x7Fu);
 		if (ext->activeBalanceModeMask != nextMask) {
 			uint8_t prevMask = ext->activeBalanceModeMask;
 			ext->activeBalanceModeMask = nextMask;
@@ -8969,7 +8995,11 @@ static void DrawEditorMoveDetailModal(
 		accuracy = c->accuracy;
 		priority = c->priority;
 		basePp = c->basePp;
-		maxPp = (basePp <= 1u) ? basePp : (uint8_t) ((basePp * 8u) / 5u);
+		if ((pkt->balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u) {
+			maxPp = basePp;
+		} else {
+			maxPp = (basePp <= 1u) ? basePp : (uint8_t) ((basePp * 8u) / 5u);
+		}
 	} else {
 		if (pkt->slotCursor >= 4u) {
 			return;
@@ -9096,7 +9126,11 @@ static void DrawEditorMoveDetailModal(
 		}
 	} else {
 		char ppBuf[28];
-		snprintf(ppBuf, sizeof(ppBuf), "%u (最大 %u)", (unsigned) basePp, (unsigned) maxPp);
+		if ((pkt->balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u) {
+			snprintf(ppBuf, sizeof(ppBuf), "%u", (unsigned) basePp);
+		} else {
+			snprintf(ppBuf, sizeof(ppBuf), "%u (最大 %u)", (unsigned) basePp, (unsigned) maxPp);
+		}
 		DrawLabelBoldFit(ext, p, 10, 8, colW[2] - 12, 0xFF161A22u, ppBuf, colX[2] + colW[2] / 2, specY + 34, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
@@ -9679,15 +9713,19 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectBorder(&painter, 318, 410, 384, 26, 4, 0xFFFF6B6Bu, 2);
 		DrawUiChipGuide(&painter, warnHint, 326, 423, 696, 0xFFFFFFFFu, 7, mALIGN_LEFT, NULL, NULL);
 	} else {
+		const bool championsModeOn = ((pkt->balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u);
 		const char* hint = inCandidates
 			? "[X] わざ詳細  [L/R] 分類  [Y] 並替  [SEL] 一致  [A] 決定(先頭で忘却)"
-			: "[A] 候補から変更/忘却  [X] わざ詳細  [START] PP最大  [SEL] 全PP最大";
+			: (championsModeOn
+				? "[A] 候補から変更/忘却  [X] わざ詳細  [Y] 技の順番入替"
+				: "[A] 候補から変更/忘却  [X] わざ詳細  [START] PP最大  [SEL] 全PP最大");
 		DrawRoundedRectFill(&painter, 318, 410, 384, 26, 4, 0xFF1B2230u);
 		DrawRoundedRectBorder(&painter, 318, 410, 384, 26, 4, 0xFF1E9E76u, 1);
 		DrawUiChipGuide(&painter, hint, 326, 423, 696, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
 	}
 
 	/* Unified High-Contrast Controller Button-Chip Footer (y=454..480) */
+	const bool championsModeFooter = ((pkt->balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u);
 	const char* footer = inCandidates
 		? "[上下]移動 [左右]10件 [X]詳細 [L/R]分類 [Y]並替 [SEL]一致 [A]決定 [ZL]能力 [B]戻る"
 		: ((pkt->statusUtf8[0] != 0 && hasDisallowedSlots)
@@ -9698,9 +9736,13 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 				: (pkt->draftDirty
 					? "[A]赤枠の無効な追加技を差し替え [X]詳細 [Y]入替 [ZL]能力 [B]確定/破棄"
 					: "[A]赤枠の無効な追加技を差し替え [X]詳細 [Y]入替 [ZL]能力 [B]終了"))
-			: (pkt->draftDirty
-				? "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]確定/破棄"
-				: "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]終了"));
+			: (championsModeFooter
+				? (pkt->draftDirty
+					? "[上下]枠 [A/右]変更 [X]詳細 [Y]入替 [ZL]能力 [ZR]個体 [B]確定/破棄"
+					: "[上下]枠 [A/右]変更 [X]詳細 [Y]入替 [ZL]能力 [ZR]個体 [B]終了")
+				: (pkt->draftDirty
+					? "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]確定/破棄"
+					: "[上下]枠 [A/右]変更 [X]詳細 [START]PP最大 [SEL]全PP [Y]入替 [ZL]能力 [ZR]個体 [B]終了")));
 	DrawUiChipGuide(&painter, footer, 12, 467, 708, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
 
 	/* Champions-style Move Detail Modal rendered above both panes when pkt->detailOpen != 0 */
@@ -19823,19 +19865,22 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 21: /* ITEM_PACK_FREE */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（0BP）" : "OFF");
 		return;
-	case 22: /* BALANCE_STATS_TYPES */
-	case 23: /* BALANCE_ABILITIES */
-	case 24: /* BALANCE_ITEMS */
-	case 25: /* BALANCE_MOVES */
+	case 22: /* CHAMPIONS_MODE */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（既定）" : "OFF（従来）");
+		return;
+	case 23: /* BALANCE_STATS_TYPES */
+	case 24: /* BALANCE_ABILITIES */
+	case 25: /* BALANCE_ITEMS */
+	case 26: /* BALANCE_MOVES */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（調整あり）" : "OFF（原作準拠）");
 		return;
-	case 26: /* BONUS_MOVES */
+	case 27: /* BONUS_MOVES */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（+4技解禁）" : "OFF");
 		return;
-	case 27: /* PASSIVE_ABILITY */
+	case 28: /* PASSIVE_ABILITY */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（第2特性有効）" : "OFF");
 		return;
-	case 28: /* CLOSE */
+	case 29: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -19845,8 +19890,8 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 }
 
 /*
- * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 29 option
- * IDs (0..27 settings including 4-way split balance & Passive Ability + 28 Save & Exit).
+ * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 30 option
+ * IDs (0..28 settings including Champions Mode, 4-way split balance & Passive Ability + 29 Save & Exit).
  *
  * Params:
  *   ext - Extension context holding optionPacket, fonts, assets, and canvas.
@@ -19857,7 +19902,7 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
  * Postconditions:
  *   Draws category tabs, 8 visible option rows, scrollbar, and 2-line description.
  * Edge cases:
- *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 29 to fallback text.
+ *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 30 to fallback text.
  */
 static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
@@ -19878,7 +19923,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[29] = {
+	static const char* const sOptionLabels[30] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -19901,6 +19946,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"技編集の無料化（0BP）",
 		"ステータス編集の無料化（0BP）",
 		"BP道具パック無料化（0BP）",
+		"チャンピオンズモード",
 		"バランス調整：種族値・タイプ",
 		"バランス調整：特性",
 		"バランス調整：どうぐ",
@@ -19909,7 +19955,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"パッシブ特性（第2特性）",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[29] = {
+	static const char* const sOptionDescs[30] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -19929,9 +19975,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"シングルバトルで相手を倒したときに交代するか確認します（既定は競技向けの「かちぬき」）。",
 		"バトル画面左上の降参ボタンの誤爆防止方式（確認ダイアログ / 長押し / 長押し+確認）を選びます。",
 		"ONにするとガチャ・指名スカウトの費用がすべて0円になります。",
-		"ONにすると技編集画面（HPT4）での技習得・PP最大化の消費BPがすべて0になります。",
+		"ONにすると技編集画面（HPT4）での技習得・編集の消費BPがすべて0になります。",
 		"ONにするとステータス編集画面（HPT3）での性格・特性・能力・テラス変更の消費BPが0になります。",
 		"ONにするとコロシアムBP交換所の道具パック交換が0BPになります。",
+		"技PPを4段階（8/12/16/20・PPアップなし）に固定し、チャンピオンズ準拠の威力・命中・追加効果を適用します（既定ON）。",
 		"ポケモンの種族値・タイプの独自バランス調整を有効にします（既定は原作準拠のOFF）。",
 		"ポケモンの通常・隠れ特性の独自バランス調整を有効にします（既定は原作準拠のOFF）。",
 		"対戦用持ち物（専用玉1.3倍・かるいし・ねらいのまと等）のバランス調整を有効にします（既定はOFF）。",
@@ -19992,7 +20039,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 28u);
+		bool isClose = (choiceCount == 0u || optId == 29u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -20009,7 +20056,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 29u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 30u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -20055,8 +20102,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 29u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 29u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 30u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 30u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];

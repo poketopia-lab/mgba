@@ -1133,24 +1133,28 @@ static bool LoadBalanceSpeciesOverrides(
 }
 
 /*
- * Loads optional balance_moves.tsv into sparse db->balanceMoveIdx/Pool arrays.
+ * Loads an optional move override TSV (champions_moves.tsv or balance_moves.tsv)
+ * into sparse outIdx/outPool arrays, optionally layering on top of a prior sparse table.
  * Missing files return true with count 0 so vanilla bundles keep working seamlessly.
  *
  * Args:
  *   db: Database already populated with base moves[].
- *   path: Path to balance_moves.tsv emitted by gen_balance.py --out-tsv-dir.
+ *   path: Path to move override TSV emitted by gen_balance.py --out-tsv-dir.
+ *   baseIdx/basePool/baseCount: Optional prior sparse override layer (e.g. Champions)
+ *     used as the starting move metadata before applying this TSV's flagged fields.
+ *   outIdx/outPool/outCount: Destination sparse table outputs owned by db.
  * Returns:
  *   true on clean load or absent file; false only on heap allocation failure.
- * Preconditions:
- *   db != NULL && db->moves != NULL && path != NULL.
- * Postconditions:
- *   Each overridden move merges flagged fields (decimal bitmask) and reconciles
- *   POKE_AI_MFLAG_PRIORITY_ATK and POKE_AI_MFLAG_SPREAD_ATK.
- * Edge cases:
- *   Header row ("move_id\t...") and comments are skipped; flags are parsed as base-10 decimal
- *   matching gen_balance.py write_host_tsvs().
  */
-static bool LoadBalanceMoveOverrides(struct PoketopiaAiDatabase* db, const char* path) {
+static bool LoadMoveOverrideTable(
+	const struct PoketopiaAiDatabase* db,
+	const char* path,
+	const uint16_t* baseIdx,
+	const struct PoketopiaAiMoveMeta* basePool,
+	uint16_t baseCount,
+	uint16_t** outIdx,
+	struct PoketopiaAiMoveMeta** outPool,
+	uint16_t* outCount) {
 	FILE* fp = fopen(path, "r");
 	if (!fp) {
 		return true;
@@ -1210,6 +1214,9 @@ static bool LoadBalanceMoveOverrides(struct PoketopiaAiDatabase* db, const char*
 
 		uint32_t flags = (uint32_t) flagsRaw;
 		struct PoketopiaAiMoveMeta mv = db->moves[mid];
+		if (baseIdx && basePool && baseIdx[mid] != 0u && baseIdx[mid] <= baseCount) {
+			mv = basePool[baseIdx[mid] - 1u];
+		}
 		if (flags & BALANCE_MOVE_FLAG_POWER) {
 			mv.power = (uint8_t) ClampI32((int32_t) power, 0, 255);
 		}
@@ -1254,9 +1261,9 @@ static bool LoadBalanceMoveOverrides(struct PoketopiaAiDatabase* db, const char*
 		free(pool);
 		return true;
 	}
-	db->balanceMoveIdx = idxMap;
-	db->balanceMovePool = pool;
-	db->balanceMoveCount = count;
+	*outIdx = idxMap;
+	*outPool = pool;
+	*outCount = count;
 	/* Sparse move table populated cleanly. */
 	return true;
 }
@@ -1381,11 +1388,23 @@ bool PoketopiaAiDbInit(struct PoketopiaAiDatabase* db, const char* assetsDir, bo
 	bool balSpOk = LoadBalanceSpeciesOverrides(db, path, abSyms, abSymCount);
 	free(abSyms);
 
+	snprintf(path, sizeof(path), "%s/champions_moves.tsv", assetsDir);
+	bool chMvOk = LoadMoveOverrideTable(
+		db, path, NULL, NULL, 0u,
+		&db->championsMoveIdx, &db->championsMovePool, &db->championsMoveCount);
 	snprintf(path, sizeof(path), "%s/balance_moves.tsv", assetsDir);
-	bool balMvOk = LoadBalanceMoveOverrides(db, path);
+	bool balMvOk = LoadMoveOverrideTable(
+		db, path, NULL, NULL, 0u,
+		&db->balanceMoveIdx, &db->balanceMovePool, &db->balanceMoveCount);
+	bool combMvOk = true;
+	if (chMvOk && balMvOk && db->championsMoveIdx && db->balanceMoveIdx) {
+		combMvOk = LoadMoveOverrideTable(
+			db, path, db->championsMoveIdx, db->championsMovePool, db->championsMoveCount,
+			&db->combinedMoveIdx, &db->combinedMovePool, &db->combinedMoveCount);
+	}
 	snprintf(path, sizeof(path), "%s/passive_abilities.tsv", assetsDir);
 	bool pasOk = LoadPassiveAbilities(db, path);
-	if (!balSpOk || !balMvOk || !pasOk) {
+	if (!balSpOk || !chMvOk || !balMvOk || !combMvOk || !pasOk) {
 		PoketopiaAiDbDeinit(db);
 		return false;
 	}
@@ -1405,8 +1424,12 @@ void PoketopiaAiDbDeinit(struct PoketopiaAiDatabase* db) {
 	free(db->gmax);
 	free(db->balanceSpeciesIdx);
 	free(db->balanceSpeciesPool);
+	free(db->championsMoveIdx);
+	free(db->championsMovePool);
 	free(db->balanceMoveIdx);
 	free(db->balanceMovePool);
+	free(db->combinedMoveIdx);
+	free(db->combinedMovePool);
 	free(db->passiveAbilities);
 	memset(db, 0, sizeof(*db));
 }
@@ -1710,15 +1733,28 @@ static const struct PoketopiaAiMoveMeta* GetMoveMetaForMask(
 	if (move == 0 || move >= POKE_AI_MAX_MOVES_CAP || !db->moves[move].valid) {
 		return NULL;
 	}
-	if (!(balanceModeMask & POKE_AI_BALANCE_MASK_MOVES) || !db->balanceMoveIdx || !db->balanceMovePool) {
-		return &db->moves[move];
+	bool useCh = (balanceModeMask & POKE_AI_BALANCE_MASK_CHAMPIONS) != 0u;
+	bool useBal = (balanceModeMask & POKE_AI_BALANCE_MASK_MOVES) != 0u;
+	if (useCh && useBal && db->combinedMoveIdx && db->combinedMovePool) {
+		uint16_t slot = db->combinedMoveIdx[move];
+		if (slot != 0u && slot <= db->combinedMoveCount) {
+			return &db->combinedMovePool[slot - 1u];
+		}
 	}
-	uint16_t slot = db->balanceMoveIdx[move];
-	if (slot == 0u || slot > db->balanceMoveCount) {
-		return &db->moves[move];
+	if (useBal && db->balanceMoveIdx && db->balanceMovePool) {
+		uint16_t slot = db->balanceMoveIdx[move];
+		if (slot != 0u && slot <= db->balanceMoveCount) {
+			return &db->balanceMovePool[slot - 1u];
+		}
 	}
-	/* Return pre-merged balanced move metadata entry. */
-	return &db->balanceMovePool[slot - 1u];
+	if (useCh && db->championsMoveIdx && db->championsMovePool) {
+		uint16_t slot = db->championsMoveIdx[move];
+		if (slot != 0u && slot <= db->championsMoveCount) {
+			return &db->championsMovePool[slot - 1u];
+		}
+	}
+	/* Fall back to exact vanilla move metadata. */
+	return &db->moves[move];
 }
 
 static const struct PoketopiaAiAbilityMeta* GetAbilityMeta(const struct PoketopiaAiDatabase* db, uint16_t ability) {

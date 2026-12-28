@@ -61,6 +61,7 @@ extern "C" {
 #define POKE_AI_BALANCE_MASK_MOVES        (1u << 3)
 #define POKE_AI_BALANCE_MASK_BONUS_MOVES  (1u << 4)
 #define POKE_AI_BALANCE_MASK_PASSIVE      (1u << 5)
+#define POKE_AI_BALANCE_MASK_CHAMPIONS    (1u << 6)
 #define POKE_AI_BALANCE_MASK_BALANCE_ALL  0x0Fu
 
 /* Battle format constants. */
@@ -438,9 +439,17 @@ struct PoketopiaAiDatabase {
 	struct PoketopiaAiBalanceSpeciesOverride* balanceSpeciesPool;
 	uint16_t balanceSpeciesCount;
 
+	uint16_t* championsMoveIdx; /* 0 = none, else championsMovePool index + 1 */
+	struct PoketopiaAiMoveMeta* championsMovePool;
+	uint16_t championsMoveCount;
+
 	uint16_t* balanceMoveIdx; /* 0 = none, else balanceMovePool index + 1 */
 	struct PoketopiaAiMoveMeta* balanceMovePool;
 	uint16_t balanceMoveCount;
+
+	uint16_t* combinedMoveIdx; /* 0 = none, else combinedMovePool index + 1 (Champions + Balance overlap) */
+	struct PoketopiaAiMoveMeta* combinedMovePool;
+	uint16_t combinedMoveCount;
 
 	/* Optional species passive ability table (NULL when passive_abilities.tsv is absent). */
 	uint16_t* passiveAbilities; /* calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(uint16_t)); 0 = ABILITY_NONE */
