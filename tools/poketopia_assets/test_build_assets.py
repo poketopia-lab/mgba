@@ -104,17 +104,26 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             "SPECIES_ARCEUS_NORMAL": (38, "EX"),
             "SPECIES_RAYQUAZA": (39, "EX"),
             "SPECIES_RAYQUAZA_MEGA": (39, "EX"),
-            "SPECIES_PALKIA": (31, "SS+"),
-            "SPECIES_PALKIA_ORIGIN": (30, "SS+"),
-            "SPECIES_GARCHOMP": (24, "S-"),
+            "SPECIES_PALKIA": (32, "SS+"),
+            "SPECIES_PALKIA_ORIGIN": (31, "SS+"),
+            "SPECIES_GARCHOMP": (25, "S+"),
             "SPECIES_GARCHOMP_MEGA": (18, "B+"),
-            "SPECIES_KILOWATTREL": (22, "A+"),
+            "SPECIES_KILOWATTREL": (20, "A-"),
             "SPECIES_DURANT": (21, "A+"),
+            "SPECIES_DRACOZOLT": (19, "A-"),
+            "SPECIES_LILLIGANT_HISUI": (22, "A+"),
+            "SPECIES_FLAPPLE": (15, "B-"),
+            "SPECIES_MINIOR_METEOR_RED": (17, "B+"),
+            "SPECIES_COALOSSAL": (21, "A+"),
+            "SPECIES_MIMIKYU_DISGUISED": (23, "S-"),
+            "SPECIES_XURKITREE": (23, "S-"),
+            "SPECIES_DECIDUEYE": (17, "B+"),
+            "SPECIES_VICTINI": (20, "A-"),
             "SPECIES_SHEDINJA": (25, "S+"),
-            "SPECIES_MANAPHY": (18, "B+"),
+            "SPECIES_MANAPHY": (20, "A-"),
             "SPECIES_WISHIWASHI_SOLO": (14, "C+"),
-            "SPECIES_REGIGIGAS": (13, "C+"),
-            "SPECIES_SLAKING": (12, "C-"),
+            "SPECIES_REGIGIGAS": (14, "C+"),
+            "SPECIES_SLAKING": (14, "C+"),
             "SPECIES_CALYREX": (7, "D-"),
             "SPECIES_PHIONE": (6, "E+"),
             "SPECIES_COSMOG": (1, "F"),
@@ -124,11 +133,28 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             actual_cost, actual_tier, _, _ = rows_by_symbol[symbol]
             self.assertEqual((actual_cost, actual_tier), (exp_cost, exp_tier), symbol)
 
-        # Item-lock and multi-rule invariants: Palkia > Palkia-Origin, Garchomp > Mega Garchomp,
-        # Kilowattrel Dynamax surge, Regice Inverse boost.
+        # Item-lock and generalized multi-rule invariants: Palkia > Palkia-Origin, Garchomp > Mega Garchomp,
+        # Kilowattrel / Dracozolt / Hisuian Lilligant / Coalossal automatic Dynamax surge,
+        # signed Dynamax anti-phazing/fixed-damage regressions, Z-Move scoring, and Regice Inverse boost.
         self.assertGreater(rows_by_symbol["SPECIES_PALKIA"][0], rows_by_symbol["SPECIES_PALKIA_ORIGIN"][0])
         self.assertGreater(rows_by_symbol["SPECIES_GARCHOMP"][0], rows_by_symbol["SPECIES_GARCHOMP_MEGA"][0])
         self.assertGreaterEqual(rows_by_symbol["SPECIES_KILOWATTREL"][3][6], 6)  # g_dmax
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_DRACOZOLT"][3][6], 6)  # g_dmax (Hustle)
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_LILLIGANT_HISUI"][3][6], 6)  # g_dmax (Hustle)
+        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][6], 6)  # g_dmax (Steam Engine + WP)
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_TYRANITAR"][3][6], 3)  # g_dmax (WP)
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_METAGROSS"][3][6], 3)  # g_dmax (Clear Body + WP)
+        self.assertLess(rows_by_symbol["SPECIES_SKARMORY"][3][6], 0)  # g_dmax passive phazer regression
+        self.assertLess(rows_by_symbol["SPECIES_HIPPOWDON"][3][6], 0)  # g_dmax passive phazer regression
+        self.assertLess(rows_by_symbol["SPECIES_TING_LU"][3][6], 0)  # g_dmax passive phazer regression
+        self.assertLessEqual(rows_by_symbol["SPECIES_BLISSEY"][3][6], -2)  # g_dmax fixed-dmg regression
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_DONDOZO"][3][6], 0)  # Unaware exempt
+        self.assertEqual(rows_by_symbol["SPECIES_MIMIKYU_DISGUISED"][3][5], 4)  # g_z (Mimikium Z + Z-Splash)
+        self.assertEqual(rows_by_symbol["SPECIES_XURKITREE"][3][5], 4)  # g_z (Z-Hypnosis + Beast Boost)
+        self.assertEqual(rows_by_symbol["SPECIES_DECIDUEYE"][3][5], 2)  # g_z (balanced signature Z)
+        self.assertEqual(rows_by_symbol["SPECIES_VICTINI"][3][5], 3)  # g_z (220 BP V-create / regular Type-Z)
+        self.assertEqual(rows_by_symbol["SPECIES_KYUREM_BLACK"][3][5], 3)  # g_z (200 BP 1-turn Freeze Shock)
+        self.assertEqual(rows_by_symbol["SPECIES_PIKACHU"][3][5], 0)  # g_z restrained (Light Ball)
         self.assertGreater(rows_by_symbol["SPECIES_REGICE"][3][2], rows_by_symbol["SPECIES_REGICE"][3][0])  # s_inv > s_base
 
     def test_sync_balance_tsvs_exports_normalized_tables_without_touching_rom(self) -> None:
