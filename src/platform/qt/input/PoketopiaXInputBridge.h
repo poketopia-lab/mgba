@@ -48,13 +48,27 @@ public:
 		const QString& homeDir,
 		bool wslInteropAvailable);
 
+	/*
+	 * Decode a 16-byte PXI1 packet into a 32-bit key mask (GBA bits 0..9 +
+	 * Poketopia virtual keys bits 16..20).
+	 *
+	 * Face buttons follow Nintendo/GBA physical positions rather than Xbox labels:
+	 *   East  (XInput B) -> GBA_KEY_A
+	 *   South (XInput A) -> GBA_KEY_B
+	 *   North (XInput Y) -> virtual X (bit 16)
+	 *   West  (XInput X) -> virtual Y (bit 17)
+	 *
+	 * Precondition: pkt points to 16 valid bytes; outConnected is non-null.
+	 * Returns 0 and sets *outConnected = false when the controller is disconnected.
+	 */
+	static uint32_t decodePacket(const uint8_t pkt[16], bool* outConnected);
+
 private slots:
 	void onReadyRead();
 	void onProcessEnded();
 
 private:
 	static QString resolveBridgePath();
-	static uint32_t decodePacket(const uint8_t pkt[16], bool* outConnected);
 
 	QProcess m_proc;
 	QByteArray m_rxBuf;

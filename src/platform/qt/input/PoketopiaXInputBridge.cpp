@@ -284,8 +284,9 @@ uint32_t PoketopiaXInputBridge::decodePacket(const uint8_t pkt[16], bool* outCon
 	int16_t ly = static_cast<int16_t>(readLE16(pkt + 12));
 
 	uint32_t mask = 0u;
-	if (btns & kXInputA)             mask |= (1u << GBA_KEY_A);
-	if (btns & kXInputB)             mask |= (1u << GBA_KEY_B);
+	// Map Xbox face buttons by Nintendo/GBA physical position (East=A, South=B)
+	if (btns & kXInputB)             mask |= (1u << GBA_KEY_A);
+	if (btns & kXInputA)             mask |= (1u << GBA_KEY_B);
 	if (btns & kXInputBack)          mask |= (1u << GBA_KEY_SELECT);
 	if (btns & kXInputStart)         mask |= (1u << GBA_KEY_START);
 	if ((btns & kXInputDpadRight) || lx >= kStickThreshold)  mask |= (1u << GBA_KEY_RIGHT);
@@ -295,9 +296,9 @@ uint32_t PoketopiaXInputBridge::decodePacket(const uint8_t pkt[16], bool* outCon
 	if (btns & kXInputRightShoulder) mask |= (1u << GBA_KEY_R);
 	if (btns & kXInputLeftShoulder)  mask |= (1u << GBA_KEY_L);
 
-	/* Poketopia virtual extra buttons -> 0x04FFF808 bits 0..4 */
-	if (btns & kXInputX)             mask |= (1u << 16);
-	if (btns & kXInputY)             mask |= (1u << 17);
+	// Poketopia virtual extra buttons -> 0x04FFF808 bits 0..4 (North=X, West=Y)
+	if (btns & kXInputY)             mask |= (1u << 16);
+	if (btns & kXInputX)             mask |= (1u << 17);
 	if (lt >= kTriggerThreshold)     mask |= (1u << 18);
 	if (rt >= kTriggerThreshold)     mask |= (1u << 19);
 	if (btns & kXInputLeftThumb)     mask |= (1u << 20);
