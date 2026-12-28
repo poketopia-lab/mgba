@@ -27,6 +27,27 @@ public:
 	bool isConnected() const { return m_connected.load(std::memory_order_relaxed); }
 	bool isRunning() const { return m_proc.state() == QProcess::Running; }
 
+	/*
+	 * Resolve poketopia_xinput_bridge.exe using explicit inputs (for unit tests
+	 * and runtime path discovery).
+	 *
+	 * Search order:
+	 *   1. envOverride ("POKE_XINPUT_BRIDGE"): "0"/"off" disables; any other
+	 *      non-empty value is checked as an explicit path without fallback.
+	 *   2. wslInteropAvailable guard: returns empty when false.
+	 *   3. Local build paths: <appDir>/../poketopia_xinput_bridge.exe,
+	 *      <appDir>/poketopia_xinput_bridge.exe.
+	 *   4. Linked git worktree main repository: <mainRepo>/build/poketopia_xinput_bridge.exe.
+	 *   5. User-local shared paths: <homeDir>/.local/libexec/ and <homeDir>/.local/bin/.
+	 *
+	 * Returns an empty QString if disabled or no executable candidate is found.
+	 */
+	static QString resolveBridgePathFor(
+		const QString& appDir,
+		const QString& envOverride,
+		const QString& homeDir,
+		bool wslInteropAvailable);
+
 private slots:
 	void onReadyRead();
 	void onProcessEnded();
