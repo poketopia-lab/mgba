@@ -476,10 +476,10 @@ MOVE_OVERRIDES_JA: dict[str, str] = {
 # penetration rules, move interactions, and baton-pass / doubles behavior.
 MOVE_NOTES_JA: dict[str, list[str]] = {
     "MOVE_SUBSTITUTE": [
-        "残りHPが消費量（最大HPの1/4・端数切捨て）以下のとき、または既に分身があるときは失敗する。",
-        "分身がある間は相手の攻撃ダメージ・状態異常・能力低下・こんらん・やどりぎ等を肩代わりする。",
-        "音技・特性「すりぬけ」・一部変化技（ちょうはつ/アンコール/かなしばり/のろい等）は分身を貫通する。",
-        "バトンタッチで残り耐久ごと控えへ引き継げる（自分の反動や天候ダメージは本体が受ける）。",
+        "残りHPが消費量（最大HPの1/4・端数切捨て）以下、または既に分身中だと失敗する。",
+        "分身は攻撃ダメージ・状態異常・能力低下・こんらん・やどりぎ等を肩代わりする。",
+        "音技・特性「すりぬけ」・一部変化技（ちょうはつ/アンコール/かなしばり/のろい等）は貫通する。",
+        "バトンタッチで残り耐久ごと引き継げる（自分の反動や天候ダメは本体が受ける）。",
     ],
     "MOVE_SHED_TAIL": [
         "消費するのは最大HPの1/2だが、作られる分身の耐久は最大HPの1/4になる。",
@@ -487,15 +487,13 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "分身を作った直後に控えへ交代し、みがわり状態のみを引き継ぐ（能力ランク変化は引き継がない）。",
     ],
     "MOVE_BATON_PASS": [
-        "交代できる控えがいないときは失敗する（くろいまなざし等の交代不可状態でも交代可能）。",
-        "引き継ぐ主な状態: 能力ランク変化・みがわり・きあいだめ・アクアリング・ねをはる・でんじふゆう・テレキネシス・やどりぎ・こんらん・ほろびのうた・のろい等。",
-        "引き継がない主な状態: 状態異常・ちょうはつ・アンコール・いちゃもん・かなしばり・みちづれ・しおづけ・たくわえる等。",
+        "交代できる控えがいないと失敗（くろいまなざし等の交代不可状態でも交代可能）。",
+        "引継ぎ可: 能力ランク・みがわり・きあいだめ・アクアリング・ねをはる・でんじふゆう・テレキネシス・やどりぎ・こんらん・ほろびのうた・のろい等。",
+        "引継ぎ不可: 状態異常・ちょうはつ・アンコール・いちゃもん・かなしばり・みちづれ・しおづけ・たくわえる等。",
     ],
     "MOVE_STOCKPILE": [
-        "すでに3回蓄えているときは失敗する（防御・特防も上がらない）。",
-        "蓄えた回数に応じて「はきだす」（威力100/200/300）と「のみこむ」（回復1/4・1/2・全回復）が強化される。",
-        "「はきだす」「のみこむ」を使うと蓄えが解除され、蓄えで上げた防御・特防も回数分だけ下がる。",
-        "控えへ交代すると蓄え回数と解除時の下降予約はリセットされる（バトンタッチで蓄え回数は引き継がない）。",
+        "既に3回蓄えていると失敗。回数で「はきだす」（100/200/300）と「のみこむ」（1/4・1/2・全回復）が強化。",
+        "はきだす・のみこむで蓄え解除され、上げた防御・特防も回数分下がる（交代で回数リセット、バトン不可）。",
     ],
     "MOVE_SPIT_UP": [
         "たくわえるを1回も使っていないときは失敗する。ダメージ計算に急所は発生しない。",
@@ -506,10 +504,8 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "回復後に蓄え回数が0に戻り、たくわえるで上昇した分の防御・特防が回数分下がる。",
     ],
     "MOVE_TELEKINESIS": [
-        "対象が既にテレキネシス状態・ねをはる状態・うちおとす状態、または場が「じゅうりょく」中は失敗する。",
-        "ディグダ・ダグトリオ・スナバァ・シロデスナ・メガゲンガー等の地面に埋まった一部ポケモンには無効。",
-        "効果中にじゅうりょく・うちおとす・くろいてっきゅうを受けると解除される（浮遊中はまきびし等の設置技も影響しない）。",
-        "バトンタッチで残りターンごと引き継がれる（引き継ぎ先が無効種族の場合は解除）。",
+        "既にテレキネシス・ねをはる・うちおとす状態、じゅうりょく中、またはディグダ/スナバァ/メガゲンガー等には無効。",
+        "じゅうりょく・うちおとす・くろいてっきゅうで解除（浮遊中は設置技無効）。バトン引継ぎ可。",
     ],
     "MOVE_GRAVITY": [
         "ひこうタイプ・特性ふゆう・でんじふゆう・テレキネシス・ふうせんが接地し、じめん技と設置技が当たるようになる。",
@@ -530,12 +526,15 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
     ],
     "MOVE_INGRAIN": [
         "自分が接地状態になり、ひこうタイプやふゆうでもじめん技が当たるようになる。",
-        "ほえる・ふきとばし・レッドカード等の強制交代を無効化するが、自分も通常交代できなくなる（バトンタッチ・とんぼがえり等は可）。",
-        "バトンタッチで引き継がれる。",
+        "ほえる・ふきとばし・レッドカード等の強制交代を無効化するが、自分も通常交代できなくなる（バトン・とんぼ等は可）。",
+        "バトンタッチで引き継がれる。持ち物「おおきなねっこ」で毎ターンの回復量が1.3倍になる。",
+    ],
+    "MOVE_AQUA_RING": [
+        "バトンタッチで控えへ引き継がれる。持ち物「おおきなねっこ」で毎ターンの回復量が1.3倍になる。",
     ],
     "MOVE_TRICK_ROOM": [
         "優先度の異なる技どうしは通常どおり優先度順で行動し、同一優先度内のみ素早さの遅い順になる。",
-        "トリックルーム展開中にもう一度使うと即座に解除される（持ち物で延長できない）。",
+        "展開中にもう一度使うと即座に解除される（持ち物で延長不可）。持ち物「ルームサービス」持ちは発動時に素早さ-1。",
     ],
     "MOVE_MAGIC_ROOM": [
         "きのみ・こだわり系・きあいのタスキ・いのちのたま等の持ち物効果が無効になる（メガストーン・Zクリスタル・プレート等のフォルム/タイプ変化は除く）。",
@@ -546,13 +545,12 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "ワンダールーム展開中にもう一度使うと即座に解除される。",
     ],
     "MOVE_COURT_CHANGE": [
-        "入れ替え対象: ステルスロック・まきびし・どくびし・ねばねばネット・おいかぜ・リフレクター・ひかりのかべ・オーロラベール・しろいきり・しんぴのまもり・おまじない・誓い場効果・キョダイ定数ダメージ等。",
-        "残りターン数と設置層数をそのまま維持して相手側と自分側を入れ替える（まもる・みがわり貫通）。",
+        "対象: ステロ・まきびし・どくびし・ねばねばネット・おいかぜ・リフレクター・ひかりのかべ・オーロラベール等。",
+        "しろいきり・しんぴのまもり・おまじない・誓い場効果・キョダイ定数ダメも残りターン・層数ごと入替（まもる・みがわり貫通）。",
     ],
     "MOVE_DEFOG": [
-        "相手側のリフレクター・ひかりのかべ・オーロラベール・しろいきり・しんぴのまもりを解除する。",
-        "自分と相手の両側の設置技（ステロ・まきびし・どくびし・ねばねばネット）と展開中のフィールドも解除する。",
-        "特性「おうごんのからだ」や「まもる」で対象に防がれると解除効果も発動しない。",
+        "相手側の壁・しろいきり・しんぴのまもりと、両側の設置技（ステロ等）・展開中フィールドを全て解除する。",
+        "特性「おうごんのからだ」・まもるで防がれると解除不発（クリアチャーム等は回避低下のみ防ぎ解除は通る）。",
     ],
     "MOVE_RAPID_SPIN": [
         "自分側のステルスロック・まきびし・どくびし・ねばねばネットに加え、やどりぎのタネ・しめつける等のバインドも解除する。",
@@ -595,17 +593,15 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "リフレクター／ひかりのかべと同時に貼っても軽減効果は重複しない（急所・すりぬけ・壁破壊技に弱い）。",
     ],
     "MOVE_SUNNY_DAY": [
-        "ほのお技の威力1.5倍・みず技の威力0.5倍（ハイドロスチーム除く）。こおり状態にならなくなる。",
-        "ソーラービーム/ブレード即発動、かみなり/ぼうふう命中50%、こうごうせい等の回復量が2/3に増加。",
-        "「あついいわ」で持続が5ターン→8ターンに延長される。",
+        "ほのお技1.5倍・みず技0.5倍（ハイドロスチーム除く）。こおり無効、ソーラー系即発動、こうごうせい等2/3回復。",
+        "「あついいわ」で8ターンに延長。持ち物「ばんのうがさ」持ちには晴れの効果が適用されない。",
     ],
     "MOVE_RAIN_DANCE": [
-        "みず技の威力1.5倍・ほのお技の威力0.5倍。かみなり・ぼうふう・こがらしあらしが必中、エレクトロビーム即発動。",
-        "ソーラービーム/ブレード威力半減、こうごうせい等の回復量が1/4に減少。",
-        "「しめったいわ」で持続が5ターン→8ターンに延長される。",
+        "みず技1.5倍・ほのお技0.5倍。かみなり・ぼうふう・こがらしあらし必中、エレクトロビーム即発動、ソーラー系半減。",
+        "「しめったいわ」で8ターンに延長。持ち物「ばんのうがさ」持ちには雨の効果が適用されない。",
     ],
     "MOVE_SANDSTORM": [
-        "毎ターン終了時にいわ・じめん・はがねタイプ以外へ最大HPの1/16ダメージ（マジックガード・ぼうじん等無効）。",
+        "毎ターン終了時にいわ・じめん・はがねタイプ以外へ最大HPの1/16ダメージ（マジックガード・ぼうじん・ぼうじんゴーグル無効）。",
         "いわタイプの特防が1.5倍になり、すなあつめ回復量が2/3、ソーラービーム系が半減する。",
         "「さらさらいわ」で持続が5ターン→8ターンに延長される。",
     ],
@@ -614,24 +610,24 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "「つめたいいわ」で持続が5ターン→8ターンに延長される。",
     ],
     "MOVE_HAIL": [
-        "毎ターン終了時にこおりタイプ以外へ最大HPの1/16ダメージ。ふぶき必中、オーロラベール使用可能。",
+        "毎ターン終了時にこおりタイプ以外へ最大HPの1/16ダメージ（マジックガード・ぼうじん・ぼうじんゴーグル無効）。ふぶき必中。",
         "「つめたいいわ」で持続が5ターン→8ターンに延長される。",
     ],
     "MOVE_ELECTRIC_TERRAIN": [
-        "接地したポケモンのでんき技威力1.3倍。接地したポケモンはねむり状態にならず、あくびも無効化される。",
-        "「グランドコート」で持続が5ターン→8ターンに延長される。",
+        "接地したポケモンのでんき技威力1.3倍。接地時はねむり・あくび無効。",
+        "「グランドコート」で8ターン延長。「エレキシード」持ちは発動時に防御が1段階上がる。",
     ],
     "MOVE_GRASSY_TERRAIN": [
-        "接地したポケモンのくさ技威力1.3倍、毎ターン終了時に最大HPの1/16回復。",
-        "じしん・じならし・マグニチュードのダメージが半減する。「グランドコート」で8ターン延長。",
+        "接地したポケモンのくさ技威力1.3倍、毎ターン1/16回復。じしん・じならし・マグニチュード半減。",
+        "「グランドコート」で8ターン延長。「グラスシード」持ちは発動時に防御が1段階上がる。",
     ],
     "MOVE_MISTY_TERRAIN": [
         "接地したポケモンは状態異常・こんらんにならず、受けるドラゴン技のダメージが半減する。",
-        "「グランドコート」で持続が5ターン→8ターンに延長される。",
+        "「グランドコート」で8ターン延長。「ミストシード」持ちは発動時に特防が1段階上がる。",
     ],
     "MOVE_PSYCHIC_TERRAIN": [
-        "接地したポケモンのエスパー技威力1.3倍。接地したポケモンは相手からの先制技（優先度+1以上）を受けない。",
-        "「グランドコート」で持続が5ターン→8ターンに延長される。",
+        "接地したポケモンのエスパー技威力1.3倍、相手からの先制技（優先度+1以上）を受けない。",
+        "「グランドコート」で8ターン延長。「サイコシード」持ちは発動時に特防が1段階上がる。",
     ],
     "MOVE_PROTECT": [
         "ターンの最後に使うと失敗する。まもる系（みきり・こらえる・キングシールド等）を連続使用すると成功率が1/3→1/9…と下がる。",
@@ -645,14 +641,28 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "直接の攻撃ダメージはHP1で耐えるが、天候・どく・やけど・反動ダメージによるひんしは防げない。",
     ],
     "MOVE_KINGS_SHIELD": [
-        "攻撃技のみ防ぎ、おにび・ちょうはつ等の変化技は素通りする。ギルガルド使用時はシールドフォルムへ戻る。",
-        "接触技を防いだときのみ相手の攻撃を1段階下げる（まもる系と連続判定を共有）。",
+        "攻撃技のみ防ぎ、変化技は素通りする。ギルガルド使用時はシールドフォルムへ戻る（まもる系と連続判定共有）。",
+        "接触技を防いだときのみ相手の攻撃-1（ぼうごパット・パンチグローブ・クリアチャーム・クリアボディ等で回避可）。",
     ],
     "MOVE_SPIKY_SHIELD": [
-        "変化技も含めて防ぐ。接触技を防いだとき相手に最大HPの1/8ダメージを与える（まもる系と連続判定を共有）。",
+        "変化技も含めて防ぐ（まもる系と連続判定共有）。接触技を防いだとき相手に最大HPの1/8ダメージ。",
+        "持ち物「ぼうごパット」・パンチ技＋「パンチグローブ」・特性「えんかく」「マジックガード」は接触ダメージを受けない。",
     ],
     "MOVE_BANEFUL_BUNKER": [
-        "変化技も含めて防ぐ。接触技を防いだとき相手をどく状態にする（まもる系と連続判定を共有）。",
+        "変化技も含めて防ぐ（まもる系と連続判定共有）。接触技を防いだとき相手をどく状態にする。",
+        "持ち物「ぼうごパット」・パンチ技＋「パンチグローブ」・特性「えんかく」・どく/はがねタイプはどくにならない。",
+    ],
+    "MOVE_BURNING_BULWARK": [
+        "攻撃技のみ防ぎ、変化技は素通りする（まもる系と連続判定共有）。接触技を防いだとき相手をやけど状態にする。",
+        "持ち物「ぼうごパット」・パンチ技＋「パンチグローブ」・特性「えんかく」・ほのおタイプはやけどにならない。",
+    ],
+    "MOVE_OBSTRUCT": [
+        "攻撃技のみ防ぎ、変化技は素通りする（まもる系と連続判定共有）。接触技を防いだとき相手の防御-2。",
+        "持ち物「ぼうごパット」「クリアチャーム」・パンチ技＋「パンチグローブ」・特性「クリアボディ」等は防御低下を受けない。",
+    ],
+    "MOVE_SILK_TRAP": [
+        "攻撃技のみ防ぎ、変化技は素通りする（まもる系と連続判定共有）。接触技を防いだとき相手の素早さ-1。",
+        "持ち物「ぼうごパット」「クリアチャーム」・パンチ技＋「パンチグローブ」・特性「クリアボディ」等は素早さ低下を受けない。",
     ],
     "MOVE_WIDE_GUARD": [
         "じしん・ねっぷう・いわなだれ・マジカルシャイン等の複数対象技を防ぐ（単体技は防げない）。",
@@ -676,7 +686,7 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "全体攻撃技・特性「すじがねいり」「スクリューおびれ」・ねらいうち等の引き寄せ無視技には無効。",
     ],
     "MOVE_RAGE_POWDER": [
-        "粉技のため、くさタイプ・特性「ぼうじん」・持ち物「ぼうじんゴーグル」を持つ相手には引き寄せ無効。",
+        "全体攻撃技・特性「すじがねいり」「スクリューおびれ」・ねらいうち等の引き寄せ無視技には無効。",
     ],
     "MOVE_HELPING_HAND": [
         "味方がいない・対象の味方がすでに行動済みだと失敗する。まもる・みがわりを貫通し、重ね掛けも可能（1.5×1.5=2.25倍）。",
@@ -696,13 +706,18 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
     ],
     "MOVE_TAUNT": [
         "みがわり貫通。すでに変化技を選んで行動前だった相手はそのターン行動失敗になる。",
-        "特性「どんかん」「アロマベール」や持ち物「メンタルハーブ」で防がれる／回復される。",
     ],
     "MOVE_DISABLE": [
         "対象がまだ技を出していない・すでにかなしばり状態・直前の技のPPが0だと失敗する。みがわり貫通。",
     ],
     "MOVE_TORMENT": [
         "こだわり系持ちやアンコール中などで他に選べる技がない場合、2ターン目は「わるあがき」になる。",
+    ],
+    "MOVE_HEAL_BLOCK": [
+        "5ターンの間、相手は回復技・たべのこし・きのみ・ドレイン技等のHP回復効果を封じられる。",
+    ],
+    "MOVE_ATTRACT": [
+        "同性や性別不明の相手には失敗する。みがわり貫通。使用者が交代・ひんしになると解除される。",
     ],
     "MOVE_IMPRISON": [
         "自分が場から離れる（交代・ひんし）まで効果が続く。自分が場に出た後で相手の技が変化しても共通技は封じられる。",
@@ -713,17 +728,16 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "状態異常・天候・反動・定数ダメージなど、相手の直接攻撃以外で倒れた場合は発動しない。",
     ],
     "MOVE_PERISH_SONG": [
-        "音技のため、特性「ぼうおん」のポケモンには無効。まもる・みがわりを貫通する。",
-        "カウント0のターン終了時に素早さ順でひんしになる（互いに最後の1体なら遅い方が勝ち）。バトンタッチで引き継がれる。",
+        "まもる・みがわりを貫通。カウント0のターン終了時に素早さ順でひんし（互いに最後の1体なら遅い方が勝ち）。",
+        "交代で解除され、バトンタッチで引き継がれる。",
     ],
     "MOVE_YAWN": [
-        "発動時に既に状態異常・しんぴのまもり・エレキ/ミストフィールド上・ねむり無効特性だと失敗または翌ターン不発。",
-        "みがわりには防がれる。交代で解除される。",
+        "発動時に既に状態異常・しんぴのまもり・エレキ/ミストフィールド上・ねむり無効特性（ふみん・スイートベール・きよめのしお等）だと不発。",
+        "みがわりには防がれる。交代で解除（眠り時はラムのみ・カゴのみで回復）。",
     ],
     "MOVE_CURSE": [
-        "ゴーストタイプ使用時: 自分の残りHPが最大HPの1/2以下でも発動してひんしになる。まもる・みがわりを貫通。",
-        "ゴーストタイプ以外使用時: 自分対象の変化技（素早さ-1・攻撃+1・防御+1）になり、まもる等の影響を受けない。",
-        "のろい状態は交代で解除されるが、バトンタッチでは控えへ引き継がれる。",
+        "ゴースト使用時: 残りHP1/2以下でも発動しひんし。まもる・みがわり貫通だが特性「おうごんのからだ」には無効。",
+        "非ゴースト使用時: 自分対象（素早さ-1・攻撃防御+1）。のろい状態は交代で解除、バトンタッチで引継ぎ可。",
     ],
     "MOVE_PAIN_SPLIT": [
         "みがわりには防がれる。相手がダイマックス中の場合はダイマックス前の通常HPを基準に計算される。",
@@ -733,8 +747,8 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "自分の現在HPが相手以上のときは失敗する。ノーマルタイプ技のためゴーストタイプには無効。",
     ],
     "MOVE_LEECH_SEED": [
-        "くさタイプには無効。みがわりには防がれる。交代・こうそくスピン・キラースピンで解除される。",
-        "バトンタッチで控えへ引き継がれる（引き継ぎ先がくさタイプでも解除されない）。",
+        "くさタイプ・みがわりには無効。交代・こうそくスピン・キラースピンで解除、バトンタッチで引継ぎ可。",
+        "持ち物「おおきなねっこ」で回復1.3倍、特性「ヘドロえき」相手は逆にダメージを受ける。",
     ],
     "MOVE_KNOCK_OFF": [
         "メガストーン・Zクリスタル・オーガポンのお面・アルセウスのプレート・くちたけん等の専用装備は落とせず、威力1.5倍も乗らない。",
@@ -751,14 +765,18 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "トリックと同仕様。専用装備・ねんちゃく特性・みがわり・双方持ち物なしのときは失敗する。",
     ],
     "MOVE_FLING": [
-        "持ち物がない・専用装備・きのみ等の一部以外は威力10〜130（でんきだま:まひ、かえんだま:やけど、どくどくだま:もうどく、おうじゃのしるし:ひるみ）。",
+        "持ち物なし・専用装備・きのみ等の一部以外は威力10〜130（でんきだま:まひ、かえんだま:やけど、どくどくだま:もうどく、おうじゃのしるし:ひるみ）。",
+        "投げた道具の追加効果は持ち物「おんみつマント」・特性「りんぷん」で防がれる。",
     ],
     "MOVE_SKILL_SWAP": [
-        "ふしぎなまもり・マルチタイプ・ARシステム・ばけのかわ・こだいかっせい・クォークチャージ等の専用特性とは入れ替え失敗する。",
+        "ふしぎなまもり・マルチタイプ・ARシステム・ばけのかわ・こだいかっせい等の専用特性や、持ち物「とくせいガード」相手には失敗。",
     ],
     "MOVE_GASTRO_ACID": [
-        "マルチタイプ・バトルスイッチ・ばけのかわ・こだいかっせい・クォークチャージ等の一部専用特性には無効。",
+        "マルチタイプ・バトルスイッチ・ばけのかわ・こだいかっせい等の専用特性や、持ち物「とくせいガード」には無効。",
         "交代すると特性は元に戻る（バトンタッチでは無効状態が引き継がれる）。",
+    ],
+    "MOVE_CORE_ENFORCER": [
+        "そのターンすでに行動した相手の特性を無効化する（専用特性・持ち物「とくせいガード」には無効）。",
     ],
     "MOVE_TRANSFORM": [
         "相手がみがわり状態・イリュージョン変装中・すでに変身済みのときは失敗する。",
@@ -782,7 +800,7 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "残りHPが最大HPの1/2以下、または攻撃・特攻・素早さが全て+6段階のときは失敗する。",
     ],
     "MOVE_CLANGOROUS_SOUL": [
-        "残りHPが最大HPの1/3以下、または全能力が+6段階のときは失敗する。音技・踊り技判定あり。",
+        "残りHPが最大HPの1/3以下、または全能力が+6段階のときは失敗する。",
     ],
     "MOVE_REVIVAL_BLESSING": [
         "控えにひんしポケモンがいないときは失敗する。復活したポケモンは状態異常も回復した状態で待機する（PPは増やせない）。",
@@ -804,7 +822,7 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "優先度は0のため相手より後に行動する必要がある。そのターンにダメージを受けていないと失敗する。",
     ],
     "MOVE_FAKE_OUT": [
-        "場に出た最初のターンのみ成功（2ターン目以降は失敗）。特性「せいしんりょく」「おんみつマント」ではひるまない。",
+        "場に出た最初のターンのみ成功（2ターン目以降は失敗）。",
     ],
     "MOVE_SUCKER_PUNCH": [
         "相手が変化技を選んだ・すでに相手が行動済み・交代を選んだ場合は失敗する（みがわり等の変化技で透かされる）。",
@@ -822,7 +840,7 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "ターン開始時に罠を仕掛ける。相手の物理技を受けた直後に発動し相手全体を攻撃（物理技を受けなければ不発）。",
     ],
     "MOVE_BEAK_BLAST": [
-        "ターン開始時に加熱し、自分の攻撃前に接触技で攻撃してきた相手をやけどにする（非接触技や特殊技ではやけどにならない）。",
+        "ターン開始時に加熱し、攻撃前に接触技を受けた相手をやけどにする（ぼうごパット・パンチグローブ・えんかく・ほのおタイプには無効）。",
     ],
     "MOVE_TERA_BLAST": [
         "物理化判定は「能力ランク補正込み」の攻撃実数値＞特攻実数値で行う（テラスタルしていない通常時は常にノーマル特殊技）。",
@@ -853,8 +871,7 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "回復量は「ねがいごとを使った側」の最大HPの1/2。次ターン終了時に場にいる味方（交代先含む）を回復する。",
     ],
     "MOVE_STRENGTH_SAP": [
-        "相手の攻撃ランクが既に-6だと失敗する。回復量は「下げる前のランク補正込みの相手攻撃実数値」。",
-        "特性「クリアボディ」等で攻撃低下を防がれると回復もしない（ミラーアーマーには反射される）。",
+        "攻撃-6や低下無効時は不発、回復封じ中は使用不可。おおきなねっこで回復1.3倍、ヘドロえき相手はダメージ反転。",
     ],
     "MOVE_MINIMIZE": [
         "使用後はふみつけ・ドラゴンダイブ・ヒートスタンプ・ヘビーボンバー・フライングプレス等が必中＋ダメージ2倍になる。",
@@ -881,25 +898,55 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "使用後、次の自分の行動まで相手からの攻撃が必中かつダメージ2倍になる（まもる等でやり過ごすと次の行動で解除）。",
     ],
     "MOVE_POPULATION_BOMB": [
-        "1発ごとに命中90%を判定するため、持ち物「こうかくレンズ」（命中99%）で10発完走率が約90%まで上がる。",
+        "1発ごとに命中90%判定。「こうかくレンズ」（命中99%）で10発完走率約90%。",
+        "持ち物「いかさまダイス」で4〜10回、特性「スキルリンク」で10回とも2発目以降の命中判定を省略する。",
     ],
     "MOVE_TRIPLE_AXEL": [
-        "1発目20・2発目40・3発目60と毎回命中90%判定。外れた時点で終了（こうかくレンズで命中99%）。",
+        "1発目20・2発目40・3発目60と毎回命中90%判定（こうかくレンズで99%）。外れた時点で終了。",
+        "持ち物「いかさまダイス」または特性「スキルリンク」で2〜3発目の命中判定を省略する。",
+    ],
+    "MOVE_TRIPLE_KICK": [
+        "1発目10・2発目20・3発目30と毎回命中90%判定（こうかくレンズで99%）。外れた時点で終了。",
+        "持ち物「いかさまダイス」または特性「スキルリンク」で2〜3発目の命中判定を省略する。",
     ],
     "MOVE_SCALE_SHOT": [
-        "持ち物「いかさまダイス」で4〜5回固定になる。防御-1・素早さ+1は最後のヒット後に1回だけ発動する。",
+        "防御-1・素早さ+1は最後のヒット後に1回だけ発動する。",
     ],
     "MOVE_SKY_DROP": [
         "重さ200kg以上の相手・みがわり状態の相手は連れ去れず失敗する。ひこうタイプには2ターン目のダメージが無効。",
     ],
     "MOVE_PHANTOM_FORCE": [
-        "1ターン目はほぼ全ての技を回避し、2ターン目にまもる・みきり等を貫通して解除する（パワフルハーブで即発動可）。",
+        "1ターン目はほぼ全ての技を回避し、2ターン目にまもる・みきり等を貫通して解除する。",
     ],
     "MOVE_SHADOW_FORCE": [
-        "1ターン目はほぼ全ての技を回避し、2ターン目にまもる・みきり等を貫通して解除する（パワフルハーブで即発動可）。",
+        "1ターン目はほぼ全ての技を回避し、2ターン目にまもる・みきり等を貫通して解除する。",
     ],
     "MOVE_PARTING_SHOT": [
-        "攻撃・特攻が両方とも既に-6、または特性「クリアボディ」「おうごんのからだ」等で完全に防がれると自分は交代できない。",
+        "攻撃・特攻が両方とも既に-6、または能力低下を完全に防がれると自分は交代できない。",
+    ],
+    "MOVE_U_TURN": [
+        "攻撃が無効・外れ・まもるで防がれた場合や、控えなし・相手の持ち物「だっしゅつボタン」発動時は自分は交代しない。",
+    ],
+    "MOVE_VOLT_SWITCH": [
+        "じめん・ちくでん等で無効・外れ・まもるの場合や、控えなし・相手の「だっしゅつボタン」発動時は自分は交代しない。",
+    ],
+    "MOVE_FLIP_TURN": [
+        "ちょすい等で無効・外れ・まもるの場合や、控えなし・相手の「だっしゅつボタン」発動時は自分は交代しない。",
+    ],
+    "MOVE_ROAR": [
+        "みがわり・まもる貫通。特性「きゅうばん」・ねをはる状態・控えなしの相手は交代させられない。",
+    ],
+    "MOVE_WHIRLWIND": [
+        "みがわり・まもる貫通。特性「きゅうばん」・ねをはる状態・控えなしの相手は交代させられない。",
+    ],
+    "MOVE_DRAGON_TAIL": [
+        "みがわり状態・特性「きゅうばん」・ねをはる状態・控えなしの相手は交代させられない（フェアリータイプには無効）。",
+    ],
+    "MOVE_CIRCLE_THROW": [
+        "みがわり状態・特性「きゅうばん」・ねをはる状態・控えなしの相手は交代させられない（ゴーストタイプには無効）。",
+    ],
+    "MOVE_SPICY_EXTRACT": [
+        "相手の攻撃+2・防御-2。相手が持ち物「クリアチャーム」や特性「クリアボディ」を持つと防御低下のみ防がれる。",
     ],
     "MOVE_CHILLY_RECEPTION": [
         "天気がすでに雪であっても控えへの交代自体は成功する（交代できる控えがいないと交代は起きない）。",
@@ -911,16 +958,34 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "はがねタイプに無効化されたり、みがわりで防がれた場合は能力リセットも発動しない。",
     ],
     "MOVE_WILL_O_WISP": [
-        "ほのおタイプ・特性「みずのベール」「すいほう」等には無効。やけど時は物理技ダメージ半減（からげんき除く）＋毎ターン1/16ダメージ。",
+        "ほのおタイプ・特性「みずのベール」「すいほう」「ねつこうかん」「きよめのしお」・ミストフィールド（接地時）・みがわりには無効。",
+        "やけど時は物理技ダメージ半減（からげんき除く）＋毎ターン1/16ダメージ（ラムのみ・チーゴのみで回復）。",
     ],
     "MOVE_THUNDER_WAVE": [
-        "じめんタイプ・でんきタイプ・特性「じゅうなん」には無効（でんきタイプは第6世代以降まひ無効）。素早さ半減＋25%行動不能。",
+        "じめん・でんきタイプ・特性「じゅうなん」「きよめのしお」・ミストフィールド（接地時）・みがわりには無効。",
+        "素早さ半減＋25%行動不能（ラムのみ・クラボのみで回復）。",
+    ],
+    "MOVE_GLARE": [
+        "でんきタイプ・特性「じゅうなん」「きよめのしお」・ミストフィールド（接地時）・みがわりには無効（じめんタイプには有効）。",
     ],
     "MOVE_TOXIC": [
-        "どく・はがねタイプには無効（特性「ふしょく」なら有効）。どくタイプが使うと回避・そらをとぶ等を無視して必中する。",
+        "どく・はがねタイプ（特性「ふしょく」除く）・特性「めんえき」「パステルベール」「きよめのしお」・ミストフィールド・みがわりには無効。",
+        "どくタイプが使うと回避・そらをとぶ等を無視して必中する（ラムのみ・モモンのみで回復）。",
     ],
     "MOVE_SPORE": [
-        "粉技のため、くさタイプ・特性「ぼうじん」・持ち物「ぼうじんゴーグル」・エレキ/ミストフィールド上には無効。",
+        "エレキ・ミストフィールド（接地時）・特性「ふみん」「やるき」「スイートベール」「きよめのしお」・みがわりには無効。",
+    ],
+    "MOVE_SLEEP_POWDER": [
+        "エレキ・ミストフィールド（接地時）・特性「ふみん」「やるき」「スイートベール」「きよめのしお」・みがわりには無効。",
+    ],
+    "MOVE_HYPNOSIS": [
+        "エレキ・ミストフィールド（接地時）・特性「ふみん」「やるき」「スイートベール」「きよめのしお」・みがわりには無効。",
+    ],
+    "MOVE_DARK_VOID": [
+        "エレキ・ミストフィールド（接地時）・特性「ふみん」「やるき」「スイートベール」「きよめのしお」・みがわりには無効。",
+    ],
+    "MOVE_HEAL_BELL": [
+        "特性「ぼうおん」の場にいる味方には効かないが、控えのポケモンは「ぼうおん」でも回復する（第6世代以降仕様）。",
     ],
     "MOVE_OCTOLOCK": [
         "みがわり・ゴーストタイプには失敗。対象が交代不可の間、毎ターン終了時に防御・特防が1段階ずつ下がる（使用者が交代すると解除）。",
@@ -932,7 +997,7 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "既にこの技の交代不可状態になっているときは失敗する（ゴーストタイプは交代不可にならず再使用可能）。",
     ],
     "MOVE_PSYCHIC_NOISE": [
-        "2ターンの間、相手は技・たべのこし・きのみ・特性（さいせいりょく除く）・ドレイン技等のHP回復を封じられる（音技・みがわり貫通）。",
+        "2ターンの間、相手は技・たべのこし・きのみ・特性（さいせいりょく除く）・ドレイン技等のHP回復を封じられる。",
     ],
     "MOVE_THROAT_CHOP": [
         "2ターンの間、相手はハイパーボイス・ほろびのうた・すてゼリフ等の音技を選べなくなる。",
@@ -959,19 +1024,19 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "場にいるきのみ持ち全員（敵味方問わず、まもる貫通）に条件を無視して即座にきのみを食べさせる。",
     ],
     "MOVE_WORRY_SEED": [
-        "相手の特性を「ふみん」に書き換える（ねむり状態なら即座に起きる）。専用特性・なまけ・ふみん相手には失敗する。",
+        "相手の特性を「ふみん」に書き換える（ねむりなら即起きる）。専用特性・なまけ・ふみん・持ち物「とくせいガード」には失敗。",
     ],
     "MOVE_SIMPLE_BEAM": [
-        "相手の特性を「たんじゅん」（ランク変化2倍）に書き換える。専用特性・なまけ・たんじゅん相手には失敗する。",
+        "相手の特性を「たんじゅん」（ランク変化2倍）に書き換える。専用特性・なまけ・たんじゅん・持ち物「とくせいガード」には失敗。",
     ],
     "MOVE_ENTRAINMENT": [
-        "相手の特性を自分と同じ特性に書き換える。専用特性（自分側または相手側）の場合は失敗する。",
+        "相手の特性を自分と同じ特性に書き換える。専用特性（自分側または相手側）・持ち物「とくせいガード」には失敗。",
     ],
     "MOVE_ROLE_PLAY": [
-        "自分の特性を対象と同じ特性に書き換える（まもる・みがわり貫通）。専用特性はコピー不可。",
+        "自分の特性を対象と同じ特性に書き換える（まもる・みがわり貫通）。専用特性・持ち物「とくせいガード」持ちはコピー不可。",
     ],
     "MOVE_DOODLE": [
-        "自分と味方の特性を対象の相手と同じ特性に書き換える（専用特性はコピー不可）。",
+        "自分と味方の特性を対象の相手と同じ特性に書き換える（専用特性・持ち物「とくせいガード」持ちには失敗）。",
     ],
     "MOVE_TOPSY_TURVY": [
         "対象の全能力ランクの符号を反転させる（+2→-2、-1→+1）。ランク変化がすべて0のときは失敗する。",
@@ -1010,7 +1075,7 @@ MOVE_NOTES_JA: dict[str, list[str]] = {
         "自分がサイコフィールドに接地しているときのみ、威力1.5倍（実質フィールド補正1.3倍と合わせ約1.95倍）かつ相手全体攻撃になる。",
     ],
     "MOVE_GRASSY_GLIDE": [
-        "自分がグラスフィールドに接地しているときのみ優先度+1になる（ひこう・ふゆう等で浮いていると優先度0）。",
+        "自分がグラスフィールドに接地しているときのみ優先度+1（浮いていると優先度0）。先制時はテイルアーマー・じょおうのいげん・ファストガードで防がれる。",
     ],
     "MOVE_RISING_VOLTAGE": [
         "「相手」がエレキフィールドに接地しているとき威力2倍（140）。自分が接地していればさらにフィールド1.3倍も乗る。",
@@ -1646,6 +1711,429 @@ def _build_additional_sentences(
     return sentences, absorb_pct
 
 
+# C UI buffer limits in src/gba/poketopia_ext.c:
+# - HPTI summary copies full notes_pipe into char nCopy[512]
+# - HPTI bullets ("・%s") and HPT8 [L] battle modal use char[256]
+MAX_NOTE_BULLET_BYTES = 240
+MAX_NOTES_PIPE_BYTES = 500
+
+# ROM move-effect sets for automatic battle-counter note generation.
+MENTAL_HERB_EFFECTS = {
+    "EFFECT_TAUNT",
+    "EFFECT_ENCORE",
+    "EFFECT_DISABLE",
+    "EFFECT_TORMENT",
+    "EFFECT_HEAL_BLOCK",
+    "EFFECT_ATTRACT",
+}
+OBLIVIOUS_MENTAL_EFFECTS = {
+    "EFFECT_TAUNT",
+    "EFFECT_ATTRACT",
+}
+TWO_TURN_POWER_HERB_EFFECTS = {
+    "EFFECT_TWO_TURNS_ATTACK",
+    "EFFECT_SEMI_INVULNERABLE",
+    "EFFECT_SOLAR_BEAM",
+    "EFFECT_GEOMANCY",
+    "EFFECT_SKY_DROP",
+}
+FOE_EXCLUDED_TARGETS = {
+    "TARGET_USER",
+    "TARGET_USER_AND_ALLY",
+    "TARGET_ALLY",
+    "TARGET_FIELD",
+    "TARGET_OPPONENTS_FIELD",
+    "TARGET_ALL_BATTLERS",
+    "TARGET_USER_OR_ALLY",
+}
+COVERT_CLOAK_IGNORED_EFFECTS = {
+    "MOVE_EFFECT_PSYCHIC_TERRAIN",
+}
+STATUS_STAT_DROP_CUSTOM_EXCLUDES = {
+    "MOVE_CURSE",
+    "MOVE_DEFOG",
+    "MOVE_SPICY_EXTRACT",
+}
+SELF_DROP_SPECIAL_EFFECTS = {
+    "EFFECT_SCALE_SHOT",
+}
+
+
+def _utf8_len(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _build_interaction_notes(
+    enum_name: str,
+    block: str,
+    is_status: bool,
+    target_ident: str,
+    effect_ident: str,
+    priority: int,
+    multi_hit: bool,
+    ignores_sub: bool,
+    ignores_protect: bool,
+    ignores_ability: bool,
+    eval_fn: Callable[[str], int],
+    curated_notes: list[str],
+) -> list[str]:
+    """Derive ROM-faithful counter, item, and ability interaction bullets for one move.
+
+    Inspects compiled gMovesInfo flags and .additionalEffects[] so high-impact
+    counterplay (Mental Herb, Covert Cloak, Clear Amulet, White Herb, Safety
+    Goggles, Power Herb, Loaded Dice, Priority blockers, Sound/Ballistic/Wind/
+    Dance/Healing/Punch/Slicing/Biting/Pulse/Damp/Ability Shield/Magic Bounce/
+    Good as Gold/Mirror Herb) is emitted consistently across all 935 moves.
+
+    Args:
+        enum_name: Move enum identifier (e.g. "MOVE_ENCORE").
+        block: Preprocessed gMovesInfo initializer block for the move.
+        is_status: True if category == DAMAGE_CATEGORY_STATUS.
+        target_ident: Preprocessed .target enum identifier.
+        effect_ident: Preprocessed .effect enum identifier.
+        priority: Signed move priority integer.
+        multi_hit: True if .multiHit is non-zero (2-5 hit random multihit).
+        ignores_sub: True if .ignoresSubstitute is non-zero.
+        ignores_protect: True if .ignoresProtect is non-zero.
+        ignores_ability: True if .ignoresTargetAbility is non-zero.
+        eval_fn: C integer expression evaluator for preprocessed fields.
+        curated_notes: Curated bullets already defined in MOVE_NOTES_JA.
+
+    Returns:
+        Combined list of sanitized bullets fitting within MAX_NOTES_PIPE_BYTES
+        and MAX_NOTE_BULLET_BYTES (compatible with HPTI nCopy[512] and HPT8
+        noteBuf[256] without UTF-8 truncation).
+
+    Preconditions:
+        block is a C-preprocessed gMovesInfo entry from emerald-poketopia.
+    Postconditions:
+        Every returned bullet is <= MAX_NOTE_BULLET_BYTES UTF-8 bytes and
+        "|".join(result) is <= MAX_NOTES_PIPE_BYTES UTF-8 bytes.
+    """
+    notes: list[str] = [
+        n.replace("\t", " ").replace("\n", " ").strip()
+        for n in curated_notes
+        if n.strip()
+    ]
+    existing_blob = " ".join(notes)
+
+    targets_foe = target_ident not in FOE_EXCLUDED_TARGETS
+    sound_move = _parse_int_field(block, "soundMove", eval_fn, 0) != 0
+    powder_move = _parse_int_field(block, "powderMove", eval_fn, 0) != 0
+    ballistic_move = _parse_int_field(block, "ballisticMove", eval_fn, 0) != 0
+    wind_move = _parse_int_field(block, "windMove", eval_fn, 0) != 0
+    dance_move = _parse_int_field(block, "danceMove", eval_fn, 0) != 0
+    punching_move = _parse_int_field(block, "punchingMove", eval_fn, 0) != 0
+    slicing_move = _parse_int_field(block, "slicingMove", eval_fn, 0) != 0
+    biting_move = _parse_int_field(block, "bitingMove", eval_fn, 0) != 0
+    pulse_move = _parse_int_field(block, "pulseMove", eval_fn, 0) != 0
+    healing_move = _parse_int_field(block, "healingMove", eval_fn, 0) != 0
+    magic_coat = _parse_int_field(block, "magicCoatAffected", eval_fn, 0) != 0
+    damp_banned = _parse_int_field(block, "dampBanned", eval_fn, 0) != 0
+
+    # Parse .additionalEffects[] once to mirror battle_set_effect.c primary vs secondary rules:
+    # In pokeemerald-expansion, chance == 0 is a primary effect (NOT blocked by Covert Cloak
+    # or Shield Dust), whereas chance > 0 with !self on a non-status move is secondary.
+    sec_flinch = False
+    sec_stat_drop = False
+    sec_other = False
+    has_psychic_noise = False
+    has_status_foe_drop = False
+    has_self_stat_drop = effect_ident in SELF_DROP_SPECIAL_EFFECTS
+    has_self_stat_boost = False
+    has_wrap = False
+    has_absorb = False
+
+    m_ae = re.search(r"\.additionalEffects\s*=\s*\([^)]*\)\s*", block)
+    if m_ae:
+        for eb in _extract_brace_blocks(block, m_ae.end()):
+            me = _parse_ident_field(eb, "moveEffect")
+            if not me:
+                continue
+            ch = _parse_int_field(eb, "chance", eval_fn, 0)
+            is_self = _parse_int_field(eb, "self", eval_fn, 0) != 0
+
+            if me == "MOVE_EFFECT_PSYCHIC_NOISE":
+                has_psychic_noise = True
+            if me == "MOVE_EFFECT_WRAP":
+                has_wrap = True
+            if me == "MOVE_EFFECT_ABSORB":
+                has_absorb = True
+
+            if not is_status and not is_self and ch > 0 and me not in COVERT_CLOAK_IGNORED_EFFECTS:
+                if me == "MOVE_EFFECT_FLINCH":
+                    sec_flinch = True
+                elif me in ("MOVE_EFFECT_STAT_MINUS", "STAT_CHANGE_EFFECT_MINUS"):
+                    sec_stat_drop = True
+                else:
+                    sec_other = True
+
+            if (
+                is_status
+                and not is_self
+                and targets_foe
+                and enum_name not in STATUS_STAT_DROP_CUSTOM_EXCLUDES
+                and me in ("MOVE_EFFECT_STAT_MINUS", "STAT_CHANGE_EFFECT_MINUS")
+            ):
+                has_status_foe_drop = True
+
+            if (
+                enum_name != "MOVE_CURSE"
+                and (is_self or (is_status and target_ident == "TARGET_USER"))
+                and me in ("MOVE_EFFECT_STAT_MINUS", "STAT_CHANGE_EFFECT_MINUS")
+            ):
+                has_self_stat_drop = True
+
+            if (
+                enum_name != "MOVE_CURSE"
+                and (
+                    (is_status and target_ident == "TARGET_USER")
+                    or (is_self and (ch == 0 or ch == 100))
+                )
+                and me in ("MOVE_EFFECT_STAT_PLUS", "STAT_CHANGE_EFFECT_PLUS")
+            ):
+                has_self_stat_boost = True
+
+    auto_candidates: list[str] = []
+    mental_handled = False
+    status_reflect_handled = False
+
+    # 1. Mental interference moves (Mental Herb / Aroma Veil / Oblivious + Magic Bounce / Good as Gold).
+    if effect_ident in MENTAL_HERB_EFFECTS:
+        mental_handled = True
+        status_reflect_handled = True
+        if effect_ident in OBLIVIOUS_MENTAL_EFFECTS:
+            auto_candidates.append(
+                "特性「どんかん」「アロマベール」「おうごんのからだ」には無効、「マジックミラー」で反射され、持ち物「メンタルハーブ」で1度だけ回復される。"
+            )
+        else:
+            auto_candidates.append(
+                "特性「アロマベール」「おうごんのからだ」には無効、「マジックミラー」で反射され、持ち物「メンタルハーブ」で1度だけ回復される。"
+            )
+    elif has_psychic_noise:
+        mental_handled = True
+        auto_candidates.append(
+            "回復封じは持ち物「おんみつマント」・特性「りんぷん」「アロマベール」で防がれ、持ち物「メンタルハーブ」で1度だけ回復される。"
+        )
+
+    # 2. Attacking move secondary effects (Covert Cloak / Shield Dust + Inner Focus / Clear Amulet).
+    if not mental_handled and (sec_flinch or sec_stat_drop or sec_other):
+        if sec_flinch and not sec_stat_drop and not sec_other:
+            if "おんみつマント" not in existing_blob:
+                auto_candidates.append(
+                    "ひるみは特性「せいしんりょく」「りんぷん」や持ち物「おんみつマント」で防がれる。"
+                )
+        elif sec_stat_drop and not sec_flinch and not sec_other:
+            if "おんみつマント" not in existing_blob:
+                auto_candidates.append(
+                    "能力下降は持ち物「おんみつマント」「クリアチャーム」や特性「りんぷん」「クリアボディ」「ミラーアーマー」等で防がれる。"
+                )
+        elif sec_flinch and (sec_other or sec_stat_drop):
+            if "おんみつマント" not in existing_blob:
+                extra = "ひるみは「せいしんりょく」も無効"
+                if sec_stat_drop:
+                    extra += "、能力下降は「クリアチャーム」等も無効"
+                auto_candidates.append(
+                    f"追加効果は持ち物「おんみつマント」・特性「りんぷん」で防がれる（{extra}）。"
+                )
+        elif sec_stat_drop and sec_other:
+            if "おんみつマント" not in existing_blob:
+                auto_candidates.append(
+                    "追加効果は持ち物「おんみつマント」・特性「りんぷん」で防がれる（能力下降は「クリアチャーム」「クリアボディ」等も無効）。"
+                )
+        else:
+            if "おんみつマント" not in existing_blob:
+                auto_candidates.append(
+                    "追加効果は持ち物「おんみつマント」・特性「りんぷん」で防がれる。"
+                )
+
+    # 3. Foe-targeting status stat-drop counters (Clear Amulet / Clear Body / Mirror Armor).
+    if has_status_foe_drop and "クリアチャーム" not in existing_blob:
+        if effect_ident == "EFFECT_CAPTIVATE":
+            auto_candidates.append(
+                "特性「どんかん」「クリアボディ」「ミラーアーマー」や持ち物「クリアチャーム」等で防がれる／反射される。"
+            )
+        else:
+            auto_candidates.append(
+                "能力下降は持ち物「クリアチャーム」や特性「クリアボディ」「ミラーアーマー」等で防がれる／反射される。"
+            )
+
+    # 4. Self stat-drop recovery & pivot items (White Herb / Eject Pack).
+    if has_self_stat_drop and "しろいハーブ" not in existing_blob:
+        auto_candidates.append(
+            "自分の能力下降は持ち物「しろいハーブ」で1度だけ戻せる（持ち物「だっしゅつパック」なら即交代）。"
+        )
+
+    # 5. Innate priority moves targeting foes (Psychic Terrain / Armor Tail / Queenly Majesty / Dazzling / Quick Guard).
+    if priority > 0 and targets_foe and "テイルアーマー" not in existing_blob:
+        if ignores_protect:
+            auto_candidates.append(
+                "先制技: サイコフィールド（相手接地時）・特性「テイルアーマー」「じょおうのいげん」「ビビッドボディ」で防がれる（ファストガードは貫通）。"
+            )
+        else:
+            auto_candidates.append(
+                "先制技: サイコフィールド（相手接地時）・特性「テイルアーマー」「じょおうのいげん」「ビビッドボディ」・ファストガードで防がれる。"
+            )
+
+    # 6. Powder moves (Grass / Overcoat / Safety Goggles).
+    if powder_move and "ぼうじんゴーグル" not in existing_blob:
+        auto_candidates.append(
+            "粉技: くさタイプ・特性「ぼうじん」・持ち物「ぼうじんゴーグル」には無効。"
+        )
+
+    # 7. Sound moves (Soundproof / Throat Chop / Throat Spray).
+    if sound_move and "のどスプレー" not in existing_blob:
+        if enum_name == "MOVE_HEAL_BELL":
+            auto_candidates.append(
+                "音技: じごくづき中は使用不可。成功時に持ち物「のどスプレー」で特攻+1。"
+            )
+        elif enum_name == "MOVE_PARTING_SHOT":
+            auto_candidates.append(
+                "音技: 特性「ぼうおん」には無効・みがわり貫通。じごくづき中は使用不可。"
+            )
+        elif target_ident == "TARGET_USER":
+            auto_candidates.append(
+                "音技: じごくづき中は使用不可。成功時に持ち物「のどスプレー」で特攻+1。"
+            )
+        elif target_ident == "TARGET_USER_AND_ALLY":
+            auto_candidates.append(
+                "音技: 特性「ぼうおん」の味方には効かない。じごくづき中は使用不可、成功で「のどスプレー」発動。"
+            )
+        else:
+            already_sub = ("みがわり貫通" in existing_blob) or ("みがわり・まもる貫通" in existing_blob)
+            sub_txt = "・みがわり貫通" if (ignores_sub and not already_sub) else ""
+            auto_candidates.append(
+                f"音技: 特性「ぼうおん」無効{sub_txt}。じごくづき中は使用不可、成功で「のどスプレー」発動。"
+            )
+
+    # 8. Ballistic moves (Bulletproof).
+    if ballistic_move and "ぼうだん" not in existing_blob:
+        auto_candidates.append("弾技: 特性「ぼうだん」には無効。")
+
+    # 9. Wind moves (Wind Rider / Wind Power).
+    if wind_move and "かぜのり" not in existing_blob:
+        if enum_name == "MOVE_TAILWIND":
+            auto_candidates.append(
+                "風技: 発動時に味方の特性「かぜのり」が発動し攻撃が1段階上がる。"
+            )
+        elif target_ident != "TARGET_FIELD":
+            if is_status:
+                auto_candidates.append("風技: 特性「かぜのり」には無効（攻撃+1）。")
+            else:
+                auto_candidates.append(
+                    "風技: 特性「かぜのり」には無効（攻撃+1）、被弾で特性「ふうりょくでんき」がじゅうでん状態になる。"
+                )
+
+    # 10. Dance moves (Dancer).
+    if dance_move and "おどりこ" not in existing_blob:
+        auto_candidates.append(
+            "踊り技: 場にいる特性「おどりこ」のポケモンが直後に同じ技をコピーして使う。"
+        )
+
+    # 11. Explosion / damp-banned moves (Damp).
+    if damp_banned and "しめりけ" not in existing_blob:
+        auto_candidates.append("場に特性「しめりけ」のポケモンがいると発動失敗する。")
+
+    # 12. Two-turn charge moves (Power Herb).
+    if effect_ident in TWO_TURN_POWER_HERB_EFFECTS and "パワフルハーブ" not in existing_blob:
+        auto_candidates.append(
+            "持ち物「パワフルハーブ」で1ターンの溜めを省略して即発動できる。"
+        )
+
+    # 13. 2-5 multi-hit moves (Loaded Dice / Skill Link).
+    if multi_hit and "いかさまダイス" not in existing_blob:
+        auto_candidates.append(
+            "持ち物「いかさまダイス」で4〜5回、特性「スキルリンク」で5回固定になる。"
+        )
+
+    # 14. Ability-ignoring moves (Ability Shield).
+    if ignores_ability and "とくせいガード" not in existing_blob:
+        auto_candidates.append(
+            "持ち物「とくせいガード」を持つ相手の特性は無視できない。"
+        )
+
+    # 15. Partial-trapping / wrap moves (Binding Band / Grip Claw / Ghost / Shed Shell).
+    if has_wrap and "しめつけバンド" not in existing_blob:
+        auto_candidates.append(
+            "「しめつけバンド」で毎ターン1/6ダメ、「ねばりのかぎづめ」で7ターン固定。ゴースト・きれいなぬけがらは交代可。"
+        )
+
+    # 16. Healing / drain moves (Heal Block / Psychic Noise / Big Root / Liquid Ooze).
+    if has_absorb and "おおきなねっこ" not in existing_blob:
+        auto_candidates.append(
+            "回復技のため回復封じ中は使用不可。「おおきなねっこ」で回復1.3倍、特性「ヘドロえき」相手はダメージ反転。"
+        )
+    elif healing_move and "回復封じ" not in existing_blob and "かいふくふうじ" not in existing_blob:
+        auto_candidates.append(
+            "回復技のため、技「かいふくふうじ」「サイコノイズ」による回復封じ状態では使用不可。"
+        )
+
+    # 17. Status move reflection & immunity (Magic Bounce / Magic Coat / Good as Gold).
+    if not status_reflect_handled and enum_name != "MOVE_CURSE":
+        good_as_gold = is_status and targets_foe
+        has_mb = "マジックミラー" in existing_blob
+        has_gag = "おうごんのからだ" in existing_blob
+        if magic_coat and good_as_gold:
+            if not has_mb and not has_gag:
+                auto_candidates.append(
+                    "特性「マジックミラー」・マジックコートで反射、特性「おうごんのからだ」には無効。"
+                )
+            elif not has_mb:
+                auto_candidates.append("特性「マジックミラー」・マジックコートで跳ね返される。")
+        elif magic_coat and not has_mb:
+            auto_candidates.append(
+                "特性「マジックミラー」・マジックコートで反射される（特性「おうごんのからだ」には防がれない）。"
+            )
+        elif good_as_gold and not has_gag:
+            auto_candidates.append("特性「おうごんのからだ」には無効。")
+
+    # 18. Move-class offensive boosts & contact avoidance (Punching Glove / Iron Fist / Sharpness / Strong Jaw / Mega Launcher).
+    if punching_move and "パンチグローブ" not in existing_blob:
+        auto_candidates.append(
+            "パンチ技: 「パンチグローブ」で威力1.1倍＋非接触化（ゴツメ等回避）、特性「てつのこぶし」で1.2倍。"
+        )
+    if slicing_move and "きれあじ" not in existing_blob:
+        auto_candidates.append("斬撃技: 特性「きれあじ」で威力1.5倍。")
+    if biting_move and "がんじょうあご" not in existing_blob:
+        auto_candidates.append("きば技: 特性「がんじょうあご」で威力1.5倍。")
+    if pulse_move and "メガランチャー" not in existing_blob:
+        if enum_name == "MOVE_HEAL_PULSE":
+            auto_candidates.append("波動技: 特性「メガランチャー」で回復量が最大HPの3/4に増える。")
+        else:
+            auto_candidates.append("波動技: 特性「メガランチャー」で威力1.5倍。")
+
+    # 19. Self stat-boost setup moves (Mirror Herb / Opportunist).
+    if has_self_stat_boost and "ものまねハーブ" not in existing_blob:
+        auto_candidates.append(
+            "相手が持ち物「ものまねハーブ」や特性「びんじょう」を持つと、能力上昇をコピーされる。"
+        )
+
+    # Pack short adjacent auto bullets if doing so keeps every bullet <= MAX_NOTE_BULLET_BYTES
+    # and reduces line count in the compact HPT8 battle modal & HPTI summary panel.
+    packed_auto: list[str] = []
+    for cand in auto_candidates:
+        clean = cand.replace("\t", " ").replace("\n", " ").strip()
+        if not clean:
+            continue
+        if packed_auto and _utf8_len(packed_auto[-1]) + _utf8_len(clean) <= MAX_NOTE_BULLET_BYTES:
+            packed_auto[-1] = packed_auto[-1] + clean
+        else:
+            packed_auto.append(clean)
+
+    # Append auto bullets while respecting HPTI's 512-byte notes buffer (MAX_NOTES_PIPE_BYTES).
+    total_bytes = _utf8_len("|".join(notes)) if notes else 0
+    for bullet in packed_auto:
+        sep = 1 if notes else 0
+        b_len = _utf8_len(bullet)
+        if b_len > MAX_NOTE_BULLET_BYTES:
+            continue
+        if total_bytes + sep + b_len <= MAX_NOTES_PIPE_BYTES:
+            notes.append(bullet)
+            total_bytes += sep + b_len
+
+    return notes
+
+
 def build_move_detail_row(
     enum_name: str,
     block: str,
@@ -1730,8 +2218,21 @@ def build_move_detail_row(
     if thaws_user:
         tags.append("こおり解除")
 
-    notes_list = MOVE_NOTES_JA.get(enum_name, [])
-    notes_pipe = "|".join(n.replace("\t", " ").replace("\n", " ").strip() for n in notes_list if n.strip())
+    notes_list = _build_interaction_notes(
+        enum_name=enum_name,
+        block=block,
+        is_status=is_status,
+        target_ident=target_ident,
+        effect_ident=effect_ident,
+        priority=priority,
+        multi_hit=multi_hit,
+        ignores_sub=ignores_sub,
+        ignores_protect=ignores_protect,
+        ignores_ability=ignores_ability,
+        eval_fn=eval_fn,
+        curated_notes=MOVE_NOTES_JA.get(enum_name, []),
+    )
+    notes_pipe = "|".join(notes_list)
 
     # 1. Exact curated override if present.
     if enum_name in MOVE_OVERRIDES_JA:
