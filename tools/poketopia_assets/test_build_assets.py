@@ -226,9 +226,9 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
                     sp_sym,
                 )
 
-            # Sample rows: Muscle Band (+15%), Rock Smash (+1 prio, 60 BP), Cut (Grass, 70 BP).
+            # Sample rows: Muscle Band (+12%), Rock Smash (+1 prio, 60 BP), Cut (Grass, 70 BP).
             muscle_band = parsed_tables["balance_items.tsv"]["ITEM_MUSCLE_BAND"]
-            self.assertEqual((int(muscle_band[3]), int(muscle_band[4])), (15, 2))
+            self.assertEqual((int(muscle_band[3]), int(muscle_band[4])), (12, 2))
 
             rock_smash = parsed_tables["balance_moves.tsv"]["MOVE_ROCK_SMASH"]
             self.assertEqual((int(rock_smash[2]), int(rock_smash[6])), (60, 1))
