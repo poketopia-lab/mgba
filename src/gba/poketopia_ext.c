@@ -11179,6 +11179,9 @@ struct ColosseumShopUiMeta {
 	const char* desc1;
 	const char* desc2;
 	uint16_t costBp;
+	bool isItemPack;
+	uint8_t progressionGate; /* 0=None, 1=Clear1, 2=Clear2, 3=CastleOr3 */
+	const char* gateHint;
 };
 
 static const struct ColosseumCupUiMeta sColosseumCupMeta[POKE_COLOSSEUM_TOTAL_CUP_COUNT] = {
@@ -11260,16 +11263,62 @@ static const char* CauldronTierSummary(uint8_t lv) {
 }
 
 static const struct ColosseumShopUiMeta sColosseumShopMeta[POKE_COLOSSEUM_SHOP_COUNT] = {
-	{ "道具", 0xFF2B7A5Fu, "こだわり・火力パック", "ハチマキ / メガネ / スカーフ", "いのちのたま / きあいのタスキ", 15 },
-	{ "道具", 0xFF2B7A5Fu, "耐久・対策道具パック", "たべのこし / チョッキ / ゴツメ", "ブーツ / しんかのきせき / マント等", 15 },
-	{ "道具", 0xFF2B7A5Fu, "対戦きのみパック", "回復・半減18種・フィラ系・ピンチ系", "戦闘効果きのみ全47種をまとめて解放", 12 },
-	{ "道具", 0xFF2B7A5Fu, "展開・特殊道具パック", "ブーストエナジー / かえんだま", "ハーブ / 保険 / サイコロ / 天候岩等", 18 },
-	{ "道具", 0xFF2B7A5Fu, "ギミック・専用道具パック", "リザY・グロス・マンダメガ石", "ウルトラネクロZ / 剣盾 / お面等", 25 },
-	{ "レンタル", 0xFF2A6FA8u, "レンタル: ハイパー攻め", "サーフゴー＋カイリュー＋パオジアン", "ファクトリー向け高速アタッカー構築", 20 },
-	{ "レンタル", 0xFF2A6FA8u, "レンタル: オールスター", "ミライドン＋メガレック＋ネクロZ", "ファクトリー全ギミック対応構築", 30 },
-	{ "招待状", 0xFFB06D00u, "キャッスル招待状", "GSルール（禁伝2体）カップを", "先行カップ未制覇でも即時解放", 25 },
-	{ "招待状", 0xFFB06D00u, "スタービュー招待状", "全解禁・全ギミック頂点カップを", "キャッスル未制覇でも即時解放", 40 },
+	{ "道具",     0xFF2B7A5Fu, "こだわり・火力パック",    "ハチマキ / メガネ / スカーフ",        "いのちのたま / きあいのタスキ",        15, true,  0, NULL },
+	{ "道具",     0xFF2B7A5Fu, "耐久・対策道具パック",    "たべのこし / チョッキ / ゴツメ",      "ブーツ / しんかのきせき / マント等",   15, true,  0, NULL },
+	{ "道具",     0xFF2B7A5Fu, "対戦きのみパック",        "回復・半減18種・フィラ系・ピンチ系",  "戦闘効果きのみ全47種をまとめて解放",   12, true,  0, NULL },
+	{ "道具",     0xFF2B7A5Fu, "展開・特殊道具パック",    "ブーストエナジー / かえんだま",       "ハーブ / 保険 / サイコロ / 天候岩等",  18, true,  0, NULL },
+	{ "メガ",     0xFF7C3AEDu, "メガ石①: 開拓・低採用",  "タブンネ / ヤミラミ / ドリュウズ",    "通常ガブ / ジュペッタ / ZA低採用等19種", 10, true, 0, NULL },
+	{ "メガ",     0xFF7C3AEDu, "メガ石②: 中堅・役割特化","フシギバナ / ヤドラン / チルタリス",  "ヘラクロス / カメックス / ZA中堅等24種", 15, true, 0, NULL },
+	{ "メガ",     0xFF7C3AEDu, "メガ石③: 上位・X先行",   "リザX / クチート / ハッサム / ギャラ","ルカリオ / ミミロップ / カイリュー等26種", 22, true, 1, "解放条件: 基本コロシアム1施設制覇" },
+	{ "メガ",     0xFF7C3AEDu, "メガ石④: 環境王者・Y後発","リザY / マンダ / バンギ / ゲンガー",  "グロス / フラエッテ / ムクホーク等13種", 30, true, 2, "解放条件: 基本コロシアム2施設制覇" },
+	{ "メガ",     0xFF7C3AEDu, "メガ石⑤・伝説専用",      "ミュウツーXY / ディアンシー / ラティ","ジガルデ / くちた剣盾 / お面等16種",   40, true, 3, "解放条件: キャッスルまたは基本3施設制覇" },
+	{ "Z技",      0xFFD97706u, "Zクリスタル①: 開拓専用Z","ガオガエンZ / カビゴンZ / カプZ",     "ジュナイパーZ / ピカ系Z等7種",         10, true, 0, NULL },
+	{ "Z技",      0xFFD97706u, "Zクリスタル②: 汎用＋中堅","汎用18タイプZクリスタルすべて",       "アシレーヌZ / ルガルガンZ / ミュウZ等22種", 20, true, 1, "解放条件: 基本コロシアム1施設制覇" },
+	{ "Z技",      0xFFD97706u, "Zクリスタル③: 上位・禁伝","ミミッキュZ / ジャラランガZ / ネクロZ","マーシャドーZ / ソルガレオZ / ルナアーラZ", 30, true, 2, "解放条件: 基本コロシアム2施設制覇" },
+	{ "レンタル", 0xFF2A6FA8u, "レンタル: ハイパー攻め",  "サーフゴー＋カイリュー＋パオジアン",  "ファクトリー向け高速アタッカー構築",   20, false, 0, NULL },
+	{ "レンタル", 0xFF2A6FA8u, "レンタル: オールスター",  "ミライドン＋メガレック＋ネクロZ",     "ファクトリー全ギミック対応構築",       30, false, 0, NULL },
+	{ "招待状",   0xFFB06D00u, "キャッスル招待状",        "GSルール（禁伝2体）カップを",         "先行カップ未制覇でも即時解放",         25, false, 0, NULL },
+	{ "招待状",   0xFFB06D00u, "スタービュー招待状",      "全解禁・全ギミック頂点カップを",      "キャッスル未制覇でも即時解放",         40, false, 0, NULL },
 };
+
+/*
+ * Mirrors ROM CustomColosseum_IsShopItemUnlocked() from HPT7 public cup clears
+ * and sandbox flags so UI lock badges always match ROM purchase rules.
+ */
+static bool IsColosseumShopUnlocked(const struct PoketopiaColosseumPacket* pkt, unsigned shopIdx) {
+	if (shopIdx >= POKE_COLOSSEUM_SHOP_COUNT) {
+		return false;
+	}
+	if ((pkt->shopPurchasedMask & (1u << shopIdx)) != 0
+	    || pkt->sandboxUnlocked
+	    || (pkt->economyFlags & 2u) != 0) {
+		return true;
+	}
+
+	uint8_t gate = sColosseumShopMeta[shopIdx].progressionGate;
+	if (gate == 0u) {
+		return true;
+	}
+
+	unsigned clearedBase = 0;
+	for (unsigned c = 0; c < POKE_COLOSSEUM_CUP_COUNT; ++c) {
+		if (pkt->cups[c].singlesClearRank > 0 || pkt->cups[c].doublesClearRank > 0) {
+			clearedBase++;
+		}
+	}
+
+	if (gate == 1u) {
+		return clearedBase >= 1u;
+	}
+	if (gate == 2u) {
+		return clearedBase >= 2u;
+	}
+	if (gate == 3u) {
+		bool castleCleared = (pkt->cups[3].singlesClearRank > 0 || pkt->cups[3].doublesClearRank > 0);
+		return castleCleared || clearedBase >= 3u;
+	}
+	return false;
+}
 
 static const char* ColosseumClearRankLabel(uint8_t rank) {
 	if (rank >= 2u) {
@@ -11935,32 +11984,52 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		footerText = "[L/R]タブ [上下]項目 [左右]切替 [A]決定/一覧 [Y]一覧 [X]詳細 [SELECT]ガイド [START]開始";
 
 	} else if (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY && activeTab == POKE_COLOSSEUM_TAB_SHOP) {
-		/* Left Pane: All 9 BP Exchange Rows */
+		/* Left Pane: Scrollable BP Exchange Rows (9 visible of POKE_COLOSSEUM_SHOP_COUNT) */
 		DrawBox(&painter, 12, 50, 430, 362, 0xFFF8FAFCu, 0xFF2A3346u, 2);
-		for (unsigned s = 0; s < POKE_COLOSSEUM_SHOP_COUNT; ++s) {
-			int ry = 56 + (int) s * 39;
+		unsigned visRows = POKE_COLOSSEUM_SHOP_VISIBLE;
+		unsigned maxScroll = (POKE_COLOSSEUM_SHOP_COUNT > visRows)
+			? (POKE_COLOSSEUM_SHOP_COUNT - visRows) : 0u;
+		unsigned scrollTop = 0u;
+		if (shopIdx > visRows / 2u) {
+			scrollTop = shopIdx - (visRows / 2u);
+		}
+		if (scrollTop > maxScroll) {
+			scrollTop = maxScroll;
+		}
+
+		for (unsigned row = 0; row < visRows && (scrollTop + row) < POKE_COLOSSEUM_SHOP_COUNT; ++row) {
+			unsigned s = scrollTop + row;
+			int ry = 56 + (int) row * 39;
 			bool sel = (s == shopIdx);
 			bool owned = (pkt->shopPurchasedMask & (1u << s)) != 0;
-			bool packFree = (s < 5u && (pkt->economyFlags & 1u) != 0) || ((pkt->economyFlags & 2u) != 0);
+			bool unlocked = IsColosseumShopUnlocked(pkt, s);
+			bool packFree = (sColosseumShopMeta[s].isItemPack && (pkt->economyFlags & 1u) != 0)
+				|| ((pkt->economyFlags & 2u) != 0);
 			uint16_t effCost = packFree ? 0u : sColosseumShopMeta[s].costBp;
 			bool afford = (pkt->battlePoints >= effCost);
 
-			DrawRoundedRectFill(&painter, 20, ry, 414, 35, 4,
-				sel ? 0xFFFFF7EEu : (owned ? 0xFFEDF2F7u : 0xFFFFFFFFu));
-			DrawRoundedRectBorder(&painter, 20, ry, 414, 35, 4,
+			DrawRoundedRectFill(&painter, 18, ry, 404, 35, 4,
+				sel ? 0xFFFFF7EEu : (owned ? 0xFFEDF2F7u : (unlocked ? 0xFFFFFFFFu : 0xFFF1F5F9u)));
+			DrawRoundedRectBorder(&painter, 18, ry, 404, 35, 4,
 				sel ? 0xFFF06824u : 0xFFCBD5E1u, sel ? 2 : 1);
 			if (sel) {
-				DrawBox(&painter, 20, ry + 2, 4, 31, 0xFFF06824u, 0, 0);
+				DrawBox(&painter, 18, ry + 2, 4, 31, 0xFFF06824u, 0, 0);
 			}
 
-			DrawRoundedRectFill(&painter, 28, ry + 7, 54, 21, 4, sColosseumShopMeta[s].catBg);
-			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, sColosseumShopMeta[s].catLabel, 55, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawLabelBold(ext, &painter, 8, owned ? 0xFF64748Bu : 0xFF161A22u,
-				sColosseumShopMeta[s].name, 90, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, 26, ry + 7, 54, 21, 4,
+				unlocked ? sColosseumShopMeta[s].catBg : 0xFF94A3B8u);
+			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, sColosseumShopMeta[s].catLabel, 53, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, 260,
+				(owned || !unlocked) ? 0xFF64748Bu : 0xFF161A22u,
+				sColosseumShopMeta[s].name, 86, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
 
 			if (owned) {
-				DrawRoundedRectFill(&painter, 364, ry + 7, 62, 21, 4, 0xFF1E9E76u);
-				DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, "交換済み", 395, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawRoundedRectFill(&painter, 354, ry + 7, 62, 21, 4, 0xFF1E9E76u);
+				DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, "交換済み", 385, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+			} else if (!unlocked) {
+				DrawRoundedRectFill(&painter, 354, ry + 7, 62, 21, 4, 0xFFE2E8F0u);
+				DrawRoundedRectBorder(&painter, 354, ry + 7, 62, 21, 4, 0xFF94A3B8u, 1);
+				DrawLabelBold(ext, &painter, 7, 0xFF475569u, "未解放", 385, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 			} else {
 				char costBuf[24];
 				if (effCost == 0u) {
@@ -11968,35 +12037,57 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				} else {
 					snprintf(costBuf, sizeof(costBuf), "%u BP", (unsigned) effCost);
 				}
-				DrawRoundedRectFill(&painter, 364, ry + 7, 62, 21, 4,
+				DrawRoundedRectFill(&painter, 354, ry + 7, 62, 21, 4,
 					effCost == 0u ? 0xFF1E9E76u : (afford ? 0xFFF6C038u : 0xFFFEECEEu));
-				DrawRoundedRectBorder(&painter, 364, ry + 7, 62, 21, 4,
+				DrawRoundedRectBorder(&painter, 354, ry + 7, 62, 21, 4,
 					effCost == 0u ? 0xFF145C46u : (afford ? 0xFFC57B00u : 0xFFE62845u), 1);
 				DrawLabelBold(ext, &painter, 8, effCost == 0u ? 0xFFFFFFFFu : (afford ? 0xFF161A22u : 0xFFB01C32u),
-					costBuf, 395, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+					costBuf, 385, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 			}
+		}
+
+		/* Vertical Scrollbar for BP Exchange list */
+		if (maxScroll > 0u) {
+			int trackX = 428;
+			int trackY = 58;
+			int trackH = 346;
+			DrawRoundedRectFill(&painter, trackX, trackY, 8, trackH, 4, 0xFFE2E8F0u);
+			int thumbH = (trackH * (int) visRows) / (int) POKE_COLOSSEUM_SHOP_COUNT;
+			if (thumbH < 24) thumbH = 24;
+			int thumbY = trackY + ((trackH - thumbH) * (int) scrollTop) / (int) maxScroll;
+			DrawRoundedRectFill(&painter, trackX + 1, thumbY, 6, thumbH, 3, 0xFF1E9E76u);
 		}
 
 		/* Right Pane: Selected Shop Item Detail */
 		const struct ColosseumShopUiMeta* sm = &sColosseumShopMeta[shopIdx];
 		bool owned = (pkt->shopPurchasedMask & (1u << shopIdx)) != 0;
-		bool selPackFree = (shopIdx < 5u && (pkt->economyFlags & 1u) != 0) || ((pkt->economyFlags & 2u) != 0);
+		bool selUnlocked = IsColosseumShopUnlocked(pkt, shopIdx);
+		bool selPackFree = (sm->isItemPack && (pkt->economyFlags & 1u) != 0)
+			|| ((pkt->economyFlags & 2u) != 0);
 		uint16_t selEffCost = selPackFree ? 0u : sm->costBp;
 		bool afford = (pkt->battlePoints >= selEffCost);
 
 		DrawBox(&painter, 452, 50, 256, 362, 0xFFF8FAFCu, 0xFF2A3346u, 2);
 		DrawBox(&painter, 454, 52, 252, 34, 0xFF161A22u, 0, 0);
 		DrawBox(&painter, 454, 84, 252, 2, 0xFFF6C038u, 0, 0);
-		DrawLabelBold(ext, &painter, 9, 0xFFFFFFFFu, "BP交換カウンター", 580, 68, mALIGN_HCENTER | mALIGN_VCENTER);
+		char shopHeader[48];
+		snprintf(shopHeader, sizeof(shopHeader), "BP交換カウンター (%u/%u)",
+			(unsigned) (shopIdx + 1u), (unsigned) POKE_COLOSSEUM_SHOP_COUNT);
+		DrawLabelBold(ext, &painter, 9, 0xFFFFFFFFu, shopHeader, 580, 68, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		DrawRoundedRectFill(&painter, 464, 98, 66, 22, 4, sm->catBg);
+		DrawRoundedRectFill(&painter, 464, 98, 66, 22, 4, selUnlocked ? sm->catBg : 0xFF94A3B8u);
 		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, sm->catLabel, 497, 109, mALIGN_HCENTER | mALIGN_VCENTER);
-		DrawLabelBold(ext, &painter, 10, 0xFF161A22u, sm->name, 464, 140, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 10, 7, 232, 0xFF161A22u, sm->name, 464, 140, mALIGN_LEFT | mALIGN_VCENTER);
 
-		DrawRoundedRectFill(&painter, 464, 162, 232, 92, 4, 0xFFFFFFFFu);
-		DrawRoundedRectBorder(&painter, 464, 162, 232, 92, 4, 0xFFCBD5E1u, 1);
-		DrawLabel(&painter, 8, 0xFF1E293Bu, sm->desc1, 474, 188, mALIGN_LEFT | mALIGN_VCENTER);
-		DrawLabel(&painter, 8, 0xFF1E293Bu, sm->desc2, 474, 214, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawRoundedRectFill(&painter, 464, 162, 232, 96, 4, 0xFFFFFFFFu);
+		DrawRoundedRectBorder(&painter, 464, 162, 232, 96, 4, 0xFFCBD5E1u, 1);
+		DrawLabelFit(&painter, 8, 6, 214, 0xFF1E293Bu, sm->desc1, 474, 186, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelFit(&painter, 8, 6, 214, 0xFF1E293Bu, sm->desc2, 474, 212, mALIGN_LEFT | mALIGN_VCENTER);
+		if (sm->gateHint != NULL) {
+			DrawLabelBoldFit(ext, &painter, 7, 6, 214,
+				selUnlocked ? 0xFF1E9E76u : 0xFFB01C32u,
+				sm->gateHint, 474, 240, mALIGN_LEFT | mALIGN_VCENTER);
+		}
 
 		char costDetail[48], curDetail[48];
 		if (selEffCost == 0u) {
@@ -12005,19 +12096,19 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			snprintf(costDetail, sizeof(costDetail), "必要BP:  %u BP", (unsigned) selEffCost);
 		}
 		snprintf(curDetail, sizeof(curDetail), "所持BP:  %u BP", (unsigned) pkt->battlePoints);
-		DrawLabelBold(ext, &painter, 9, 0xFF161A22u, costDetail, 474, 280, mALIGN_LEFT | mALIGN_VCENTER);
-		DrawLabelBold(ext, &painter, 9, afford ? 0xFF1E9E76u : 0xFFE62845u, curDetail, 474, 306, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 9, 0xFF161A22u, costDetail, 474, 282, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 9, afford ? 0xFF1E9E76u : 0xFFE62845u, curDetail, 474, 308, mALIGN_LEFT | mALIGN_VCENTER);
 
 		DrawRoundedRectFill(&painter, 464, 344, 232, 46, 6,
-			owned ? 0xFF1E9E76u : (afford ? 0xFFE62845u : 0xFFCBD5E1u));
+			owned ? 0xFF1E9E76u : (!selUnlocked ? 0xFFCBD5E1u : (afford ? 0xFFE62845u : 0xFFCBD5E1u)));
 		DrawRoundedRectBorder(&painter, 464, 344, 232, 46, 6,
-			owned ? 0xFF14654Bu : (afford ? 0xFF9E162Cu : 0xFF94A3B8u), 1);
-		if (!owned && afford) {
+			owned ? 0xFF14654Bu : (!selUnlocked ? 0xFF94A3B8u : (afford ? 0xFF9E162Cu : 0xFF94A3B8u)), 1);
+		if (!owned && selUnlocked && afford) {
 			DrawUiChipGuide(&painter, "[A]BPで交換する", 468, 367, 692, 0xFFFFFFFFu, 9, mALIGN_HCENTER, NULL, NULL);
 		} else {
+			const char* btnLabel = owned ? "交換済み" : (!selUnlocked ? "条件未達成（未解放）" : "BPが不足しています");
 			DrawLabelBold(ext, &painter, 9, owned ? 0xFFFFFFFFu : 0xFF475569u,
-				owned ? "交換済み" : "BPが不足しています",
-				580, 367, mALIGN_HCENTER | mALIGN_VCENTER);
+				btnLabel, 580, 367, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 		footerText = "[L/R]タブ [上下]景品選択 [A]BP交換 [B]一覧へ戻る";
 
