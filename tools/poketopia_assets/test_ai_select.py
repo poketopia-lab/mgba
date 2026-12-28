@@ -1367,7 +1367,13 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_assets = Path(tmp_dir) / "assets"
         tmp_assets.mkdir()
-        skip_names = {"balance_species.tsv", "balance_items.tsv", "balance_moves.tsv", "bonus_moves.tsv"}
+        skip_names = {
+            "balance_species.tsv",
+            "balance_items.tsv",
+            "balance_moves.tsv",
+            "champions_moves.tsv",
+            "bonus_moves.tsv",
+        }
         for fpath in assets_dir.glob("*.tsv"):
             if fpath.name not in skip_names:
                 shutil.copy2(fpath, tmp_assets / fpath.name)

@@ -648,7 +648,7 @@ def sync_balance_tsvs(emerald: Path, out_dir: Path) -> dict[str, int]:
       Returns all-zero counts when `gen_balance.py` is absent; propagates subprocess errors
       via `check=True` if validation or export fails.
     """
-    counts = {"species": 0, "items": 0, "moves": 0, "bonus": 0}
+    counts = {"species": 0, "items": 0, "moves": 0, "champions_moves": 0, "bonus": 0}
     balance_gen = emerald / "tools" / "custom_balance" / "gen_balance.py"
     # Gracefully skip when targeting a ROM checkout without balance tooling.
     if not balance_gen.is_file():
@@ -676,6 +676,7 @@ def sync_balance_tsvs(emerald: Path, out_dir: Path) -> dict[str, int]:
         ("species", "balance_species.tsv"),
         ("items", "balance_items.tsv"),
         ("moves", "balance_moves.tsv"),
+        ("champions_moves", "champions_moves.tsv"),
         ("bonus", "bonus_moves.tsv"),
     ):
         tsv_path = out_dir / fname

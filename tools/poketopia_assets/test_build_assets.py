@@ -155,6 +155,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
                 "balance_species.tsv": "species_id\tspecies\thp\tatk\tdef\tspa\tspd\tspe\ttype1\ttype2\tability0\tability1\tability2",
                 "balance_items.tsv": "item_id\titem\tholdEffect\tholdEffectParam\tflags",
                 "balance_moves.tsv": "move_id\tmove\tpower\taccuracy\tpp\ttype\tpriority\tflags",
+                "champions_moves.tsv": "move_id\tmove\tpower\taccuracy\tpp\ttype\tpriority\tflags",
                 "bonus_moves.tsv": "species_id\tspecies\tcount\tmove1\tmove2\tmove3\tmove4",
             }
             parsed_tables: dict[str, dict[str, list[str]]] = {}
@@ -173,7 +174,9 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             self.assertEqual(counts["species"], len(parsed_tables["balance_species.tsv"]))
             self.assertEqual(counts["items"], len(parsed_tables["balance_items.tsv"]))
             self.assertEqual(counts["moves"], len(parsed_tables["balance_moves.tsv"]))
+            self.assertEqual(counts["champions_moves"], len(parsed_tables["champions_moves.tsv"]))
             self.assertEqual(counts["bonus"], len(parsed_tables["bonus_moves.tsv"]))
+            self.assertEqual(counts["champions_moves"], 53)
             self.assertGreaterEqual(counts["species"], 97)
             self.assertGreaterEqual(counts["bonus"], 88)
 
@@ -235,6 +238,16 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
 
             cut_move = parsed_tables["balance_moves.tsv"]["MOVE_CUT"]
             self.assertEqual((int(cut_move[2]), cut_move[5]), (70, "TYPE_GRASS"))
+
+            # Sample Champions Mode move rows: Protect PP 8, Rock Slide Acc 95, Growth Grass, Astral Barrage 110.
+            protect_ch = parsed_tables["champions_moves.tsv"]["MOVE_PROTECT"]
+            self.assertEqual(int(protect_ch[4]), 8)
+            rock_slide_ch = parsed_tables["champions_moves.tsv"]["MOVE_ROCK_SLIDE"]
+            self.assertEqual(int(rock_slide_ch[3]), 95)
+            growth_ch = parsed_tables["champions_moves.tsv"]["MOVE_GROWTH"]
+            self.assertEqual(growth_ch[5], "TYPE_GRASS")
+            astral_ch = parsed_tables["champions_moves.tsv"]["MOVE_ASTRAL_BARRAGE"]
+            self.assertEqual(int(astral_ch[2]), 110)
 
             # Sample row: Ledian bonus moves populated with 4 moves.
             ledian_bonus = parsed_tables["bonus_moves.tsv"]["SPECIES_LEDIAN"]
