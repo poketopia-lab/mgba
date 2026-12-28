@@ -21,4 +21,12 @@ mkdir -p "$REPO_ROOT/build"
 cp -f "$WSL_TMP_DIR/poketopia_xinput_bridge.exe" "$REPO_ROOT/build/poketopia_xinput_bridge.exe"
 chmod +x "$REPO_ROOT/build/poketopia_xinput_bridge.exe"
 cmp -s "$WSL_TMP_DIR/poketopia_xinput_bridge.exe" "$REPO_ROOT/build/poketopia_xinput_bridge.exe"
-file "$REPO_ROOT/build/poketopia_xinput_bridge.exe"
+
+# Also mirror to user-local shared libexec so linked worktrees and standalone builds find it automatically
+SHARED_DIR="${POKE_XINPUT_BRIDGE_INSTALL_DIR:-$HOME/.local/libexec}"
+mkdir -p "$SHARED_DIR"
+cp -f "$WSL_TMP_DIR/poketopia_xinput_bridge.exe" "$SHARED_DIR/poketopia_xinput_bridge.exe"
+chmod +x "$SHARED_DIR/poketopia_xinput_bridge.exe"
+cmp -s "$WSL_TMP_DIR/poketopia_xinput_bridge.exe" "$SHARED_DIR/poketopia_xinput_bridge.exe"
+
+file "$REPO_ROOT/build/poketopia_xinput_bridge.exe" "$SHARED_DIR/poketopia_xinput_bridge.exe"
