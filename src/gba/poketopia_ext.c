@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #if defined(__linux__)
 #include <dirent.h>
@@ -3639,12 +3640,586 @@ static bool SnapshotBoxUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt
 static_assert(offsetof(struct PoketopiaBoxUiPacket, filterRank) == 0x1BFu, "PoketopiaBoxUiPacket.filterRank offset must be 0x1BF");
 static_assert(offsetof(struct PoketopiaBoxUiPacket, balanceModeMask) == 0x1C0u, "PoketopiaBoxUiPacket.balanceModeMask offset must be 0x1C0");
 
+/* =========================================================================
+ * Optional real-play diagnostic JSONL logger (enabled by POKE_PLAY_LOG_PATH)
+ * ========================================================================= */
+
+static uint32_t PlayLogFrame(const struct GBA* gba) {
+	return gba ? gba->video.frameCounter : 0u;
+}
+
+static uint32_t PlayLogHashBytes(const uint8_t* s, size_t maxLen) {
+	uint32_t h = 2166136261u;
+	if (!s) {
+		return h;
+	}
+	for (size_t i = 0; i < maxLen && s[i] != '\0'; ++i) {
+		h ^= s[i];
+		h *= 16777619u;
+	}
+	return h;
+}
+
+static void PlayLogFormatTimestamp(char* out, size_t outSize) {
+	time_t now = time(NULL);
+	struct tm tmBuf;
+	memset(&tmBuf, 0, sizeof(tmBuf));
+#if defined(_WIN32)
+	localtime_s(&tmBuf, &now);
+#else
+	localtime_r(&now, &tmBuf);
+#endif
+	if (strftime(out, outSize, "%Y-%m-%dT%H:%M:%S", &tmBuf) == 0) {
+		snprintf(out, outSize, "1970-01-01T00:00:00");
+	}
+}
+
+static void PlayLogWriteJsonStr(FILE* f, const char* s) {
+	fputc('"', f);
+	if (s) {
+		for (const unsigned char* p = (const unsigned char*) s; *p != '\0'; ++p) {
+			unsigned char c = *p;
+			if (c == '"') {
+				fputs("\\\"", f);
+			} else if (c == '\\') {
+				fputs("\\\\", f);
+			} else if (c == '\n') {
+				fputs("\\n", f);
+			} else if (c == '\r') {
+				fputs("\\r", f);
+			} else if (c == '\t') {
+				fputs("\\t", f);
+			} else if (c < 0x20u) {
+				fprintf(f, "\\u%04x", (unsigned) c);
+			} else {
+				fputc((int) c, f);
+			}
+		}
+	}
+	fputc('"', f);
+}
+
+static const char* PlayLogScreenName(uint16_t screenId) {
+	switch (screenId) {
+	case POKE_EXT_CMD_HIDE:             return "HIDE";
+	case POKE_EXT_CMD_TEAM_PREVIEW_V4:  return "HPT1_TEAM_PREVIEW";
+	case POKE_EXT_CMD_TEAM_EDITOR_V1:   return "HPT2_TEAM_EDITOR";
+	case POKE_EXT_CMD_STATUS_EDITOR_V1: return "HPT3_STATUS_EDITOR";
+	case POKE_EXT_CMD_MOVE_EDITOR_V1:   return "HPT4_MOVE_EDITOR";
+	case POKE_EXT_CMD_BATTLE_HUD_V1:    return "HPT5_BATTLE_HUD";
+	case POKE_EXT_CMD_BATTLE_LIVE_V1:   return "HPT6_BATTLE_LIVE";
+	case POKE_EXT_CMD_COLOSSEUM_V1:     return "HPT7_COLOSSEUM";
+	case POKE_EXT_CMD_BATTLE_UI_V1:     return "HPT8_BATTLE_UI";
+	case POKE_EXT_CMD_PARTY_UI_V1:      return "HPT9_PARTY_UI";
+	case POKE_EXT_CMD_SCOUT_V1:         return "HPTA_SCOUT";
+	case POKE_EXT_CMD_AI_SELECT_V1:     return "HPTB_AI_SELECT";
+	case POKE_EXT_CMD_HOME_V1:          return "HPTC_HOME";
+	case POKE_EXT_CMD_BOX_UI_V1:        return "HPTD_BOX_UI";
+	case POKE_EXT_CMD_QUEST_UI_V1:      return "HPTE_QUEST_UI";
+	case POKE_EXT_CMD_QUEST_TOAST_V1:   return "HPTF_QUEST_TOAST";
+	case POKE_EXT_CMD_BATTLE_MSG_V1:    return "HPTG_BATTLE_MSG";
+	case POKE_EXT_CMD_OPTION_MENU_V1:   return "HPTH_OPTION";
+	case POKE_EXT_CMD_SUMMARY_UI_V1:    return "HPTI_SUMMARY";
+	case POKE_EXT_CMD_PARTY_PICKER_V1:  return "HPTJ_PARTY_PICKER";
+	case POKE_EXT_CMD_DIAG_EVENT_V1:    return "DIAG_EVENT";
+	default:                            return "UNKNOWN";
+	}
+}
+
+static const char* PlayLogCupName(uint8_t cupId) {
+	static const char* const kCups[8] = {
+		"gate", "sunset", "factory", "castle",
+		"starview", "reverse", "survival", "neon",
+	};
+	return (cupId < 8u) ? kCups[cupId] : "unknown";
+}
+
+static const char* PlayLogEntrySourceName(uint8_t src) {
+	switch (src) {
+	case 0u: return "party";
+	case 1u: return "battle_team";
+	case 2u: return "rental";
+	default: return "unknown";
+	}
+}
+
+static const char* PlayLogRestrictedPolicyName(uint8_t pol) {
+	switch (pol) {
+	case 0u: return "UNLIMITED";
+	case 1u: return "NONE";
+	case 2u: return "MAX_2";
+	case 3u: return "NO_MYTHICAL";
+	default: return "UNKNOWN";
+	}
+}
+
+static const char* PlayLogRuleViolationName(uint8_t viol) {
+	switch (viol) {
+	case 0u:    return "OK";
+	case 1u:    return "INVALID_PARTY";
+	case 2u:    return "TOO_FEW_MONS";
+	case 3u:    return "TOO_MANY_MONS";
+	case 4u:    return "EMPTY_OR_EGG_SLOT";
+	case 5u:    return "DUPLICATE_ITEM";
+	case 6u:    return "DUPLICATE_SPECIES";
+	case 7u:    return "RESTRICTED_LIMIT";
+	case 8u:    return "MYTHICAL_DISALLOWED";
+	case 9u:    return "SPECIES_COST_EXCEEDED";
+	case 10u:   return "COST_LIMIT_EXCEEDED";
+	case 11u:   return "DISALLOWED_BONUS_MOVE";
+	case 0xFEu: return "LOCKED_RENTAL";
+	case 0xFFu: return "LOCKED_OR_PICK_MISMATCH";
+	default:    return "UNKNOWN";
+	}
+}
+
+static const char* PlayLogColosseumResultName(uint8_t res) {
+	switch (res) {
+	case 0u:  return "OK";
+	case 1u:  return "INVALID_ARG";
+	case 2u:  return "LOCKED_CUP";
+	case 3u:  return "LOCKED_RANK";
+	case 4u:  return "LOCKED_RENTAL";
+	case 5u:  return "RENTAL_REQUIRED";
+	case 6u:  return "RULE_VIOLATION";
+	case 7u:  return "RUN_NOT_ACTIVE";
+	case 8u:  return "INSUFFICIENT_BP";
+	case 9u:  return "ALREADY_UNLOCKED";
+	case 10u: return "OWN_PARTY_REQUIRED";
+	default:  return "UNKNOWN";
+	}
+}
+
+static const char* PlayLogBattleOutcomeName(uint8_t outcome) {
+	switch (outcome) {
+	case 1u:   return "WON";
+	case 2u:   return "LOST";
+	case 3u:   return "DREW";
+	case 4u:   return "RAN";
+	case 5u:   return "PLAYER_TELEPORTED";
+	case 6u:   return "MON_FLED";
+	case 7u:   return "CAUGHT";
+	case 8u:   return "NO_SAFARI_BALLS";
+	case 9u:   return "FORFEITED";
+	case 10u:  return "MON_TELEPORTED";
+	case 128u: return "LINK_BATTLE_RAN";
+	default:   return "UNKNOWN";
+	}
+}
+
+static const char* PlayLogColosseumModeName(uint8_t mode) {
+	switch (mode) {
+	case 0u: return "lobby";
+	case 1u: return "intermission";
+	case 2u: return "result";
+	default: return "unknown";
+	}
+}
+
+static void PlayLogResetTrackers(struct GBAPoketopiaExt* ext) {
+	ext->lastLoggedScreen = POKE_EXT_CMD_HIDE;
+	ext->lastLoggedBalanceMask = 0u;
+	ext->lastLoggedBattleLive = false;
+	ext->lastLoggedBattleUi = false;
+	ext->lastLoggedSurrenderOpen = false;
+	ext->lastLoggedBattleTurn = 0u;
+	ext->lastLoggedPreviewPicked = 0xFFu;
+	ext->lastLoggedPickerCategory = 0xFFu;
+	ext->lastLoggedPickerStatusHash = 0u;
+	memset(ext->lastLoggedColosseumSig, 0xFF, sizeof(ext->lastLoggedColosseumSig));
+	ext->lastLoggedColosseumStatusHash = 0u;
+}
+
+/*
+ * Lazily opens the JSONL play log file specified by POKE_PLAY_LOG_PATH once per
+ * emulator lifetime. Returns NULL with zero I/O overhead when the env var is unset.
+ */
+static FILE* PlayLogEnsureOpen(struct GBAPoketopiaExt* ext) {
+	if (!ext) {
+		return NULL;
+	}
+	if (ext->playLogFile) {
+		return (FILE*) ext->playLogFile;
+	}
+	if (ext->playLogChecked) {
+		return NULL;
+	}
+	ext->playLogChecked = true;
+
+	FILE* f = NULL;
+	char utf8Path[1024];
+	utf8Path[0] = '\0';
+
+#if defined(_WIN32)
+	const wchar_t* wpath = _wgetenv(L"POKE_PLAY_LOG_PATH");
+	if (!wpath || wpath[0] == L'\0') {
+		return NULL;
+	}
+	f = _wfopen(wpath, L"a");
+	if (!f) {
+		return NULL;
+	}
+	if (WideCharToMultiByte(CP_UTF8, 0, wpath, -1, utf8Path, (int) sizeof(utf8Path), NULL, NULL) <= 0) {
+		utf8Path[0] = '\0';
+	}
+#else
+	const char* path = getenv("POKE_PLAY_LOG_PATH");
+	if (!path || path[0] == '\0') {
+		return NULL;
+	}
+	f = fopen(path, "a");
+	if (!f) {
+		return NULL;
+	}
+	snprintf(utf8Path, sizeof(utf8Path), "%s", path);
+#endif
+
+	ext->playLogFile = f;
+	if (!ext->playLogHeaderWritten) {
+		char ts[32];
+		PlayLogFormatTimestamp(ts, sizeof(ts));
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":0,\"level\":\"info\",\"event\":\"session_start\",\"abi\":%u,\"logPath\":",
+			ts, (unsigned) POKE_EXT_ABI_VERSION);
+		PlayLogWriteJsonStr(f, utf8Path);
+		fputs("}\n", f);
+		fflush(f);
+		ext->playLogHeaderWritten = true;
+	}
+	return f;
+}
+
+static void PlayLogClose(struct GBAPoketopiaExt* ext) {
+	if (!ext || !ext->playLogFile) {
+		return;
+	}
+	FILE* f = (FILE*) ext->playLogFile;
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":0,\"level\":\"info\",\"event\":\"session_end\",\"validPackets\":%u,\"invalidPackets\":%u}\n",
+		ts, (unsigned) ext->validPacketsReceived, (unsigned) ext->invalidPacketsRejected);
+	fflush(f);
+	fclose(f);
+	ext->playLogFile = NULL;
+	ext->playLogChecked = false;
+	ext->playLogHeaderWritten = false;
+}
+
+static void PlayLogSimpleEvent(const struct GBA* gba, struct GBAPoketopiaExt* ext, const char* level, const char* eventName) {
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"%s\"}\n",
+		ts, (unsigned) PlayLogFrame(gba), level, eventName);
+	fflush(f);
+}
+
+static void PlayLogScreenChange(const struct GBA* gba, struct GBAPoketopiaExt* ext, uint16_t fromScreen, uint16_t toScreen) {
+	FILE* f = PlayLogEnsureOpen(ext);
+	ext->lastLoggedScreen = toScreen;
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"screen\",\"from\":\"%s\",\"to\":\"%s\",\"modeMask\":\"0x%02X\"}\n",
+		ts, (unsigned) PlayLogFrame(gba), PlayLogScreenName(fromScreen), PlayLogScreenName(toScreen),
+		(unsigned) ext->activeBalanceModeMask);
+	fflush(f);
+}
+
+static void PlayLogBalanceMode(const struct GBA* gba, struct GBAPoketopiaExt* ext, uint8_t fromMask, uint8_t toMask) {
+	FILE* f = PlayLogEnsureOpen(ext);
+	ext->lastLoggedBalanceMask = toMask;
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"balance_mode\",\"from\":\"0x%02X\",\"to\":\"0x%02X\"}\n",
+		ts, (unsigned) PlayLogFrame(gba), (unsigned) fromMask, (unsigned) toMask);
+	fflush(f);
+}
+
+static void PlayLogPacketRejected(const struct GBA* gba, struct GBAPoketopiaExt* ext, uint16_t cmd) {
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"error\",\"event\":\"packet_rejected\",\"cmd\":\"0x%04X\",\"screen\":\"%s\",\"ptr\":\"0x%08X\",\"invalidTotal\":%u}\n",
+		ts, (unsigned) PlayLogFrame(gba), (unsigned) cmd, PlayLogScreenName(cmd),
+		(unsigned) ext->packetPtr, (unsigned) ext->invalidPacketsRejected);
+	fflush(f);
+}
+
+static void PlayLogMaybeColosseum(const struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	const struct PoketopiaColosseumPacket* pkt = &ext->colosseumPacket;
+	uint8_t sig[11] = {
+		pkt->screenMode, pkt->activeTab, pkt->selectedCup, pkt->selectedFormat,
+		pkt->selectedRank, pkt->entrySource, pkt->entryIndex, pkt->entryValid,
+		pkt->entryViolation, pkt->battleIndex, pkt->cauldronLevel,
+	};
+	uint32_t statusHash = PlayLogHashBytes(pkt->statusUtf8, sizeof(pkt->statusUtf8));
+	if (memcmp(sig, ext->lastLoggedColosseumSig, sizeof(sig)) == 0
+		&& statusHash == ext->lastLoggedColosseumStatusHash) {
+		return;
+	}
+	memcpy(ext->lastLoggedColosseumSig, sig, sizeof(sig));
+	ext->lastLoggedColosseumStatusHash = statusHash;
+
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"colosseum_state\",\"mode\":\"%s\",\"tab\":%u,\"cup\":\"%s\",\"format\":\"%s\",\"rank\":\"%s\",\"entrySource\":\"%s\",\"entryIndex\":%u,\"entryValid\":%u,\"entryViolation\":\"%s\",\"battleIndex\":%u,\"cauldron\":%u,\"status\":",
+		ts, (unsigned) PlayLogFrame(gba),
+		PlayLogColosseumModeName(pkt->screenMode), (unsigned) pkt->activeTab,
+		PlayLogCupName(pkt->selectedCup), pkt->selectedFormat ? "doubles" : "singles",
+		pkt->selectedRank ? "master" : "standard",
+		PlayLogEntrySourceName(pkt->entrySource), (unsigned) pkt->entryIndex,
+		(unsigned) pkt->entryValid, PlayLogRuleViolationName(pkt->entryViolation),
+		(unsigned) pkt->battleIndex, (unsigned) pkt->cauldronLevel);
+	PlayLogWriteJsonStr(f, (const char*) pkt->statusUtf8);
+	fputs("}\n", f);
+	fflush(f);
+}
+
+static void PlayLogMaybeTeamPreview(const struct GBA* gba, struct GBAPoketopiaExt* ext, bool forceLog) {
+	const struct PoketopiaExtPacket* pkt = &ext->packet;
+	uint8_t pickedCount = 0u;
+	uint8_t orderSlots[6] = { 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu };
+	for (uint8_t i = 0; i < 6u; ++i) {
+		uint8_t ord = pkt->playerParty[i].selectionOrder;
+		if (ord >= 1u && ord <= 6u) {
+			orderSlots[ord - 1u] = i;
+			pickedCount++;
+		}
+	}
+	if (!forceLog && pickedCount == ext->lastLoggedPreviewPicked) {
+		return;
+	}
+	ext->lastLoggedPreviewPicked = pickedCount;
+
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"team_preview\",\"pickedCount\":%u,\"pickCount\":%u,\"slots\":[",
+		ts, (unsigned) PlayLogFrame(gba), (unsigned) pickedCount, (unsigned) pkt->pickCount);
+	bool first = true;
+	for (uint8_t o = 0; o < 6u; ++o) {
+		if (orderSlots[o] < 6u) {
+			fprintf(f, "%s%u", first ? "" : ",", (unsigned) orderSlots[o]);
+			first = false;
+		}
+	}
+	fputs("],\"species\":[", f);
+	first = true;
+	for (uint8_t o = 0; o < 6u; ++o) {
+		if (orderSlots[o] < 6u) {
+			fprintf(f, "%s%u", first ? "" : ",", (unsigned) pkt->playerParty[orderSlots[o]].species);
+			first = false;
+		}
+	}
+	fputs("]}\n", f);
+	fflush(f);
+}
+
+static void PlayLogMaybePartyPicker(const struct GBA* gba, struct GBAPoketopiaExt* ext, bool forceLog) {
+	const struct PoketopiaPartyPickerPacket* pkt = &ext->partyPickerPacket;
+	uint32_t statusHash = PlayLogHashBytes(pkt->statusUtf8, sizeof(pkt->statusUtf8));
+	bool hasNewStatus = (pkt->statusUtf8[0] != '\0' && statusHash != ext->lastLoggedPickerStatusHash);
+	if (!forceLog && pkt->category == ext->lastLoggedPickerCategory && !hasNewStatus) {
+		return;
+	}
+	ext->lastLoggedPickerCategory = pkt->category;
+	ext->lastLoggedPickerStatusHash = statusHash;
+
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"party_picker\",\"cup\":\"%s\",\"format\":\"%s\",\"category\":\"%s\",\"cursor\":%u,\"valid\":%u,\"violation\":\"%s\",\"status\":",
+		ts, (unsigned) PlayLogFrame(gba),
+		(hasNewStatus && !pkt->focusedValid) ? "warn" : "info",
+		PlayLogCupName(pkt->cupId), pkt->format ? "doubles" : "singles",
+		PlayLogEntrySourceName(pkt->category), (unsigned) pkt->listCursor,
+		(unsigned) pkt->focusedValid, PlayLogRuleViolationName(pkt->focusedViolation));
+	PlayLogWriteJsonStr(f, (const char*) pkt->statusUtf8);
+	fputs("}\n", f);
+	fflush(f);
+}
+
+static void PlayLogMaybeBattleLive(const struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	bool active = ext->liveHudActive;
+	if (active == ext->lastLoggedBattleLive) {
+		return;
+	}
+	ext->lastLoggedBattleLive = active;
+
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_live\",\"active\":%u}\n",
+		ts, (unsigned) PlayLogFrame(gba), active ? 1u : 0u);
+	fflush(f);
+}
+
+static void PlayLogMaybeBattleUi(const struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	const struct PoketopiaBattleUiPacket* pkt = &ext->battleUiPacket;
+	bool active = ext->battleUiActive;
+	bool surrenderOpen = (pkt->surrenderDialogOpen != 0u);
+	bool changed = (active != ext->lastLoggedBattleUi)
+		|| (active && pkt->turnNumber != ext->lastLoggedBattleTurn)
+		|| (active && surrenderOpen != ext->lastLoggedSurrenderOpen);
+	if (!changed) {
+		return;
+	}
+	ext->lastLoggedBattleUi = active;
+	ext->lastLoggedBattleTurn = active ? pkt->turnNumber : 0u;
+	ext->lastLoggedSurrenderOpen = active ? surrenderOpen : false;
+
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_ui\",\"active\":%u,\"turn\":%u,\"doubles\":%u,\"playerAlive\":%u,\"surrenderDialog\":%u}\n",
+		ts, (unsigned) PlayLogFrame(gba), active ? 1u : 0u, (unsigned) pkt->turnNumber,
+		(unsigned) pkt->isDoubles, (unsigned) pkt->playerAliveCount, surrenderOpen ? 1u : 0u);
+	fflush(f);
+}
+
+static void PlayLogAiSelectRpc(const struct GBA* gba, struct GBAPoketopiaExt* ext, bool ok, const uint8_t* raw) {
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f || !raw) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	uint8_t status = raw[0x012u];
+	uint8_t outCount = raw[0x013u];
+	if (outCount > 6u) {
+		outCount = 6u;
+	}
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"ai_select_rpc\",\"ok\":%u,\"status\":%u,\"format\":\"%s\",\"pickCount\":%u,\"outCount\":%u,\"indices\":[",
+		ts, (unsigned) PlayLogFrame(gba), ok ? "info" : "warn",
+		ok ? 1u : 0u, (unsigned) status, raw[0x00Cu] ? "doubles" : "singles",
+		(unsigned) raw[0x00Fu], (unsigned) outCount);
+	for (uint8_t i = 0; i < outCount; ++i) {
+		fprintf(f, "%s%u", (i == 0u) ? "" : ",", (unsigned) raw[0x014u + i]);
+	}
+	fputs("]}\n", f);
+	fflush(f);
+}
+
+static void PlayLogDiagEvent(const struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	uint8_t eventId = (uint8_t) (ext->diagArg0 & 0xFFu);
+	uint8_t detail = (uint8_t) ((ext->diagArg0 >> 8) & 0xFFu);
+	uint16_t arg1 = ext->diagArg1;
+
+	switch (eventId) {
+	case POKE_DIAG_EVENT_PREVIEW_START_REJECTED:
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"warn\",\"event\":\"diag_preview_start_rejected\",\"reason\":\"%s\",\"reasonCode\":%u,\"selectedCount\":%u,\"pickCount\":%u,\"restrictedPolicy\":\"%s\"}\n",
+			ts, (unsigned) PlayLogFrame(gba),
+			(detail == 0xFFu) ? "PICK_COUNT_MISMATCH" : PlayLogRuleViolationName(detail),
+			(unsigned) detail, (unsigned) (arg1 & 0xFu),
+			(unsigned) ((arg1 >> 4) & 0xFu),
+			PlayLogRestrictedPolicyName((uint8_t) ((arg1 >> 8) & 0xFu)));
+		break;
+	case POKE_DIAG_EVENT_PREVIEW_CONFIRMED:
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"diag_preview_confirmed\",\"count\":%u,\"slots\":[%u,%u,%u,%u],\"restrictedPolicy\":\"%s\"}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) detail,
+			(unsigned) (arg1 & 7u), (unsigned) ((arg1 >> 3) & 7u),
+			(unsigned) ((arg1 >> 6) & 7u), (unsigned) ((arg1 >> 9) & 7u),
+			PlayLogRestrictedPolicyName((uint8_t) ((arg1 >> 12) & 0xFu)));
+		break;
+	case POKE_DIAG_EVENT_COLOSSEUM_START_REJECTED:
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"warn\",\"event\":\"diag_colosseum_start_rejected\",\"err\":\"%s\",\"errCode\":%u,\"cup\":\"%s\",\"entrySource\":\"%s\",\"entryIndex\":%u,\"ruleViolation\":\"%s\"}\n",
+			ts, (unsigned) PlayLogFrame(gba),
+			PlayLogColosseumResultName(detail), (unsigned) detail,
+			PlayLogCupName((uint8_t) (arg1 & 0xFu)),
+			PlayLogEntrySourceName((uint8_t) ((arg1 >> 4) & 3u)),
+			(unsigned) ((arg1 >> 6) & 0xFu),
+			PlayLogRuleViolationName((uint8_t) ((arg1 >> 10) & 0x3Fu)));
+		break;
+	case POKE_DIAG_EVENT_COLOSSEUM_RUN_START:
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"diag_colosseum_run_start\",\"cup\":\"%s\",\"format\":\"%s\",\"rank\":\"%s\",\"entrySource\":\"%s\",\"entryIndex\":%u,\"cauldron\":%u,\"gimmickMask\":\"0x%02X\"}\n",
+			ts, (unsigned) PlayLogFrame(gba),
+			PlayLogCupName((uint8_t) (detail & 0xFu)),
+			((detail >> 4) & 1u) ? "doubles" : "singles",
+			((detail >> 5) & 1u) ? "master" : "standard",
+			PlayLogEntrySourceName((uint8_t) ((detail >> 6) & 3u)),
+			(unsigned) (arg1 & 0xFu), (unsigned) ((arg1 >> 4) & 0xFu),
+			(unsigned) ((arg1 >> 8) & 0xFFu));
+		break;
+	case POKE_DIAG_EVENT_COLOSSEUM_BATTLE_RESULT:
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"diag_colosseum_battle_result\",\"outcome\":\"%s\",\"outcomeCode\":%u,\"battleIndex\":%u,\"cup\":\"%s\",\"wins\":%u,\"cleared\":%u,\"failed\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba),
+			PlayLogBattleOutcomeName(detail), (unsigned) detail,
+			(unsigned) (arg1 & 0xFu), PlayLogCupName((uint8_t) ((arg1 >> 4) & 0xFu)),
+			(unsigned) ((arg1 >> 8) & 0xFu), (unsigned) ((arg1 >> 12) & 1u),
+			(unsigned) ((arg1 >> 13) & 1u));
+		break;
+	case POKE_DIAG_EVENT_PARTY_PICKER_REJECTED:
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"warn\",\"event\":\"diag_party_picker_rejected\",\"violation\":\"%s\",\"violationCode\":%u,\"cup\":\"%s\",\"category\":\"%s\",\"cursor\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba),
+			PlayLogRuleViolationName(detail), (unsigned) detail,
+			PlayLogCupName((uint8_t) (arg1 & 0xFu)),
+			PlayLogEntrySourceName((uint8_t) ((arg1 >> 4) & 3u)),
+			(unsigned) ((arg1 >> 6) & 0xFu));
+		break;
+	case POKE_DIAG_EVENT_COLOSSEUM_PREVIEW_INIT_FAIL:
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"error\",\"event\":\"diag_preview_init_fail\",\"reasonCode\":%u,\"cup\":\"%s\",\"format\":\"%s\",\"entrySource\":\"%s\",\"entryIndex\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) detail,
+			PlayLogCupName((uint8_t) (arg1 & 0xFu)),
+			((arg1 >> 4) & 1u) ? "doubles" : "singles",
+			PlayLogEntrySourceName((uint8_t) ((arg1 >> 5) & 3u)),
+			(unsigned) ((arg1 >> 7) & 0xFu));
+		break;
+	default:
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"diag_unknown\",\"eventId\":%u,\"detail\":%u,\"arg1\":\"0x%04X\"}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) eventId, (unsigned) detail, (unsigned) arg1);
+		break;
+	}
+	fflush(f);
+}
+
 void GBAPoketopiaInit(struct GBAPoketopiaExt* ext) {
 	memset(ext, 0, sizeof(*ext));
 	ext->hudAnimAlpha = 1.0f;
+	PlayLogResetTrackers(ext);
 }
 
 void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
+	if (ext->playLogFile) {
+		FILE* f = (FILE*) ext->playLogFile;
+		char ts[32];
+		PlayLogFormatTimestamp(ts, sizeof(ts));
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":0,\"level\":\"info\",\"event\":\"reset\",\"validPackets\":%u,\"invalidPackets\":%u}\n",
+			ts, (unsigned) ext->validPacketsReceived, (unsigned) ext->invalidPacketsRejected);
+		fflush(f);
+	}
 	ext->probed = false;
 	ext->overlayActive = false;
 	ext->liveHudActive = false;
@@ -3694,9 +4269,13 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	ext->hudLastVisibleMask = 0;
 	ext->hudAnimAlpha = 1.0f;
 	ext->hudFrameCounter = 0;
+	ext->diagArg0 = 0;
+	ext->diagArg1 = 0;
+	PlayLogResetTrackers(ext);
 }
 
 void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext) {
+	PlayLogClose(ext);
 	if (ext->aiSelectDb) {
 		PoketopiaAiDbDeinit(ext->aiSelectDb);
 		free(ext->aiSelectDb);
@@ -3986,6 +4565,7 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 	if (!PoketopiaAiSelectTeam(db, &req, &res) || !res.ok || res.outCount == 0u) {
 		raw[0x012u] = POKE_AI_SELECT_STATUS_ERR_INVALID;
 		ext->validPacketsReceived++;
+		PlayLogAiSelectRpc(gba, ext, false, raw);
 		return false;
 	}
 
@@ -4010,6 +4590,7 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 	raw[0x127u] = res.gimmickPlan.oppPrimaryTeraIdx;
 
 	ext->validPacketsReceived++;
+	PlayLogAiSelectRpc(gba, ext, true, raw);
 	return true;
 }
 
@@ -4292,9 +4873,18 @@ static bool SnapshotPartyPickerPacketFromEwram(struct GBA* gba, struct GBAPoketo
 void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 	struct GBAPoketopiaExt* ext = &gba->poketopia;
 	switch (address) {
-	case POKE_EXT_REG_CTRL:
+	case POKE_EXT_REG_CTRL: {
+		uint32_t prevInvalid = ext->invalidPacketsRejected;
+		uint16_t prevScreen = ext->activeScreen;
 		if (value == POKE_EXT_PROBE_MAGIC) {
+			bool wasProbed = ext->probed;
 			ext->probed = true;
+			if (!wasProbed) {
+				PlayLogSimpleEvent(gba, ext, "info", "probe_ack");
+			}
+		} else if (value == POKE_EXT_CMD_DIAG_EVENT_V1) {
+			/* Lightweight structured diagnostic event from ROM: never alters overlay state. */
+			PlayLogDiagEvent(gba, ext);
 		} else if (value == POKE_EXT_CMD_HIDE) {
 			ext->lastCmd = value;
 			ext->activeScreen = POKE_EXT_CMD_HIDE;
@@ -4306,6 +4896,7 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 				ext->activeScreen = ext->packet.screenId;
 				ext->overlayActive = (ext->packet.screenId != POKE_EXT_CMD_HIDE);
 				ext->dirty = true;
+				PlayLogMaybeTeamPreview(gba, ext, prevScreen != POKE_EXT_CMD_TEAM_PREVIEW_V4);
 			}
 		} else if (value == POKE_EXT_CMD_TEAM_EDITOR_V1) {
 			ext->lastCmd = value;
@@ -4339,6 +4930,7 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 			ext->lastCmd = value;
 			if (SnapshotBattleLivePacketFromEwram(gba, ext)) {
 				ext->liveHudActive = (ext->battleLivePacket.active != 0);
+				PlayLogMaybeBattleLive(gba, ext);
 			}
 		} else if (value == POKE_EXT_CMD_COLOSSEUM_V1) {
 			ext->lastCmd = value;
@@ -4346,11 +4938,13 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 				ext->activeScreen = POKE_EXT_CMD_COLOSSEUM_V1;
 				ext->overlayActive = true;
 				ext->dirty = true;
+				PlayLogMaybeColosseum(gba, ext);
 			}
 		} else if (value == POKE_EXT_CMD_BATTLE_UI_V1) {
 			ext->lastCmd = value;
 			if (SnapshotBattleUiPacketFromEwram(gba, ext)) {
 				ext->battleUiActive = (ext->battleUiPacket.active != 0);
+				PlayLogMaybeBattleUi(gba, ext);
 			}
 		} else if (value == POKE_EXT_CMD_PARTY_UI_V1) {
 			ext->lastCmd = value;
@@ -4416,11 +5010,19 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 				ext->activeScreen = POKE_EXT_CMD_PARTY_PICKER_V1;
 				ext->overlayActive = true;
 				ext->dirty = true;
+				PlayLogMaybePartyPicker(gba, ext, prevScreen != POKE_EXT_CMD_PARTY_PICKER_V1);
 			}
 		} else {
 			ext->lastCmd = value;
 		}
+		if (ext->invalidPacketsRejected > prevInvalid) {
+			PlayLogPacketRejected(gba, ext, value);
+		}
+		if (ext->activeScreen != ext->lastLoggedScreen) {
+			PlayLogScreenChange(gba, ext, ext->lastLoggedScreen, ext->activeScreen);
+		}
 		break;
+	}
 	case POKE_EXT_REG_SEQ:
 		ext->seq = value;
 		break;
@@ -4437,11 +5039,19 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 		/* Sync live Balance/Bonus/Passive mode bitmask (bits 0..5) and mark canvas dirty on change. */
 		uint8_t nextMask = (uint8_t) (value & 0x3Fu);
 		if (ext->activeBalanceModeMask != nextMask) {
+			uint8_t prevMask = ext->activeBalanceModeMask;
 			ext->activeBalanceModeMask = nextMask;
 			ext->dirty = true;
+			PlayLogBalanceMode(gba, ext, prevMask, nextMask);
 		}
 		break;
 	}
+	case POKE_EXT_REG_DIAG0:
+		ext->diagArg0 = value;
+		break;
+	case POKE_EXT_REG_DIAG1:
+		ext->diagArg1 = value;
+		break;
 	default:
 		break;
 	}

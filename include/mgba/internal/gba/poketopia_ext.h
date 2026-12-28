@@ -24,6 +24,8 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_REG_PTR_HI          0xFFF806u
 #define POKE_EXT_REG_VKEYS           0xFFF808u
 #define POKE_EXT_REG_MODE            0xFFF80Au
+#define POKE_EXT_REG_DIAG0           0xFFF80Cu
+#define POKE_EXT_REG_DIAG1           0xFFF80Eu
 #define POKE_EXT_REG_END             0xFFF80Fu
 
 #define POKE_EXT_PROBE_MAGIC         0x5054u     /* 'P','T' written by ROM */
@@ -69,6 +71,17 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_OPTION_MENU_V1   0x0011u
 #define POKE_EXT_CMD_SUMMARY_UI_V1    0x0012u
 #define POKE_EXT_CMD_PARTY_PICKER_V1  0x0013u
+#define POKE_EXT_CMD_DIAG_EVENT_V1    0x0014u
+
+/* Diagnostic event IDs mirrored from emerald-poketopia enum CustomMgbaDiagEvent. */
+#define POKE_DIAG_EVENT_NONE                       0u
+#define POKE_DIAG_EVENT_PREVIEW_START_REJECTED     1u
+#define POKE_DIAG_EVENT_PREVIEW_CONFIRMED          2u
+#define POKE_DIAG_EVENT_COLOSSEUM_START_REJECTED   3u
+#define POKE_DIAG_EVENT_COLOSSEUM_RUN_START        4u
+#define POKE_DIAG_EVENT_COLOSSEUM_BATTLE_RESULT    5u
+#define POKE_DIAG_EVENT_PARTY_PICKER_REJECTED      6u
+#define POKE_DIAG_EVENT_COLOSSEUM_PREVIEW_INIT_FAIL 7u
 
 #define POKE_AI_SELECT_STATUS_PENDING     0u
 #define POKE_AI_SELECT_STATUS_OK          1u
@@ -2135,6 +2148,23 @@ struct GBAPoketopiaExt {
 	float hudAnimAlpha;
 	uint32_t hudFrameCounter;
 	uint8_t uiPopFrames;
+	/* Optional real-play diagnostic JSONL logger state (activated by POKE_PLAY_LOG_PATH). */
+	void* playLogFile;
+	bool playLogChecked;
+	bool playLogHeaderWritten;
+	uint16_t diagArg0;
+	uint16_t diagArg1;
+	uint16_t lastLoggedScreen;
+	uint8_t lastLoggedBalanceMask;
+	bool lastLoggedBattleLive;
+	bool lastLoggedBattleUi;
+	bool lastLoggedSurrenderOpen;
+	uint16_t lastLoggedBattleTurn;
+	uint8_t lastLoggedPreviewPicked;
+	uint8_t lastLoggedPickerCategory;
+	uint32_t lastLoggedPickerStatusHash;
+	uint8_t lastLoggedColosseumSig[11];
+	uint32_t lastLoggedColosseumStatusHash;
 };
 
 static inline bool GBAPoketopiaIsExtAddr(uint32_t address) {

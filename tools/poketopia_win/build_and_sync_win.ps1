@@ -183,7 +183,7 @@ if (-not $AssetsRomOnly) {
     if ($LASTEXITCODE -ne 0) { throw "windeployqt6 failed ($LASTEXITCODE)." }
 
     # Also deploy any transitive UCRT64 DLLs required by Qt6 plugins (platforms/multimedia/imageformats).
-    $pluginDlls = Get-ChildItem -LiteralPath $OutDir -Directory | Where-Object { $_.Name -notin @("10_build", "poketopia_assets") } | ForEach-Object {
+    $pluginDlls = Get-ChildItem -LiteralPath $OutDir -Directory | Where-Object { $_.Name -notin @("10_build", "20_logs", "poketopia_assets") } | ForEach-Object {
         Get-ChildItem -LiteralPath $_.FullName -Recurse -Filter "*.dll" -ErrorAction SilentlyContinue
     }
     if ($pluginDlls) {
@@ -214,18 +214,47 @@ cmp -s '$WslEmeraldRepo/pokeemerald.gba' '$WslOutDir/pokeemerald.gba'
 "
 if ($LASTEXITCODE -ne 0) { throw "WSL asset/ROM sync failed ($LASTEXITCODE)." }
 
-# Copy this sync script + a 1-click launcher into OutDir for convenience (skip self-copy when invoked in place).
+# Copy this sync script + play-log launcher + log checker into OutDir (skip self-copy when invoked in place).
+$ScriptDir = Split-Path -Parent $PSCommandPath
 $SyncDest = Join-Path $OutDir "sync-poketopia-win.ps1"
 if ([System.IO.Path]::GetFullPath($PSCommandPath) -ne [System.IO.Path]::GetFullPath($SyncDest)) {
     Copy-Item -LiteralPath $PSCommandPath -Destination $SyncDest -Force
+}
+
+foreach ($helperName in @("launch-poketopia.ps1", "check-poketopia-logs.ps1")) {
+    $srcHelper = Join-Path $ScriptDir $helperName
+    $dstHelper = Join-Path $OutDir $helperName
+    if ((Test-Path -LiteralPath $srcHelper -PathType Leaf) -and
+        ([System.IO.Path]::GetFullPath($srcHelper) -ne [System.IO.Path]::GetFullPath($dstHelper))) {
+        Copy-Item -LiteralPath $srcHelper -Destination $dstHelper -Force
+    }
 }
 
 $LauncherCmd = Join-Path $OutDir "Launch-Poketopia.cmd"
 $LauncherBody = @"
 @echo off
 cd /d "%~dp0"
-start "" "%~dp0mGBA-Poketopia.exe" "%~dp0pokeemerald.gba"
+where pwsh.exe >nul 2>&1
+if %ERRORLEVEL%==0 (
+    pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-poketopia.ps1" %*
+) else (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0launch-poketopia.ps1" %*
+)
 "@
 Set-Content -LiteralPath $LauncherCmd -Value $LauncherBody -Encoding ASCII
 
-Write-Host "DONE -> $OutDir\mGBA-Poketopia.exe (portable.ini + poketopia_assets + pokeemerald.gba ready)" -ForegroundColor Green
+$CheckLogsCmd = Join-Path $OutDir "Check-Logs.cmd"
+$CheckLogsBody = @"
+@echo off
+cd /d "%~dp0"
+where pwsh.exe >nul 2>&1
+if %ERRORLEVEL%==0 (
+    pwsh.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0check-poketopia-logs.ps1" %*
+) else (
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0check-poketopia-logs.ps1" %*
+)
+pause
+"@
+Set-Content -LiteralPath $CheckLogsCmd -Value $CheckLogsBody -Encoding ASCII
+
+Write-Host "DONE -> $OutDir\mGBA-Poketopia.exe (portable.ini + poketopia_assets + pokeemerald.gba + play logger ready)" -ForegroundColor Green
