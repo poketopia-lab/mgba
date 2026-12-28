@@ -132,6 +132,7 @@ CUSTOM_ABILITY_JA_OVERRIDES: dict[str, str] = {
     "ABILITY_CUSTOM_SOLAR_BLOOM": "ソーラーブルーム",
     "ABILITY_CUSTOM_ARCANE_LENS": "アルカナレンズ",
     "ABILITY_CUSTOM_VENOM_CLOAK": "ベノムクローク",
+    "ABILITY_CUSTOM_MYSTIC_CHORUS": "ふしぎなきょうめい",
 }
 
 CUSTOM_ABILITY_DESC_JA_OVERRIDES: dict[str, str] = {
@@ -143,6 +144,7 @@ CUSTOM_ABILITY_DESC_JA_OVERRIDES: dict[str, str] = {
     "ABILITY_CUSTOM_SOLAR_BLOOM": "晴れのときくさ・ほのお技の威力が1.25倍になり、毎ターンHPを1/16回復。",
     "ABILITY_CUSTOM_ARCANE_LENS": "技の命中率が1.2倍、特攻が1.15倍になる。",
     "ABILITY_CUSTOM_VENOM_CLOAK": "どく技を無効化して最大HPの1/4回復し、どく・もうどく状態にならない。",
+    "ABILITY_CUSTOM_MYSTIC_CHORUS": "味方の生存数に応じて特攻・防御・特防が上昇する。",
 }
 
 
