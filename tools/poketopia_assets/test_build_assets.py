@@ -226,9 +226,9 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
                     sp_sym,
                 )
 
-            # Sample rows: Muscle Band (+15%), Rock Smash (+1 prio, 60 BP), Cut (Grass, 70 BP).
+            # Sample rows: Muscle Band (+12%), Rock Smash (+1 prio, 60 BP), Cut (Grass, 70 BP).
             muscle_band = parsed_tables["balance_items.tsv"]["ITEM_MUSCLE_BAND"]
-            self.assertEqual((int(muscle_band[3]), int(muscle_band[4])), (15, 2))
+            self.assertEqual((int(muscle_band[3]), int(muscle_band[4])), (12, 2))
 
             rock_smash = parsed_tables["balance_moves.tsv"]["MOVE_ROCK_SMASH"]
             self.assertEqual((int(rock_smash[2]), int(rock_smash[6])), (60, 1))
@@ -298,7 +298,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
           Blank lines in source TSV are ignored and source file remains unmodified.
         """
         custom_syms = tuple(ba.CUSTOM_ABILITY_DESC_JA_OVERRIDES.keys())
-        self.assertEqual(len(custom_syms), 8)
+        self.assertEqual(len(custom_syms), 9)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             src = Path(tmp_dir) / "abilities_desc_ja.tsv"
@@ -396,6 +396,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             "ABILITY_CUSTOM_SOLAR_BLOOM": (amg.AFLAG_SUN_ABUSER, 0),
             "ABILITY_CUSTOM_ARCANE_LENS": (amg.AFLAG_OFFENSIVE_BOOST, 0),
             "ABILITY_CUSTOM_VENOM_CLOAK": (amg.AFLAG_DEFENSIVE_TRAIT | amg.AFLAG_TYPE_IMMUNE, 4),
+            "ABILITY_CUSTOM_MYSTIC_CHORUS": (amg.AFLAG_DEFENSIVE_TRAIT | amg.AFLAG_OFFENSIVE_BOOST, 0),
         }
 
         names_by_id = {
