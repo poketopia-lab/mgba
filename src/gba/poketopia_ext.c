@@ -4554,9 +4554,17 @@ void GBAPoketopiaExtSetHeadlessSyncMode(struct GBAPoketopiaExt* ext, bool enable
 	ext->headlessSyncMode = enabled;
 }
 
+void GBAPoketopiaExtResetBattleTelemetry(struct GBAPoketopiaExt* ext) {
+	if (!ext) {
+		return;
+	}
+	memset(&ext->aiBattleTelemetry, 0, sizeof(ext->aiBattleTelemetry));
+}
+
 void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	/* Stop and join any in-flight HPTL worker before wiping emulator state; keep headlessSyncMode and cached DB/weight paths. */
 	DestroyAiBattleWorker(ext);
+	GBAPoketopiaExtResetBattleTelemetry(ext);
 	if (ext->aiBattleSession) {
 		memset(ext->aiBattleSession, 0, sizeof(*ext->aiBattleSession));
 	}
@@ -5417,6 +5425,40 @@ static void DestroyAiBattleWorker(struct GBAPoketopiaExt* ext) {
  *   On valid header and bounds, updates outStatus (and 0x1A0..0x1CF when complete)
  *   in EWRAM using explicit little-endian encoding.
  */
+static void RecordAiBattleThinkTelemetry(
+	struct GBAPoketopiaExt* ext,
+	const struct PoketopiaAiBattleJobState* res) {
+	if (!ext || !res) {
+		return;
+	}
+	ext->aiBattleTelemetry.thinkCount++;
+	ext->aiBattleTelemetry.lastStatus = res->outStatus;
+	if (res->outStatus == POKE_AIB_STATUS_TIMEOUT_BEST) {
+		ext->aiBattleTelemetry.timeoutCount++;
+	} else if (res->outStatus == POKE_AIB_STATUS_ERR_INVALID || res->outStatus == POKE_AIB_STATUS_ERR_NO_DB) {
+		ext->aiBattleTelemetry.errorCount++;
+	}
+	if (res->outFallbackUsed != 0u) {
+		ext->aiBattleTelemetry.fallbackCount++;
+	}
+	if (res->outElapsedMs > ext->aiBattleTelemetry.maxElapsedMs) {
+		ext->aiBattleTelemetry.maxElapsedMs = res->outElapsedMs;
+	}
+	for (uint32_t i = 0u; i < 2u; ++i) {
+		const struct PoketopiaAiBattleDecision* d = &res->outDecisions[i];
+		/* Unused Singles / single-forced-switch slots remain zero-filled (confidence == 0, reasonCode == 0). */
+		bool nonEmpty = (d->actionType != POKE_SIM_ACT_NONE)
+			&& (d->confidence != 0u || d->reasonCode != 0u || d->actionType == POKE_SIM_ACT_SWITCH);
+		if (!nonEmpty) {
+			continue;
+		}
+		ext->aiBattleTelemetry.totalDecisionCount++;
+		if (d->actionType == POKE_SIM_ACT_SWITCH) {
+			ext->aiBattleTelemetry.switchDecisionCount++;
+		}
+	}
+}
+
 static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, uint32_t ewramAddr) {
 	if (!gba || !gba->memory.wram || !ext) {
 		if (ext) {
@@ -5451,6 +5493,8 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 	if (!w) {
 		ZeroAiBattleResultInEwram(raw);
 		raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+		ext->aiBattleTelemetry.errorCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
 		ext->invalidPacketsRejected++;
 		return false;
 	}
@@ -5469,6 +5513,8 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		}
 		ZeroAiBattleResultInEwram(raw);
 		raw[0x00Eu] = POKE_AIB_STATUS_OK;
+		ext->aiBattleTelemetry.initCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_OK;
 		ext->validPacketsReceived++;
 		return true;
 	}
@@ -5481,6 +5527,8 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		}
 		ZeroAiBattleResultInEwram(raw);
 		raw[0x00Eu] = POKE_AIB_STATUS_OK;
+		ext->aiBattleTelemetry.syncSelfCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_OK;
 		ext->validPacketsReceived++;
 		return true;
 	}
@@ -5493,6 +5541,8 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		}
 		ZeroAiBattleResultInEwram(raw);
 		raw[0x00Eu] = POKE_AIB_STATUS_OK;
+		ext->aiBattleTelemetry.observeCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_OK;
 		ext->validPacketsReceived++;
 		return true;
 	}
@@ -5501,6 +5551,8 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		if (reqMode != POKE_AIB_REQ_ASYNC && reqMode != POKE_AIB_REQ_SYNC_BLOCKING) {
 			ZeroAiBattleResultInEwram(raw);
 			raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+			ext->aiBattleTelemetry.errorCount++;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
 			ext->invalidPacketsRejected++;
 			return false;
 		}
@@ -5510,6 +5562,8 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		if (!bdb) {
 			ZeroAiBattleResultInEwram(raw);
 			raw[0x00Eu] = POKE_AIB_STATUS_ERR_NO_DB;
+			ext->aiBattleTelemetry.errorCount++;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_NO_DB;
 			ext->validPacketsReceived++;
 			return true;
 		}
@@ -5517,10 +5571,13 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		if (!w->hasInit || !sess) {
 			ZeroAiBattleResultInEwram(raw);
 			raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+			ext->aiBattleTelemetry.errorCount++;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
 			ext->invalidPacketsRejected++;
 			return false;
 		}
 		w->bdb = bdb;
+		ext->aiBattleTelemetry.lastTurnNumber = ReadLE16(raw + 0x010u);
 
 		if (reqMode == POKE_AIB_REQ_SYNC_BLOCKING) {
 			uint64_t syncGen;
@@ -5538,6 +5595,7 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 			memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
 			PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 			WriteAiBattleResultToEwram(raw, &res);
+			RecordAiBattleThinkTelemetry(ext, &res);
 			ext->validPacketsReceived++;
 			return true;
 		}
@@ -5556,6 +5614,7 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 				memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
 				PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 				WriteAiBattleResultToEwram(raw, &res);
+				RecordAiBattleThinkTelemetry(ext, &res);
 				ext->validPacketsReceived++;
 				return true;
 			}
@@ -5582,6 +5641,7 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 
 		ZeroAiBattleResultInEwram(raw);
 		raw[0x00Eu] = POKE_AIB_STATUS_PENDING;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_PENDING;
 		ext->validPacketsReceived++;
 		return true;
 #else
@@ -5594,6 +5654,7 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 			memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
 			PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 			WriteAiBattleResultToEwram(raw, &res);
+			RecordAiBattleThinkTelemetry(ext, &res);
 			ext->validPacketsReceived++;
 			return true;
 		}
@@ -5619,12 +5680,16 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 #endif
 		if (ready) {
 			WriteAiBattleResultToEwram(raw, &res);
+			RecordAiBattleThinkTelemetry(ext, &res);
 		} else if (busy) {
 			ZeroAiBattleResultInEwram(raw);
 			raw[0x00Eu] = POKE_AIB_STATUS_PENDING;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_PENDING;
 		} else {
 			ZeroAiBattleResultInEwram(raw);
 			raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+			ext->aiBattleTelemetry.errorCount++;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
 		}
 		ext->validPacketsReceived++;
 		return true;
@@ -5633,6 +5698,8 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 	default:
 		ZeroAiBattleResultInEwram(raw);
 		raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+		ext->aiBattleTelemetry.errorCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
 		ext->invalidPacketsRejected++;
 		return false;
 	}
@@ -23387,7 +23454,7 @@ static bool WrapBattleMsgLines(
  * battles so vanilla GBA teal textboxes never flash between messages.
  */
 static void DrawBattleMsgOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
-	if (!ext || ext->overlayActive) {
+	if (!ext || ext->overlayActive || !out720x480 || outStride < POKE_EXT_OUT_WIDTH) {
 		return;
 	}
 	if (ext->battleUiActive && ext->battleUiPacket.active

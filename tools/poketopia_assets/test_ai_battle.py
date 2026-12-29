@@ -4764,6 +4764,258 @@ int main(int argc, char** argv) {
     return 0 if failed == 0 else 1
 
 
+def verify_rom_eval(repo_root: Path, emerald_root: Path, assets_dir: Path) -> int:
+    """Verify real-ROM promotion gates, --promote safety, and 2-match ROM smoke."""
+    import os
+    import stat
+    import sys
+
+    sys.path.insert(0, str(repo_root / "tools" / "poketopia_assets"))
+    import eval_battle_ai_rom as rom_eval  # type: ignore[import-not-found]
+    import train_battle_ai_ga as ga  # type: ignore[import-not-found]
+
+    def _base_summary(**overrides: object) -> dict[str, object]:
+        d: dict[str, object] = {
+            "format": "singles",
+            "matchCount": 20,
+            "completedMatches": 20,
+            "npcWins": 12,
+            "npcWinRate": 0.60,
+            "avgNpcKoDiff": 0.50,
+            "avgTurns": 10.0,
+            "excessSwitchRate": 0.05,
+            "maxHptlElapsedMs": 2500,
+            "totalHptlThinks": 180,
+            "totalHptlTimeouts": 0,
+            "totalHptlErrors": 0,
+            "totalHptlFallbacks": 0,
+            "crashesOrHangs": 0,
+            "vanillaMaskOk": True,
+            "timerVerified": True,
+        }
+        d.update(overrides)
+        return d
+
+    # Gate 1/2/3 unit matrix.
+    base = _base_summary()
+    ok, reasons, gates = rom_eval.evaluate_promotion_gates(base, _base_summary(npcWinRate=0.65, avgNpcKoDiff=0.80))
+    if not ok or reasons or not all(gates.values()):
+        print(f"FAIL: expected promotion gate pass, got ok={ok} reasons={reasons} gates={gates}")
+        return 1
+
+    # Boundary: maxHptlElapsedMs == 55000 is allowed (<= 55000 and < 60000); 55001 / 60000 rejected.
+    ok_b, reasons_b, _ = rom_eval.evaluate_promotion_gates(base, _base_summary(maxHptlElapsedMs=55000))
+    if not ok_b:
+        print(f"FAIL: expected maxHptlElapsedMs=55000 to pass, got reasons={reasons_b}")
+        return 1
+
+    # Boundary: excessSwitchRate == baseline + 0.05 passes; + 0.06 fails.
+    ok_sw, reasons_sw, _ = rom_eval.evaluate_promotion_gates(base, _base_summary(excessSwitchRate=0.10))
+    if not ok_sw:
+        print(f"FAIL: expected excessSwitchRate=base+0.05 to pass, got reasons={reasons_sw}")
+        return 1
+
+    # verify_timer=False bypasses timerVerified check.
+    ok_nt, reasons_nt, _ = rom_eval.evaluate_promotion_gates(
+        base, _base_summary(timerVerified=False), verify_timer=False
+    )
+    if not ok_nt:
+        print(f"FAIL: expected verify_timer=False to bypass timer check, got reasons={reasons_nt}")
+        return 1
+
+    reject_cases = [
+        ("crash", _base_summary(crashesOrHangs=1), "gate1_runtime_ok"),
+        ("incomplete", _base_summary(completedMatches=19), "gate1_runtime_ok"),
+        ("hptl_error", _base_summary(totalHptlErrors=1), "gate1_runtime_ok"),
+        ("zero_thinks", _base_summary(totalHptlThinks=0), "gate1_runtime_ok"),
+        ("bad_vanilla_mask", _base_summary(vanillaMaskOk=False), "gate1_runtime_ok"),
+        ("timer_unverified", _base_summary(timerVerified=False), "gate1_runtime_ok"),
+        ("elapsed_over_55s", _base_summary(maxHptlElapsedMs=55001), "gate2_time_budget_ok"),
+        ("elapsed_60s", _base_summary(maxHptlElapsedMs=60000), "gate2_time_budget_ok"),
+        ("timeout_nonzero", _base_summary(totalHptlTimeouts=1), "gate2_time_budget_ok"),
+        ("lower_win_rate", _base_summary(npcWinRate=0.55), "gate3_perf_ok"),
+        ("tied_wr_worse_ko", _base_summary(npcWinRate=0.60, avgNpcKoDiff=0.40), "gate3_perf_ok"),
+        ("excess_switch_reg", _base_summary(excessSwitchRate=0.11), "gate3_perf_ok"),
+    ]
+    for name, cand, expected_gate in reject_cases:
+        ok_c, reasons_c, gates_c = rom_eval.evaluate_promotion_gates(base, cand, verify_timer=True)
+        if ok_c or gates_c[expected_gate] or not reasons_c:
+            print(f"FAIL: gate case {name!r} should reject via {expected_gate}, got ok={ok_c} gates={gates_c} reasons={reasons_c}")
+            return 1
+
+    # End-to-end --promote refusal and success checks using a temp stub evaluator.
+    with tempfile.TemporaryDirectory(prefix="poketopia_rom_eval_test_") as td:
+        td_path = Path(td)
+        src_assets = td_path / "src_assets"
+        bld_assets = td_path / "bld_assets"
+        cand_dir = td_path / "cand"
+        src_assets.mkdir()
+        bld_assets.mkdir()
+        cand_dir.mkdir()
+        fake_rom = td_path / "dummy.gba"
+        fake_rom.write_bytes(b"ROM")
+
+        base_s_text = (repo_root / "tools" / "poketopia_assets" / "battle_weights_singles.tsv").read_text(encoding="utf-8")
+        base_d_text = (repo_root / "tools" / "poketopia_assets" / "battle_weights_doubles.tsv").read_text(encoding="utf-8")
+        (src_assets / "battle_weights_singles.tsv").write_text(base_s_text, encoding="utf-8")
+        (src_assets / "battle_weights_doubles.tsv").write_text(base_d_text, encoding="utf-8")
+        (bld_assets / "battle_weights_singles.tsv").write_text(base_s_text, encoding="utf-8")
+        (bld_assets / "battle_weights_doubles.tsv").write_text(base_d_text, encoding="utf-8")
+
+        base_sw = ga.load_weights_tsv(src_assets / "battle_weights_singles.tsv")
+        cand_sw = dict(base_sw)
+        cand_sw["ko_value"] = min(2000, cand_sw["ko_value"] + 25)
+        cand_s_path = cand_dir / "best_singles.tsv"
+        ga.write_weights_tsv(cand_s_path, cand_sw, "singles", 1, 100.0, 42)
+        cand_s_text = cand_s_path.read_text(encoding="utf-8")
+
+        stub_bin = td_path / "stub_rom_eval.py"
+        stub_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "fmt = args[args.index('--format') + 1]\n"
+            "ws = args[args.index('--weights-singles') + 1] if '--weights-singles' in args else ''\n"
+            "mode = os.environ.get('STUB_MODE', 'pass')\n"
+            "is_cand = 'best_singles' in ws\n"
+            "wr = 0.70 if (is_cand and mode == 'pass') else (0.40 if is_cand else 0.60)\n"
+            "print(json.dumps({\n"
+            "  'format': fmt, 'matchCount': 2, 'completedMatches': 2,\n"
+            "  'npcWins': int(round(wr * 2)), 'npcWinRate': wr, 'avgNpcKoDiff': 0.5,\n"
+            "  'avgTurns': 8.0, 'excessSwitchRate': 0.0, 'maxHptlElapsedMs': 1500,\n"
+            "  'totalHptlThinks': 16, 'totalHptlTimeouts': 0, 'totalHptlErrors': 0,\n"
+            "  'totalHptlFallbacks': 0, 'crashesOrHangs': 0,\n"
+            "  'vanillaMaskOk': True, 'timerVerified': True, 'matches': []\n"
+            "}))\n",
+            encoding="utf-8",
+        )
+        stub_bin.chmod(stub_bin.stat().st_mode | stat.S_IEXEC)
+
+        # Fail mode: must exit non-zero and NOT touch source/build TSVs.
+        env_fail = dict(os.environ, STUB_MODE="fail")
+        proc_fail = subprocess.run(
+            [
+                sys.executable,
+                str(repo_root / "tools" / "poketopia_assets" / "eval_battle_ai_rom.py"),
+                "--rom", str(fake_rom),
+                "--assets", str(bld_assets),
+                "--source-assets", str(src_assets),
+                "--baseline-singles", str(src_assets / "battle_weights_singles.tsv"),
+                "--candidate-singles", str(cand_s_path),
+                "--format", "singles",
+                "--matches", "2",
+                "--eval-bin", str(stub_bin),
+                "--report-out", str(td_path / "fail_report.json"),
+                "--promote",
+            ],
+            env=env_fail,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_fail.returncode == 0:
+            print("FAIL: --promote must exit non-zero when a gate fails")
+            return 1
+        if (src_assets / "battle_weights_singles.tsv").read_text(encoding="utf-8") != base_s_text:
+            print("FAIL: --promote mutated source singles TSV on gate failure")
+            return 1
+        if (bld_assets / "battle_weights_singles.tsv").read_text(encoding="utf-8") != base_s_text:
+            print("FAIL: --promote mutated build singles TSV on gate failure")
+            return 1
+
+        # Pass mode: must exit 0 and atomically update both source and build TSVs.
+        env_pass = dict(os.environ, STUB_MODE="pass")
+        proc_pass = subprocess.run(
+            [
+                sys.executable,
+                str(repo_root / "tools" / "poketopia_assets" / "eval_battle_ai_rom.py"),
+                "--rom", str(fake_rom),
+                "--assets", str(bld_assets),
+                "--source-assets", str(src_assets),
+                "--baseline-singles", str(src_assets / "battle_weights_singles.tsv"),
+                "--candidate-singles", str(cand_s_path),
+                "--format", "singles",
+                "--matches", "2",
+                "--eval-bin", str(stub_bin),
+                "--report-out", str(td_path / "pass_report.json"),
+                "--promote",
+            ],
+            env=env_pass,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_pass.returncode != 0:
+            print(f"FAIL: --promote pass case failed (rc={proc_pass.returncode}):\n{proc_pass.stdout}\n{proc_pass.stderr}")
+            return 1
+        if (src_assets / "battle_weights_singles.tsv").read_text(encoding="utf-8") != cand_s_text:
+            print("FAIL: --promote did not update source singles TSV on pass")
+            return 1
+        if (bld_assets / "battle_weights_singles.tsv").read_text(encoding="utf-8") != cand_s_text:
+            print("FAIL: --promote did not update build singles TSV on pass")
+            return 1
+
+        # Invalid negative weight TSV must be rejected before overwriting.
+        bad_cand = cand_dir / "bad_singles.tsv"
+        bad_cand.write_text(cand_s_text.replace("ko_value\t", "ko_value\t-"), encoding="utf-8")
+        try:
+            rom_eval.promote_weights(bad_cand, "singles", src_assets, bld_assets, cli_bin=repo_root / "build" / "poketopia_battle_cli")
+            print("FAIL: promote_weights accepted negative weight TSV")
+            return 1
+        except ValueError:
+            pass
+
+    # Live 2-match real-ROM smoke test (Singles & Doubles) when pokeemerald.gba is present.
+    rom_path = emerald_root / "pokeemerald.gba"
+    if not rom_path.is_file():
+        print(f"SKIP: real-ROM smoke skipped (ROM not found at {rom_path})")
+        print("OK: rom-eval unit checks passed")
+        return 0
+
+    eval_bin = rom_eval.ensure_rom_eval_bin(repo_root, repo_root / "build" / "poketopia_rom_eval")
+    for fmt in ("singles", "doubles"):
+        proc = subprocess.run(
+            [
+                str(eval_bin),
+                "--rom", str(rom_path),
+                "--assets", str(assets_dir),
+                "--format", fmt,
+                "--matches", "2",
+                "--seed", "42",
+                "--verify-timer",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=240,
+            check=False,
+        )
+        if proc.returncode != 0:
+            print(f"FAIL: real-ROM smoke ({fmt}) exited {proc.returncode}:\n{proc.stderr}\n{proc.stdout}")
+            return 1
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        if (
+            data.get("crashesOrHangs") != 0
+            or data.get("completedMatches") != 2
+            or data.get("totalHptlThinks", 0) <= 0
+            or data.get("totalHptlErrors") != 0
+            or data.get("totalHptlTimeouts") != 0
+            or data.get("maxHptlElapsedMs", 999999) >= 55000
+            or data.get("vanillaMaskOk") is not True
+            or data.get("timerVerified") is not True
+        ):
+            print(f"FAIL: real-ROM smoke ({fmt}) assertions failed: {json.dumps(data, indent=2)}")
+            return 1
+        print(
+            f"  [rom-smoke:{fmt}] completed={data['completedMatches']}/{data['matchCount']} "
+            f"npcWins={data['npcWins']} thinks={data['totalHptlThinks']} "
+            f"maxMs={data['maxHptlElapsedMs']} vanilla={data['vanillaMaskOk']} "
+            f"timer={data['timerVerified']}"
+        )
+
+    print("OK: rom-eval unit checks + real-ROM smoke passed")
+    return 0
+
+
 def main() -> int:
     """CLI entrypoint for Poketopia battle AI verification."""
     repo_root = Path(__file__).resolve().parents[2]
@@ -4809,6 +5061,11 @@ def main() -> int:
         action="store_true",
         help="Verify only CLI self-play arena and GA trainer smoke invariants.",
     )
+    parser.add_argument(
+        "--rom-eval-only",
+        action="store_true",
+        help="Verify only real-ROM promotion gates, --promote safety, and 2-match ROM smoke.",
+    )
     args = parser.parse_args()
 
     if args.meta_only:
@@ -4821,6 +5078,8 @@ def main() -> int:
         return verify_search(repo_root, args.emerald.resolve(), args.assets.resolve())
     if args.ga_only:
         return verify_ga(repo_root, args.assets.resolve())
+    if args.rom_eval_only:
+        return verify_rom_eval(repo_root, args.emerald.resolve(), args.assets.resolve())
     rc = verify_meta(args.emerald.resolve(), args.assets.resolve())
     if rc != 0:
         return rc
@@ -4833,7 +5092,10 @@ def main() -> int:
     rc = verify_search(repo_root, args.emerald.resolve(), args.assets.resolve())
     if rc != 0:
         return rc
-    return verify_ga(repo_root, args.assets.resolve())
+    rc = verify_ga(repo_root, args.assets.resolve())
+    if rc != 0:
+        return rc
+    return verify_rom_eval(repo_root, args.emerald.resolve(), args.assets.resolve())
 
 
 if __name__ == "__main__":

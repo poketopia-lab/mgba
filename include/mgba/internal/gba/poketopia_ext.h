@@ -2621,6 +2621,26 @@ static_assert(sizeof(struct PoketopiaAiBattlePacket) == 464, "PoketopiaAiBattleP
 static_assert(offsetof(struct PoketopiaAiBattlePacket, payload) == 0x010, "HPTL payload offset must match ROM (0x010)");
 static_assert(offsetof(struct PoketopiaAiBattlePacket, outDecisions) == 0x1A0, "HPTL outDecisions offset must match ROM (0x1A0)");
 
+/*
+ * Lightweight live telemetry aggregated from HPTL (0x0016) RPC traffic for
+ * headless real-ROM validation and diagnostics.
+ * Reset via GBAPoketopiaExtResetBattleTelemetry(), GBAPoketopiaInit(), or GBAPoketopiaReset().
+ */
+struct PoketopiaAiBattleTelemetry {
+	uint32_t initCount;
+	uint32_t syncSelfCount;
+	uint32_t observeCount;
+	uint32_t thinkCount;
+	uint32_t timeoutCount;
+	uint32_t fallbackCount;
+	uint32_t errorCount;
+	uint32_t switchDecisionCount;
+	uint32_t totalDecisionCount;
+	uint16_t maxElapsedMs;
+	uint16_t lastTurnNumber;
+	uint8_t lastStatus;
+};
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -2687,6 +2707,7 @@ struct GBAPoketopiaExt {
 	/* HPTL battle AI host config and lazy async worker thread state. */
 	bool headlessSyncMode;
 	struct PoketopiaAiBattleWorker* aiBattleWorker;
+	struct PoketopiaAiBattleTelemetry aiBattleTelemetry;
 	float hudDispHp[4];
 	float hudTrailHp[4];
 	uint8_t hudTrailHold[4];
@@ -2727,6 +2748,12 @@ void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext);
  * Safe to call with ext == NULL (no-op). Preserved across GBAPoketopiaReset.
  */
 void GBAPoketopiaExtSetHeadlessSyncMode(struct GBAPoketopiaExt* ext, bool enabled);
+
+/*
+ * Zeroes ext->aiBattleTelemetry counters without disturbing active sessions,
+ * cached databases, or weight paths. Safe to call with ext == NULL (no-op).
+ */
+void GBAPoketopiaExtResetBattleTelemetry(struct GBAPoketopiaExt* ext);
 
 /*
  * Atomically validates and reloads Singles and/or Doubles 38-key battle AI
