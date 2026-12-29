@@ -2729,14 +2729,15 @@ void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext);
 void GBAPoketopiaExtSetHeadlessSyncMode(struct GBAPoketopiaExt* ext, bool enabled);
 
 /*
- * Atomically reloads Singles and/or Doubles 38-key battle AI weight TSVs into
- * ext->aiBattleDb after cancelling any in-flight HPTL worker job.
- * Passing NULL for a path leaves that format's weights untouched (and records
- * any valid path for subsequent lazy DB initialization).
+ * Atomically validates and reloads Singles and/or Doubles 38-key battle AI
+ * weight TSVs after cancelling any in-flight HPTL worker job.
+ * May be called before assets/DB are initialized: valid paths are recorded and
+ * applied lazily when EnsureAiBattleDb() loads the database without locking
+ * initialization state. Passing NULL for a path leaves that format unchanged.
  *
  * Returns:
- *   true when every non-NULL path parsed cleanly; false on NULL ext, missing
- *   database, or malformed TSV (existing weights remain unchanged).
+ *   true when every non-NULL path parses cleanly; false on NULL ext or
+ *   missing/malformed TSV (existing weights and saved paths remain unchanged).
  */
 bool GBAPoketopiaExtReloadBattleWeights(
 	struct GBAPoketopiaExt* ext,

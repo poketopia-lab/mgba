@@ -3496,13 +3496,14 @@ int main(int argc, char** argv) {{
     struct PoketopiaAiBattlePacket pkt;
     uint32_t seq = 1u;
 
-    /* OP_INIT (Singles) */
+    /* OP_INIT (Singles) with explicit ROM allowedGimmickMask (Mega/Z/Dmax/Tera = bits 1,3,4,5) */
     InitPkt(&pkt, POKE_AIB_OP_INIT, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
     pkt.payload.init.battleSeed = 12345u;
     pkt.payload.init.format = POKE_AI_FORMAT_SINGLES;
     pkt.payload.init.selfCount = 2u;
     pkt.payload.init.oppCount = 1u;
     pkt.payload.init.actingSide = 1u;
+    pkt.payload.init.allowedGimmickMask = (uint8_t)((1u << 1) | (1u << 3) | (1u << 4) | (1u << 5));
     pkt.payload.init.poolId = POKE_AIB_POOL_ID_UNKNOWN;
     pkt.payload.init.oppSpecies[0] = {SP_HEATRAN};
     pkt.payload.init.oppLevel[0] = 50u;
@@ -3711,6 +3712,511 @@ int main(int argc, char** argv) {{
                 check("host_hptl_libmgba_e2e", run.returncode == 0, run.stderr.strip())
     except Exception as exc:
         check("host_hptl_libmgba_e2e", False, str(exc))
+
+    # 15. Regression (Critical #1): Strict ROM allowedGimmickMask bit gating (no fallback, UltraBurst != Dynamax, Mega-move & UltraBurst supported).
+    allowed_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+#include <string.h>
+
+static void SetThinkHeader(uint8_t pkt[464], uint16_t turn, uint16_t budgetMs, uint8_t activeMask) {{
+    memset(pkt, 0, 464);
+    pkt[0x010] = (uint8_t)(turn & 0xFFu); pkt[0x011] = (uint8_t)(turn >> 8);
+    pkt[0x012] = (uint8_t)(budgetMs & 0xFFu); pkt[0x013] = (uint8_t)(budgetMs >> 8);
+    pkt[0x015] = activeMask;
+    pkt[0x016] = 0x01u;
+    pkt[0x0EC] = 0x01u;
+}}
+
+static void SetActive(uint8_t pkt[464], uint8_t pos, uint16_t sp, uint8_t pslot, uint16_t curHp, uint16_t maxHp, uint8_t hpScaled, uint8_t hpPct) {{
+    uint8_t* ap = pkt + 0x028u + pos * 48u;
+    ap[0] = (uint8_t)(sp & 0xFFu); ap[1] = (uint8_t)(sp >> 8);
+    ap[8] = (uint8_t)(curHp & 0xFFu); ap[9] = (uint8_t)(curHp >> 8);
+    ap[10] = (uint8_t)(maxHp & 0xFFu); ap[11] = (uint8_t)(maxHp >> 8);
+    ap[0x23] = pslot;
+    ap[0x24] = hpPct;
+    ap[0x2B] = hpScaled;
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 4;
+
+    struct PoketopiaAiBattleInitReq ireq;
+    memset(&ireq, 0, sizeof(ireq));
+    ireq.format = POKE_AI_FORMAT_SINGLES;
+    ireq.selfCount = 1; ireq.oppCount = 1; ireq.actingSide = 1; ireq.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    ireq.oppSpecies[0] = {SP_FERROTHORN}; ireq.oppLevel[0] = 50; ireq.oppType1[0] = {T_GRASS}; ireq.oppType2[0] = {T_STEEL};
+
+    /* 15a: allowedGimmickMask == 0 must disable ALL gimmicks even with Firium Z + Tera Fire. */
+    struct PoketopiaAiBattleSession sess;
+    ireq.allowedGimmickMask = 0u;
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+    struct PoketopiaAiBattleSelfSlot self0;
+    memset(&self0, 0, sizeof(self0));
+    self0.species = {SP_HEATRAN}; self0.item = {IT_FIRIUM_Z}; self0.ability = {AB_FLASH_FIRE};
+    self0.moves[0] = {MV_FLAMETHROWER}; self0.moves[1] = {MV_SPLASH};
+    self0.pp[0] = 10; self0.pp[1] = 10;
+    self0.curHp = 198; self0.maxHp = 198; self0.level = 50; self0.teraType = {T_FIRE};
+    self0.stats[0] = 99; self0.stats[1] = 126; self0.stats[2] = 200; self0.stats[3] = 126; self0.stats[4] = 140;
+    PoketopiaAiBattleSessionSyncSelf(&sess, 0, 1, &self0);
+
+    uint8_t pkt[464];
+    SetThinkHeader(pkt, 0, 500, 0x03u);
+    SetActive(pkt, 0, {SP_FERROTHORN}, 0, 30, 100, 1, 30);
+    SetActive(pkt, 1, {SP_HEATRAN}, 0, 198, 198, 0, 100);
+    struct PoketopiaAiBattleThinkReq req;
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) {{
+        fprintf(stderr, "BuildThinkReqFromPacket failed\\n"); return 10;
+    }}
+    if (req.baseState.party[0][0].canGimmickMask != 0u) {{
+        fprintf(stderr, "allowed=0 leaked self canGimmickMask=0x%x\\n", req.baseState.party[0][0].canGimmickMask);
+        return 11;
+    }}
+    if (req.baseState.party[1][0].canGimmickMask != 0u) {{
+        fprintf(stderr, "allowed=0 leaked opp canGimmickMask=0x%x\\n", req.baseState.party[1][0].canGimmickMask);
+        return 12;
+    }}
+
+    /* 15b: UltraBurst-only (1u << 2) must NOT enable Dynamax! */
+    ireq.allowedGimmickMask = (uint8_t)(1u << POKE_AIB_ROM_GIMMICK_ULTRA_BURST);
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+    PoketopiaAiBattleSessionSyncSelf(&sess, 0, 1, &self0);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 13;
+    if ((req.baseState.party[0][0].canGimmickMask & POKE_AIB_GIMMICK_DYNAMAX) != 0u) {{
+        fprintf(stderr, "UltraBurst bit falsely enabled Dynamax: 0x%x\\n", req.baseState.party[0][0].canGimmickMask);
+        return 14;
+    }}
+    if (req.baseState.party[0][0].canGimmickMask != 0u) {{
+        fprintf(stderr, "Heatran gained unexpected gimmick under UltraBurst-only: 0x%x\\n", req.baseState.party[0][0].canGimmickMask);
+        return 15;
+    }}
+
+    /* 15c: Mega bit (1u << 1) enables POKE_AI_FORM_MEGA_MOVE (Rayquaza 384 + Dragon Ascent 620). */
+    ireq.allowedGimmickMask = (uint8_t)(1u << POKE_AIB_ROM_GIMMICK_MEGA);
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+    memset(&self0, 0, sizeof(self0));
+    self0.species = 384; self0.item = 0; self0.moves[0] = 620; self0.pp[0] = 10;
+    self0.curHp = 180; self0.maxHp = 180; self0.level = 50;
+    self0.stats[0] = 180; self0.stats[1] = 110; self0.stats[2] = 170; self0.stats[3] = 110; self0.stats[4] = 140;
+    PoketopiaAiBattleSessionSyncSelf(&sess, 0, 1, &self0);
+    SetActive(pkt, 1, 384, 0, 180, 180, 0, 100);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 16;
+    if ((req.baseState.party[0][0].canGimmickMask & POKE_AIB_GIMMICK_MEGA) == 0u) {{
+        fprintf(stderr, "Rayquaza+Dragon Ascent missing MEGA flag: 0x%x\\n", req.baseState.party[0][0].canGimmickMask);
+        return 17;
+    }}
+
+    /* 15d: UltraBurst bit (1u << 2) enables Necrozma Dusk Mane (1207) + Ultranecrozium Z (391). */
+    ireq.allowedGimmickMask = (uint8_t)(1u << POKE_AIB_ROM_GIMMICK_ULTRA_BURST);
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+    memset(&self0, 0, sizeof(self0));
+    self0.species = 1207; self0.item = 391; self0.moves[0] = {MV_TACKLE}; self0.pp[0] = 10;
+    self0.curHp = 180; self0.maxHp = 180; self0.level = 50;
+    self0.stats[0] = 180; self0.stats[1] = 140; self0.stats[2] = 130; self0.stats[3] = 120; self0.stats[4] = 110;
+    PoketopiaAiBattleSessionSyncSelf(&sess, 0, 1, &self0);
+    SetActive(pkt, 1, 1207, 0, 180, 180, 0, 100);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 18;
+    if ((req.baseState.party[0][0].canGimmickMask & POKE_AIB_GIMMICK_ULTRA_BURST) == 0u) {{
+        fprintf(stderr, "Necrozma+Ultranecrozium Z missing ULTRA_BURST flag: 0x%x\\n", req.baseState.party[0][0].canGimmickMask);
+        return 19;
+    }}
+
+    /* 15e: Dynamax bit (1u << 4) DOES enable Dynamax. */
+    ireq.allowedGimmickMask = (uint8_t)(1u << POKE_AIB_ROM_GIMMICK_DYNAMAX);
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+    PoketopiaAiBattleSessionSyncSelf(&sess, 0, 1, &self0);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 20;
+    if (req.baseState.party[0][0].canGimmickMask != POKE_AIB_GIMMICK_DYNAMAX) {{
+        fprintf(stderr, "Expected DYNAMAX only, got 0x%x\\n", req.baseState.party[0][0].canGimmickMask);
+        return 21;
+    }}
+
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "allowed_mask_reg.c"
+            bpath = Path(td) / "allowed_mask_reg"
+            cpath.write_text(allowed_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(cpath), "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("allowed_gimmick_mask_strict_rom_bits", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=10, check=False)
+                check("allowed_gimmick_mask_strict_rom_bits", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("allowed_gimmick_mask_strict_rom_bits", False, str(exc))
+
+    # 16. Regression (Important #2): Packet turnsOnField tracks across turns and disables stale Fake Out without fresh switch-in.
+    turns_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+#include <string.h>
+
+static void SetThinkDoubles(uint8_t pkt[464], uint16_t turn, uint8_t incinSlot, uint8_t oppAliveSlot) {{
+    memset(pkt, 0, 464);
+    pkt[0x010] = (uint8_t)(turn & 0xFFu); pkt[0x011] = (uint8_t)(turn >> 8);
+    pkt[0x012] = 0xE8u; pkt[0x013] = 0x03u; /* 1000 ms */
+    pkt[0x015] = 0x0Fu; /* all 4 active */
+    pkt[0x016] = 0x03u;
+    pkt[0x0EC] = 0x03u;
+    uint8_t* p0 = pkt + 0x028u;
+    p0[0] = (uint8_t)({SP_INCINEROAR} & 0xFFu); p0[1] = (uint8_t)({SP_INCINEROAR} >> 8);
+    p0[8] = 100; p0[10] = 100; p0[0x23] = incinSlot; p0[0x24] = 100; p0[0x2B] = 1;
+    uint8_t* p2 = pkt + 0x028u + 2 * 48u;
+    p2[0] = (uint8_t)({SP_FLUTTER_MANE} & 0xFFu); p2[1] = (uint8_t)({SP_FLUTTER_MANE} >> 8);
+    p2[8] = 100; p2[10] = 100; p2[0x23] = oppAliveSlot; p2[0x24] = 100; p2[0x2B] = 1;
+    uint8_t* p1 = pkt + 0x028u + 1 * 48u;
+    p1[0] = (uint8_t)({SP_LUCARIO} & 0xFFu); p1[1] = (uint8_t)({SP_LUCARIO} >> 8);
+    p1[8] = 145; p1[10] = 145; p1[0x23] = 0; p1[0x24] = 100; p1[0x2B] = 0;
+    uint8_t* p3 = pkt + 0x028u + 3 * 48u;
+    p3[0] = (uint8_t)({SP_RILLABOOM} & 0xFFu); p3[1] = (uint8_t)({SP_RILLABOOM} >> 8);
+    p3[8] = 195; p3[10] = 195; p3[0x23] = 1; p3[0x24] = 100; p3[0x2B] = 0;
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 4;
+
+    struct PoketopiaAiBattleInitReq ireq;
+    memset(&ireq, 0, sizeof(ireq));
+    ireq.format = POKE_AI_FORMAT_DOUBLES;
+    ireq.selfCount = 2; ireq.oppCount = 2; ireq.actingSide = 1; ireq.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    ireq.oppSpecies[0] = {SP_INCINEROAR}; ireq.oppLevel[0] = 50; ireq.oppType1[0] = {T_FIRE}; ireq.oppType2[0] = {T_DARK};
+    ireq.oppSpecies[1] = {SP_FLUTTER_MANE}; ireq.oppLevel[1] = 50; ireq.oppType1[1] = {T_GHOST}; ireq.oppType2[1] = {T_FAIRY};
+    struct PoketopiaAiBattleSession sess;
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+
+    struct PoketopiaAiBattleSelfSlot s[2];
+    memset(s, 0, sizeof(s));
+    s[0].species = {SP_LUCARIO}; s[0].moves[0] = {MV_AURA_SPHERE}; s[0].moves[1] = {MV_PROTECT}; s[0].pp[0] = 10; s[0].pp[1] = 10;
+    s[0].curHp = 145; s[0].maxHp = 145; s[0].level = 50;
+    s[0].stats[0] = 130; s[0].stats[1] = 90; s[0].stats[2] = 167; s[0].stats[3] = 90; s[0].stats[4] = 156;
+    s[1].species = {SP_RILLABOOM}; s[1].moves[0] = {MV_WOOD_HAMMER}; s[1].pp[0] = 10;
+    s[1].curHp = 195; s[1].maxHp = 195; s[1].level = 50;
+    s[1].stats[0] = 175; s[1].stats[1] = 110; s[1].stats[2] = 72; s[1].stats[3] = 90; s[1].stats[4] = 105;
+    PoketopiaAiBattleSessionSyncSelf(&sess, 0, 2, s);
+
+    uint8_t pkt[464];
+    struct PoketopiaAiBattleThinkReq req;
+    SetThinkDoubles(pkt, 0, 0, 1);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 10;
+    if (req.baseState.party[1][0].turnsOnField != 0u || req.baseState.party[0][0].turnsOnField != 0u) {{
+        fprintf(stderr, "turn 0 expected turnsOnField=0, got opp=%u self=%u\\n",
+                req.baseState.party[1][0].turnsOnField, req.baseState.party[0][0].turnsOnField);
+        return 11;
+    }}
+    PoketopiaAiBattleSessionRecordThinkState(&sess, (const struct PoketopiaAiBattlePacket*)pkt);
+
+    SetThinkDoubles(pkt, 2, 0, 1);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 12;
+    if (req.baseState.party[1][0].turnsOnField < 1u || req.baseState.party[0][0].turnsOnField < 1u) {{
+        fprintf(stderr, "turn 2 expected turnsOnField>=1, got opp=%u self=%u\\n",
+                req.baseState.party[1][0].turnsOnField, req.baseState.party[0][0].turnsOnField);
+        return 13;
+    }}
+    PoketopiaAiBattleSessionRecordThinkState(&sess, (const struct PoketopiaAiBattlePacket*)pkt);
+
+    struct PoketopiaAiBattleObsEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.eventSeq = 10; ev.eventType = POKE_AIB_EVT_SWITCH_IN; ev.battler = 0; ev.partySlot = 0; ev.arg0 = {SP_INCINEROAR};
+    PoketopiaAiBattleSessionObserve(&sess, &ev);
+    SetThinkDoubles(pkt, 3, 0, 1);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 14;
+    if (req.baseState.party[1][0].turnsOnField != 0u) {{
+        fprintf(stderr, "post-switch expected opp turnsOnField=0, got %u\\n", req.baseState.party[1][0].turnsOnField);
+        return 15;
+    }}
+    if (req.baseState.party[0][0].turnsOnField < 2u) {{
+        fprintf(stderr, "self stayed in expected turnsOnField>=2, got %u\\n", req.baseState.party[0][0].turnsOnField);
+        return 16;
+    }}
+
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+    PoketopiaAiBattleSessionSyncSelf(&sess, 0, 2, s);
+    SetThinkDoubles(pkt, 2, 0, 1);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 17;
+    if (req.baseState.party[1][0].turnsOnField < 1u) {{
+        fprintf(stderr, "cold turn 2 expected opp turnsOnField>=1, got %u\\n", req.baseState.party[1][0].turnsOnField);
+        return 18;
+    }}
+
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "turns_reg.c"
+            bpath = Path(td) / "turns_reg"
+            cpath.write_text(turns_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(cpath), "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("packet_turns_on_field_disables_stale_fakeout", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=10, check=False)
+                check("packet_turns_on_field_disables_stale_fakeout", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("packet_turns_on_field_disables_stale_fakeout", False, str(exc))
+
+    # 17. Regression (Important #3): Active Dynamax turns/HP scaling and SearchBuildPimcWorlds preservation.
+    dmax_pimc_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include "{str(mgba_root / 'src' / 'gba' / 'poketopia_ai_battle.c')}"
+#include <stdio.h>
+
+static void SetDmaxPkt(uint8_t pkt[464], uint16_t turn, uint8_t hpPct) {{
+    memset(pkt, 0, 464);
+    pkt[0x010] = (uint8_t)(turn & 0xFFu); pkt[0x011] = (uint8_t)(turn >> 8);
+    pkt[0x012] = 0xE8u; pkt[0x013] = 0x03u;
+    pkt[0x015] = 0x03u;
+    pkt[0x016] = 0x01u;
+    pkt[0x0EC] = 0x01u;
+    uint8_t* p0 = pkt + 0x028u;
+    p0[0] = (uint8_t)({SP_GARCHOMP} & 0xFFu); p0[1] = (uint8_t)({SP_GARCHOMP} >> 8);
+    p0[8] = hpPct; p0[10] = 100; p0[0x23] = 0; p0[0x24] = hpPct;
+    p0[0x25] = POKE_AIB_ROM_GIMMICK_DYNAMAX;
+    p0[0x2B] = 1;
+    uint8_t* p1 = pkt + 0x028u + 48u;
+    p1[0] = (uint8_t)({SP_HEATRAN} & 0xFFu); p1[1] = (uint8_t)({SP_HEATRAN} >> 8);
+    p1[8] = 198; p1[10] = 198; p1[0x23] = 0; p1[0x24] = 100;
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 4;
+
+    struct PoketopiaAiBattleInitReq ireq;
+    memset(&ireq, 0, sizeof(ireq));
+    ireq.format = POKE_AI_FORMAT_SINGLES;
+    ireq.selfCount = 1; ireq.oppCount = 1; ireq.actingSide = 1;
+    ireq.allowedGimmickMask = (uint8_t)((1u << POKE_AIB_ROM_GIMMICK_DYNAMAX) | (1u << POKE_AIB_ROM_GIMMICK_TERA));
+    ireq.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    ireq.oppSpecies[0] = {SP_GARCHOMP}; ireq.oppLevel[0] = 50; ireq.oppType1[0] = {T_DRAGON}; ireq.oppType2[0] = {T_GROUND};
+    struct PoketopiaAiBattleSession sess;
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+    if (sess.opp[0].hypCount < 2u) {{
+        sess.opp[0].hypCount = 2u;
+        sess.opp[0].hyps[1] = sess.opp[0].hyps[0];
+        sess.opp[0].hyps[0].posteriorPermille = 500u;
+        sess.opp[0].hyps[1].posteriorPermille = 500u;
+    }}
+    for (uint8_t h = 0u; h < sess.opp[0].hypCount; ++h) {{
+        sess.opp[0].hyps[h].gimmickFlags = (uint8_t)(POKE_AIB_GIMMICK_MEGA | POKE_AIB_GIMMICK_DYNAMAX | POKE_AIB_GIMMICK_TERA);
+    }}
+
+    struct PoketopiaAiBattleSelfSlot s0;
+    memset(&s0, 0, sizeof(s0));
+    s0.species = {SP_HEATRAN}; s0.moves[0] = {MV_FLAMETHROWER}; s0.pp[0] = 10;
+    s0.curHp = 198; s0.maxHp = 198; s0.level = 50;
+    s0.stats[0] = 99; s0.stats[1] = 126; s0.stats[2] = 180; s0.stats[3] = 126; s0.stats[4] = 97;
+    PoketopiaAiBattleSessionSyncSelf(&sess, 0, 1, &s0);
+
+    uint8_t pkt[464];
+    SetDmaxPkt(pkt, 1, 50);
+    struct PoketopiaAiBattleThinkReq req;
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 10;
+    struct PoketopiaSimMon* om = &req.baseState.party[1][0];
+    if (om->dynamaxTurns != 2u || om->baseMaxHp == 0u || om->maxHp != om->baseMaxHp * 2u || om->curHp != om->baseMaxHp) {{
+        fprintf(stderr, "Dmax fallback fail turns=%u base=%u max=%u cur=%u\\n",
+                om->dynamaxTurns, om->baseMaxHp, om->maxHp, om->curHp);
+        return 11;
+    }}
+
+    struct SearchPimcWorld worlds[SEARCH_MAX_PIMC_WORLDS];
+    uint8_t wc = SearchBuildPimcWorlds(&bdb, &sess, &req, 1000u, worlds);
+    if (wc < 2u) {{ fprintf(stderr, "expected >=2 PIMC worlds, got %u\\n", wc); return 12; }}
+    for (uint8_t k = 1u; k < wc; ++k) {{
+        const struct PoketopiaSimMon* wm = &worlds[k].st.party[1][0];
+        if (wm->baseMaxHp == 0u || wm->maxHp != wm->baseMaxHp * 2u || wm->dynamaxTurns != 2u) {{
+            fprintf(stderr, "world %u lost Dmax scaling/turns: turns=%u base=%u max=%u\\n",
+                    k, wm->dynamaxTurns, wm->baseMaxHp, wm->maxHp);
+            return 13;
+        }}
+        if ((wm->canGimmickMask & POKE_AIB_GIMMICK_MEGA) != 0u) {{
+            fprintf(stderr, "world %u leaked disallowed MEGA canGimmickMask=0x%x\\n", k, wm->canGimmickMask);
+            return 14;
+        }}
+        if ((wm->canGimmickMask & POKE_AIB_GIMMICK_DYNAMAX) == 0u) {{
+            fprintf(stderr, "world %u missing allowed DYNAMAX canGimmickMask=0x%x\\n", k, wm->canGimmickMask);
+            return 15;
+        }}
+    }}
+
+    struct PoketopiaAiBattleObsEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.eventSeq = 1; ev.eventType = POKE_AIB_EVT_GIMMICK_USED; ev.battler = 0; ev.partySlot = 0;
+    ev.arg0 = POKE_AIB_ROM_GIMMICK_DYNAMAX;
+    PoketopiaAiBattleSessionObserve(&sess, &ev);
+    SetDmaxPkt(pkt, 0, 100);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 16;
+    if (req.baseState.party[1][0].dynamaxTurns != 3u) {{
+        fprintf(stderr, "turn 0 Dmax expected 3, got %u\\n", req.baseState.party[1][0].dynamaxTurns);
+        return 17;
+    }}
+    PoketopiaAiBattleSessionRecordThinkState(&sess, (const struct PoketopiaAiBattlePacket*)pkt);
+    SetDmaxPkt(pkt, 1, 100);
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 18;
+    if (req.baseState.party[1][0].dynamaxTurns != 2u) {{
+        fprintf(stderr, "turn 1 Dmax expected 2, got %u\\n", req.baseState.party[1][0].dynamaxTurns);
+        return 19;
+    }}
+
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "dmax_pimc_reg.c"
+            bpath = Path(td) / "dmax_pimc_reg"
+            cpath.write_text(dmax_pimc_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(cpath), "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("packet_dynamax_turns_hp_and_pimc_preservation", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=10, check=False)
+                check("packet_dynamax_turns_hp_and_pimc_preservation", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("packet_dynamax_turns_hp_and_pimc_preservation", False, str(exc))
+
+    # 18. Regression (Important #4): ReloadBattleWeights works before assets are configured & bad env weight warns on stderr.
+    reload_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/memory.h>
+#include <mgba/internal/gba/poketopia_ext.h>
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void SendHptl(struct GBA* gba, uint32_t ewramAddr, struct PoketopiaAiBattlePacket* pkt) {{
+    uint32_t off = ewramAddr - GBA_BASE_EWRAM;
+    memcpy((uint8_t*)gba->memory.wram + off, pkt, sizeof(*pkt));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_PTR_LO, (uint16_t)(ewramAddr & 0xFFFFu));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_PTR_HI, (uint16_t)(ewramAddr >> 16));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_CTRL, POKE_EXT_CMD_AI_BATTLE_V1);
+    memcpy(pkt, (uint8_t*)gba->memory.wram + off, sizeof(*pkt));
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    char wsPath[512];
+    snprintf(wsPath, sizeof(wsPath), "%s/battle_weights_singles.tsv", argv[1]);
+
+    /* 18a: Call reload BEFORE POKE_HD_ASSETS exists (isolated cwd / bad env). */
+    unsetenv("POKE_HD_ASSETS");
+    setenv("POKETOPIA_AI_WEIGHTS_SINGLES", "/nonexistent/startup_bad.tsv", 1);
+    struct GBA* gba = calloc(1, sizeof(*gba));
+    gba->memory.wram = calloc(1, GBA_SIZE_EWRAM);
+    GBAPoketopiaInit(&gba->poketopia);
+
+    if (!GBAPoketopiaExtReloadBattleWeights(&gba->poketopia, wsPath, NULL)) {{
+        fprintf(stderr, "pre-asset valid reload failed\\n");
+        return 10;
+    }}
+    if (GBAPoketopiaExtReloadBattleWeights(&gba->poketopia, "/nonexistent/reload_bad.tsv", NULL)) {{
+        fprintf(stderr, "pre-asset bad reload unexpectedly succeeded\\n");
+        return 11;
+    }}
+
+    /* 18b: Bad env override with valid assets emits stderr warning during EnsureAiBattleDb. */
+    GBAPoketopiaDeinit(&gba->poketopia);
+    setenv("POKE_HD_ASSETS", argv[1], 1);
+    setenv("POKETOPIA_AI_WEIGHTS_SINGLES", "/nonexistent/startup_warn.tsv", 1);
+    GBAPoketopiaInit(&gba->poketopia);
+    struct PoketopiaAiBattlePacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.magic = POKE_EXT_AI_BATTLE_MAGIC; pkt.version = POKE_EXT_ABI_VERSION;
+    pkt.commandId = POKE_EXT_CMD_AI_BATTLE_V1; pkt.sequence = 1; pkt.opCode = POKE_AIB_OP_INIT;
+    pkt.payload.init.format = POKE_AI_FORMAT_SINGLES; pkt.payload.init.oppCount = 1; pkt.payload.init.selfCount = 1;
+    pkt.payload.init.actingSide = 1; pkt.payload.init.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    pkt.payload.init.oppSpecies[0] = {SP_HEATRAN}; pkt.payload.init.oppLevel[0] = 50;
+    SendHptl(gba, GBA_BASE_EWRAM + 0x1000u, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_OK) return 12;
+
+    GBAPoketopiaDeinit(&gba->poketopia);
+    free(gba->memory.wram);
+    free(gba);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "reload_warn_reg.c"
+            bpath = Path(td) / "reload_warn_reg"
+            cpath.write_text(reload_src, encoding="utf-8")
+            build_dir = mgba_root / "build"
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    f"-I{build_dir / 'include'}",
+                    f"-I{mgba_root / 'src'}",
+                    str(cpath),
+                    f"-L{build_dir}", "-lmgba",
+                    f"-Wl,-rpath,{build_dir}",
+                    "-lpthread",
+                    "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("reload_weights_before_assets_and_stderr_warn", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=10, check=False)
+                warned = ("startup_warn.tsv" in run.stderr) and ("warning" in run.stderr.lower())
+                check(
+                    "reload_weights_before_assets_and_stderr_warn",
+                    run.returncode == 0 and warned,
+                    f"rc={run.returncode} stderr={run.stderr.strip()!r}",
+                )
+    except Exception as exc:
+        check("reload_weights_before_assets_and_stderr_warn", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

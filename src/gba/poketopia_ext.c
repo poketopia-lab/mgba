@@ -5015,17 +5015,19 @@ static struct PoketopiaAiBattleDatabase* EnsureAiBattleDb(struct GBAPoketopiaExt
 	if (ext->aiBattleDbChecked) {
 		return ext->aiBattleDb;
 	}
-	ext->aiBattleDbChecked = true;
 
+	char assetsDir[512];
+	ResolveAssetsDir(assetsDir, sizeof(assetsDir));
+	if (!assetsDir[0]) {
+		/* Leave aiBattleDbChecked false so late asset configuration can succeed cleanly. */
+		return NULL;
+	}
 	struct PoketopiaAiDatabase* baseDb = EnsureAiSelectDb(ext);
 	if (!baseDb || !baseDb->loaded) {
 		return NULL;
 	}
-	char assetsDir[512];
-	ResolveAssetsDir(assetsDir, sizeof(assetsDir));
-	if (!assetsDir[0]) {
-		return NULL;
-	}
+	ext->aiBattleDbChecked = true;
+
 	struct PoketopiaAiBattleDatabase* bdb = calloc(1, sizeof(*bdb));
 	if (!bdb) {
 		return NULL;
@@ -5035,11 +5037,15 @@ static struct PoketopiaAiBattleDatabase* EnsureAiBattleDb(struct GBAPoketopiaExt
 		free(bdb);
 		return NULL;
 	}
-	if (ext->aiBattleWeightsSinglesPath[0]) {
-		PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsSingles, ext->aiBattleWeightsSinglesPath);
+	if (ext->aiBattleWeightsSinglesPath[0]
+			&& !PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsSingles, ext->aiBattleWeightsSinglesPath)) {
+		fprintf(stderr, "[poketopia_ext] warning: failed to load singles weights TSV '%s'; using defaults\n",
+			ext->aiBattleWeightsSinglesPath);
 	}
-	if (ext->aiBattleWeightsDoublesPath[0]) {
-		PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsDoubles, ext->aiBattleWeightsDoublesPath);
+	if (ext->aiBattleWeightsDoublesPath[0]
+			&& !PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsDoubles, ext->aiBattleWeightsDoublesPath)) {
+		fprintf(stderr, "[poketopia_ext] warning: failed to load doubles weights TSV '%s'; using defaults\n",
+			ext->aiBattleWeightsDoublesPath);
 	}
 	ext->aiBattleDb = bdb;
 	return bdb;
@@ -5064,27 +5070,29 @@ bool GBAPoketopiaExtReloadBattleWeights(
 	if (!ext) {
 		return false;
 	}
-	struct PoketopiaAiBattleDatabase* bdb = EnsureAiBattleDb(ext);
-	if (!bdb) {
-		return false;
-	}
-	struct PoketopiaAiBattleWeights nextS = bdb->weightsSingles;
-	struct PoketopiaAiBattleWeights nextD = bdb->weightsDoubles;
+	struct PoketopiaAiBattleWeights nextS;
+	struct PoketopiaAiBattleWeights nextD;
+	memset(&nextS, 0, sizeof(nextS));
+	memset(&nextD, 0, sizeof(nextD));
 	if (singlesPath && !PoketopiaAiBattleLoadWeightsTsv(&nextS, singlesPath)) {
 		return false;
 	}
 	if (doublesPath && !PoketopiaAiBattleLoadWeightsTsv(&nextD, doublesPath)) {
 		return false;
 	}
-	/* Stop any running solver before swapping weight tables read by the worker thread. */
+	/* Stop any running solver before swapping weight tables or recorded paths. */
 	CancelAndWaitAiBattleWorker(ext->aiBattleWorker);
 	if (singlesPath) {
-		bdb->weightsSingles = nextS;
 		snprintf(ext->aiBattleWeightsSinglesPath, sizeof(ext->aiBattleWeightsSinglesPath), "%s", singlesPath);
+		if (ext->aiBattleDb) {
+			ext->aiBattleDb->weightsSingles = nextS;
+		}
 	}
 	if (doublesPath) {
-		bdb->weightsDoubles = nextD;
 		snprintf(ext->aiBattleWeightsDoublesPath, sizeof(ext->aiBattleWeightsDoublesPath), "%s", doublesPath);
+		if (ext->aiBattleDb) {
+			ext->aiBattleDb->weightsDoubles = nextD;
+		}
 	}
 	return true;
 }
@@ -5525,6 +5533,10 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 #endif
 			struct PoketopiaAiBattleJobState res;
 			ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+			struct PoketopiaAiBattlePacket recPkt;
+			memset(&recPkt, 0, sizeof(recPkt));
+			memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
+			PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 			WriteAiBattleResultToEwram(raw, &res);
 			ext->validPacketsReceived++;
 			return true;
@@ -5539,6 +5551,10 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 				pthread_mutex_unlock(&w->mu);
 				struct PoketopiaAiBattleJobState res;
 				ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+				struct PoketopiaAiBattlePacket recPkt;
+				memset(&recPkt, 0, sizeof(recPkt));
+				memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
+				PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 				WriteAiBattleResultToEwram(raw, &res);
 				ext->validPacketsReceived++;
 				return true;
@@ -5558,6 +5574,12 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		pthread_cond_signal(&w->cv);
 		pthread_mutex_unlock(&w->mu);
 
+		/* Record live turn/slot state after snapshotting pre-turn state for the worker. */
+		struct PoketopiaAiBattlePacket recPkt;
+		memset(&recPkt, 0, sizeof(recPkt));
+		memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
+		PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
+
 		ZeroAiBattleResultInEwram(raw);
 		raw[0x00Eu] = POKE_AIB_STATUS_PENDING;
 		ext->validPacketsReceived++;
@@ -5567,6 +5589,10 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 			uint64_t syncGen = ++w->activeGeneration;
 			struct PoketopiaAiBattleJobState res;
 			ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+			struct PoketopiaAiBattlePacket recPkt;
+			memset(&recPkt, 0, sizeof(recPkt));
+			memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
+			PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 			WriteAiBattleResultToEwram(raw, &res);
 			ext->validPacketsReceived++;
 			return true;

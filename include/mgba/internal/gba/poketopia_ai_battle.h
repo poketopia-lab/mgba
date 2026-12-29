@@ -368,6 +368,12 @@ struct PoketopiaAiBattleSession {
 	uint8_t oppGimmickUsedMask;
 	uint8_t selfGimmickUsedMask;
 	uint16_t poolId;
+	uint16_t lastThinkTurn;
+	uint8_t lastThinkValid;
+	uint8_t freshlySwitchedMask[2]; /* Bit partySlot set on SWITCH_IN until recorded on a THINK turn */
+	uint8_t activeTurnsOnField[2][POKE_AIB_MAX_PARTY];
+	uint8_t activePartySlotPrev[2][2]; /* [simSide][flank]; 0xFF when empty */
+	uint8_t activeDynamaxTurns[2][POKE_AIB_MAX_PARTY]; /* 0 inactive, 1..3 remaining */
 	struct PoketopiaAiBattleSelfSlot self[POKE_AIB_MAX_PARTY];
 	struct PoketopiaAiOppBeliefSlot opp[POKE_AIB_MAX_PARTY];
 };
@@ -907,6 +913,41 @@ bool PoketopiaAiBattleDecide(
 	const struct PoketopiaAiBattleSession* sess,
 	const struct PoketopiaAiBattleThinkReq* req,
 	struct PoketopiaAiBattleThinkResult* out);
+
+/*
+ * Decodes a 464-byte HPTL OP_THINK_START packet into a PoketopiaAiBattleThinkReq
+ * (strictly gating gimmicks on ROM allowedGimmickMask, remapping weather/terrain/
+ * positions/gimmicks, and applying tracked turnsOnField & Dynamax HP/turns) without
+ * mutating sess.
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database (required).
+ *   sess: Active host belief session (required).
+ *   thinkPkt: 464-byte little-endian HPTL wire packet (required).
+ *   cancelRequested: Optional cooperative cancellation flag pointer.
+ *   outReq: Destination think request completely overwritten on return.
+ * Returns:
+ *   true on success; false on NULL arguments.
+ */
+bool PoketopiaAiBattleBuildThinkReqFromPacket(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiBattleSession* sess,
+	const struct PoketopiaAiBattlePacket* thinkPkt,
+	const volatile bool* cancelRequested,
+	struct PoketopiaAiBattleThinkReq* outReq);
+
+/*
+ * Persists active-slot turnsOnField and remaining Dynamax turns from an HPTL
+ * OP_THINK_START packet onto sess. Idempotent for repeated calls on the same
+ * turnNumber (e.g., Doubles multi-slot polls or retries).
+ *
+ * Args:
+ *   sess: Mutable host belief session (ignored if NULL).
+ *   thinkPkt: 464-byte little-endian HPTL wire packet (ignored if NULL).
+ */
+void PoketopiaAiBattleSessionRecordThinkState(
+	struct PoketopiaAiBattleSession* sess,
+	const struct PoketopiaAiBattlePacket* thinkPkt);
 
 /*
  * Decodes a 464-byte HPTL OP_THINK_START packet into PoketopiaAiBattleThinkReq
