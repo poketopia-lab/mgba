@@ -46,6 +46,7 @@ from PIL import Image
 
 from move_detail_gen import build_champions_move_detail_rows, build_move_detail_row
 from ai_meta_gen import generate_ai_metadata
+from ai_battle_meta_gen import generate_ai_battle_metadata
 
 
 POKEAPI_BASE = "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv"
@@ -1209,6 +1210,7 @@ def main() -> int:
     if abdesc_src.is_file():
         abdesc_rows = write_ability_descs_ja_tsv(abdesc_src, out_dir / "abilities_desc_ja.tsv", ability_ids)
     ai_counts = generate_ai_metadata(emerald, out_dir, Path(__file__).resolve().parent)
+    battle_ai_counts = generate_ai_battle_metadata(emerald, out_dir, Path(__file__).resolve().parent)
 
     print(
         f"DONE -> {out_dir}\n"
@@ -1223,7 +1225,14 @@ def main() -> int:
         f"  passive:   {passive_rows} rows\n"
         f"  ui_pngs:   {ui_copied} files\n"
         f"  ai_meta:   species={ai_counts['species_ai']} moves={ai_counts['moves_ai']} "
-        f"abilities={ai_counts['abilities_ai']} items={ai_counts['items_ai']} overrides={ai_counts['meta_overrides']}",
+        f"abilities={ai_counts['abilities_ai']} items={ai_counts['items_ai']} overrides={ai_counts['meta_overrides']}\n"
+        f"  ai_battle: npc_sets={battle_ai_counts['npc_sets']} "
+        f"pools={battle_ai_counts['npc_pools_active']}/{battle_ai_counts['npc_pools_active'] + battle_ai_counts['npc_pools_skipped']} "
+        f"overlays={battle_ai_counts['npc_overlays_applied']} "
+        f"archetypes={battle_ai_counts['archetypes']} (species={battle_ai_counts['archetype_species']}) "
+        f"combos={battle_ai_counts['partner_combos']} "
+        f"builds={battle_ai_counts['species_build_rows']} (species={battle_ai_counts['species_covered']}) "
+        f"weights={battle_ai_counts['battle_weights']}",
         flush=True,
     )
     return 0
