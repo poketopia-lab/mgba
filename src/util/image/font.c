@@ -106,7 +106,7 @@ const char* mFontRunMetrics(struct mFont* font, const char* text, struct mTextRu
 			return text;
 		}
 
-		if (FT_Load_Char(face, codepoint, FT_LOAD_DEFAULT)) {
+		if (FT_Load_Char(face, codepoint, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LIGHT)) {
 			lastGlyph = 0;
 			continue;
 		}
@@ -165,7 +165,7 @@ static const char* mPainterDrawTextRun(struct mPainter* painter, const char* tex
 			return text;
 		}
 
-		if (FT_Load_Char(face, codepoint, FT_LOAD_DEFAULT)) {
+		if (FT_Load_Char(face, codepoint, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LIGHT)) {
 			lastCodepoint = 0;
 			continue;
 		}
@@ -196,7 +196,7 @@ static const char* mPainterDrawTextRun(struct mPainter* painter, const char* tex
 			top = bitmapGlyph->top;
 			left = bitmapGlyph->left;
 		} else {
-			if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL)) {
+			if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_LIGHT)) {
 				lastCodepoint = 0;
 				continue;
 			}

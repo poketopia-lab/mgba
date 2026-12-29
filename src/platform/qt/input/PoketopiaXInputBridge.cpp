@@ -28,6 +28,7 @@ constexpr uint16_t kXInputDpadRight     = 0x0008u;
 constexpr uint16_t kXInputStart         = 0x0010u;
 constexpr uint16_t kXInputBack          = 0x0020u;
 constexpr uint16_t kXInputLeftThumb     = 0x0040u;
+constexpr uint16_t kXInputRightThumb    = 0x0080u;
 constexpr uint16_t kXInputLeftShoulder  = 0x0100u;
 constexpr uint16_t kXInputRightShoulder = 0x0200u;
 constexpr uint16_t kXInputA             = 0x1000u;
@@ -302,6 +303,7 @@ uint32_t PoketopiaXInputBridge::decodePacket(const uint8_t pkt[16], bool* outCon
 	if (lt >= kTriggerThreshold)     mask |= (1u << 18);
 	if (rt >= kTriggerThreshold)     mask |= (1u << 19);
 	if (btns & kXInputLeftThumb)     mask |= (1u << 20);
+	if (btns & kXInputRightThumb)    mask |= (1u << 21);
 	return mask;
 }
 
