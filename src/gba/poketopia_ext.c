@@ -20521,7 +20521,10 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 29: /* PASSIVE_ALL_UNLOCKED */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（全種族解放）" : "OFF（個別解放）");
 		return;
-	case 30: /* CLOSE */
+	case 30: /* BATTLE_TIMER */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（60秒/15分）" : "OFF");
+		return;
+	case 31: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -20531,8 +20534,8 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 }
 
 /*
- * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 30 option
- * IDs (0..28 settings including Champions Mode, 4-way split balance & Passive Ability + 29 Save & Exit).
+ * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 32 option
+ * IDs (0..30 settings including Champions Mode, 4-way split balance, Passive Ability & Battle Timer + 31 Save & Exit).
  *
  * Params:
  *   ext - Extension context holding optionPacket, fonts, assets, and canvas.
@@ -20543,7 +20546,7 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
  * Postconditions:
  *   Draws category tabs, 8 visible option rows, scrollbar, and 2-line description.
  * Edge cases:
- *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 30 to fallback text.
+ *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 32 to fallback text.
  */
 static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
@@ -20564,7 +20567,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[31] = {
+	static const char* const sOptionLabels[32] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -20595,9 +20598,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"追加タマゴ技（ボーナス技）",
 		"パッシブ特性（第2特性）",
 		"パッシブ全解放（ブースト）",
+		"バトル持ち時間制",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[31] = {
+	static const char* const sOptionDescs[32] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -20628,6 +20632,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"種族ごとの追加タマゴ技（最大4種）を技編集・対戦で使用可能にします（既定はOFF）。",
 		"通常特性に加えて全種族へ第2特性（パッシブ特性）を有効化します。OFF時は完全バニラ挙動になります。",
 		"ONにするとパッシブEXPに関わらず全種族のパッシブを即解放します。OFFは対戦勝利で種族ごとに解放します。",
+		"選択60秒（超過で先頭技・味方除外ランダム対象自動選択）・総合15分（切れで降参敗北）。既定ON。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
@@ -20682,7 +20687,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 30u);
+		bool isClose = (choiceCount == 0u || optId == 31u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -20699,7 +20704,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 31u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 32u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -20745,8 +20750,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 31u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 31u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 32u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 32u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];
