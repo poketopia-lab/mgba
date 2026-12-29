@@ -18,11 +18,18 @@
  *   OBS <seq> <type> <battler> <slot> <arg0> <arg1> <arg2> [flags]
  *   SAMPLE <seed>
  */
+#if !defined(_WIN32) && (!defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 199309L)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <mgba/internal/gba/poketopia_ai_battle.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 static void PrintWeightsJson(const struct PoketopiaAiBattleWeights* w) {
 	printf("{\n");
@@ -632,13 +639,1249 @@ static int RunThinkCli(const struct PoketopiaAiBattleDatabase* bdb, const char* 
 	return (ok && res.ok) ? 0 : 1;
 }
 
+static int RunSelfPlayCli(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t format,
+	const char* weightsPathA,
+	const char* weightsPathB,
+	uint32_t matches,
+	uint32_t seed,
+	uint16_t timeBudgetMs,
+	uint16_t maxTurns);
+
+static uint64_t CliNowMs(void) {
+#ifdef _WIN32
+	return (uint64_t) GetTickCount64();
+#else
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+		return 0u;
+	}
+	return (uint64_t) ts.tv_sec * 1000ULL + (uint64_t) (ts.tv_nsec / 1000000L);
+#endif
+}
+
+static uint32_t CliXorshift32(uint32_t* state) {
+	uint32_t x = *state;
+	if (x == 0u) {
+		x = 0x6D2B79F5u;
+	}
+	x ^= x << 13;
+	x ^= x >> 17;
+	x ^= x << 5;
+	*state = x;
+	return x;
+}
+
+static const uint16_t kCliEvPresets[10][6] = {
+	{  84,  84,  84,  84,  84,  84 }, /* 0 BALANCED */
+	{   4, 252,   0,   0,   0, 252 }, /* 1 FAST_ATK */
+	{   4,   0,   0, 252,   0, 252 }, /* 2 FAST_SPA */
+	{ 252, 252,   0,   0,   4,   0 }, /* 3 BULKY_ATK */
+	{ 252,   0,   0, 252,   4,   0 }, /* 4 BULKY_SPA */
+	{ 252,   0, 252,   0,   4,   0 }, /* 5 PHYS_WALL */
+	{ 252,   0,   4,   0, 252,   0 }, /* 6 SPEC_WALL */
+	{ 252,   0, 124,   0, 132,   0 }, /* 7 MIXED_BULK */
+	{ 252, 252,   0,   0,   4,   0 }, /* 8 TR_ATK */
+	{ 252,   0,   0, 252,   4,   0 }, /* 9 TR_SPA */
+};
+
+/* Computes Gen 3+ stats matching ComputeMonStats() in poketopia_ai_battle.c. */
+static void CliComputeMonStats(
+	const uint8_t baseStats[6],
+	uint8_t level,
+	uint8_t nature,
+	uint8_t evPreset,
+	uint8_t gimmickFlags,
+	uint16_t outStats[6]) {
+	static const uint8_t kNatureStatIdx[5] = { 1u, 2u, 5u, 3u, 4u };
+	uint8_t lv = level ? level : 50u;
+	uint8_t preset = (evPreset <= 9u) ? evPreset : 0u;
+	bool speedZero = ((gimmickFlags & POKE_AIB_GIMMICK_SPEED_ZERO) != 0u)
+		|| (preset == POKE_AIB_EV_TR_ATK) || (preset == POKE_AIB_EV_TR_SPA);
+	uint8_t nat = (nature <= 24u) ? nature : 0u;
+	uint8_t plusStat = kNatureStatIdx[nat / 5u];
+	uint8_t minusStat = kNatureStatIdx[nat % 5u];
+
+	for (uint8_t s = 0; s < 6u; ++s) {
+		uint32_t base = baseStats[s];
+		if (s == 0u) {
+			if (base <= 1u) {
+				outStats[0] = 1u;
+			} else {
+				uint32_t hp = ((2u * base + 31u + kCliEvPresets[preset][0] / 4u) * lv) / 100u + lv + 10u;
+				outStats[0] = (uint16_t) (hp > 0xFFFFu ? 0xFFFFu : hp);
+			}
+		} else {
+			uint32_t iv = (s == 5u && speedZero) ? 0u : 31u;
+			uint32_t st = ((2u * base + iv + kCliEvPresets[preset][s] / 4u) * lv) / 100u + 5u;
+			if (plusStat != minusStat) {
+				if (s == plusStat) st = (st * 110u) / 100u;
+				else if (s == minusStat) st = (st * 90u) / 100u;
+			}
+			outStats[s] = (uint16_t) (st == 0u ? 1u : (st > 0xFFFFu ? 0xFFFFu : st));
+		}
+	}
+}
+
+static uint8_t CliRomMaskToInternal(uint8_t romMask) {
+	uint8_t out = 0u;
+	if (romMask & (1u << POKE_AIB_ROM_GIMMICK_MEGA)) out |= POKE_AIB_GIMMICK_MEGA;
+	if (romMask & (1u << POKE_AIB_ROM_GIMMICK_ULTRA_BURST)) out |= POKE_AIB_GIMMICK_ULTRA_BURST;
+	if (romMask & (1u << POKE_AIB_ROM_GIMMICK_Z_MOVE)) out |= POKE_AIB_GIMMICK_ZMOVE;
+	if (romMask & (1u << POKE_AIB_ROM_GIMMICK_DYNAMAX)) out |= POKE_AIB_GIMMICK_DYNAMAX;
+	if (romMask & (1u << POKE_AIB_ROM_GIMMICK_TERA)) out |= POKE_AIB_GIMMICK_TERA;
+	return out;
+}
+
+static uint8_t CliInferCanGimmickMask(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimMon* mon,
+	uint8_t allowedRomMask) {
+	if (!mon || mon->species == 0u || allowedRomMask == 0u || !bdb || !bdb->baseDb) {
+		return 0u;
+	}
+	const struct PoketopiaAiDatabase* baseDb = bdb->baseDb;
+	uint32_t itFlags = (baseDb->items && mon->item < POKE_AI_MAX_ITEMS_CAP)
+		? baseDb->items[mon->item].flags : 0u;
+	uint8_t mask = 0u;
+
+	if (allowedRomMask & (1u << POKE_AIB_ROM_GIMMICK_MEGA)) {
+		bool canMega = ((itFlags & POKE_AI_IFLAG_MEGA_STONE) != 0u);
+		if (!canMega) {
+			for (uint16_t i = 0u; i < baseDb->formCount; ++i) {
+				const struct PoketopiaAiFormMeta* fm = &baseDb->forms[i];
+				if (fm->baseSpecies == mon->species && fm->kind == POKE_AI_FORM_MEGA_MOVE) {
+					for (uint8_t m = 0; m < POKE_AIB_MAX_MOVES; ++m) {
+						if (mon->moves[m] == fm->triggerId) {
+							canMega = true;
+							break;
+						}
+					}
+					if (canMega) break;
+				}
+			}
+		}
+		if (canMega) mask |= POKE_AIB_GIMMICK_MEGA;
+	}
+	if (allowedRomMask & (1u << POKE_AIB_ROM_GIMMICK_ULTRA_BURST)) {
+		for (uint16_t i = 0u; i < baseDb->formCount; ++i) {
+			const struct PoketopiaAiFormMeta* fm = &baseDb->forms[i];
+			if (fm->kind == POKE_AI_FORM_ULTRA_BURST
+					&& fm->baseSpecies == mon->species
+					&& fm->triggerId == mon->item) {
+				mask |= POKE_AIB_GIMMICK_ULTRA_BURST;
+				break;
+			}
+		}
+	}
+	if ((allowedRomMask & (1u << POKE_AIB_ROM_GIMMICK_Z_MOVE))
+			&& (itFlags & POKE_AI_IFLAG_Z_CRYSTAL) != 0u) {
+		mask |= POKE_AIB_GIMMICK_ZMOVE;
+	}
+	if (allowedRomMask & (1u << POKE_AIB_ROM_GIMMICK_DYNAMAX)) {
+		mask |= POKE_AIB_GIMMICK_DYNAMAX;
+	}
+	if ((allowedRomMask & (1u << POKE_AIB_ROM_GIMMICK_TERA)) && mon->teraType != 0u) {
+		mask |= POKE_AIB_GIMMICK_TERA;
+	}
+	return mask;
+}
+
+struct CliTeamSlotSpec {
+	uint16_t species;
+	uint16_t ability;
+	uint16_t item;
+	uint16_t moves[POKE_AIB_MAX_MOVES];
+	uint8_t level;
+	uint8_t teraType;
+	uint8_t nature;
+	uint8_t evPreset;
+	uint8_t gimmickFlags;
+};
+
+struct CliTeam {
+	uint8_t count;
+	uint16_t poolId;
+	struct CliTeamSlotSpec slots[POKE_AIB_MAX_PARTY];
+};
+
+static bool CliSpeciesUsable(const struct PoketopiaAiBattleDatabase* bdb, uint16_t species) {
+	return bdb && bdb->baseDb && bdb->baseDb->species
+		&& species != 0u && species < POKE_AI_MAX_SPECIES_CAP
+		&& bdb->baseDb->species[species].valid
+		&& bdb->baseDb->species[species].baseStats[0] > 0u;
+}
+
+static bool CliTeamHasSpecies(const struct CliTeam* t, uint16_t species) {
+	for (uint8_t i = 0; i < t->count; ++i) {
+		if (t->slots[i].species == species) return true;
+	}
+	return false;
+}
+
+static bool CliMovesHas(const uint16_t moves[POKE_AIB_MAX_MOVES], uint16_t mv) {
+	for (uint8_t i = 0; i < POKE_AIB_MAX_MOVES; ++i) {
+		if (moves[i] == mv) return true;
+	}
+	return false;
+}
+
+static uint8_t CliInferEvPresetAndNature(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint16_t species,
+	uint8_t* outNature) {
+	const uint8_t* bs = bdb->baseDb->species[species].baseStats;
+	bool phys = (bs[1] >= bs[3]);
+	if (bs[5] >= 80u) {
+		*outNature = phys ? 13u : 10u; /* Jolly / Timid */
+		return phys ? POKE_AIB_EV_FAST_ATK : POKE_AIB_EV_FAST_SPA;
+	}
+	*outNature = phys ? 3u : 15u; /* Adamant / Modest */
+	return phys ? POKE_AIB_EV_BULKY_ATK : POKE_AIB_EV_BULKY_SPA;
+}
+
+static bool CliValidateSpecMoves(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct CliTeamSlotSpec* spec) {
+	if (!bdb->baseDb->moves) return false;
+	uint16_t clean[POKE_AIB_MAX_MOVES] = { 0, 0, 0, 0 };
+	uint8_t n = 0u;
+	for (uint8_t i = 0; i < POKE_AIB_MAX_MOVES; ++i) {
+		uint16_t mv = spec->moves[i];
+		if (mv != 0u && mv < POKE_AI_MAX_MOVES_CAP && bdb->baseDb->moves[mv].valid && !CliMovesHas(clean, mv)) {
+			clean[n++] = mv;
+		}
+	}
+	if (n == 0u) return false;
+	memcpy(spec->moves, clean, sizeof(clean));
+	return true;
+}
+
+static bool CliTryAddLayer3Build(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint32_t buildIdx,
+	struct CliTeam* team) {
+	const struct PoketopiaAiSpeciesBuildEntry* sb = &bdb->speciesBuilds[buildIdx];
+	if (!CliSpeciesUsable(bdb, sb->species) || CliTeamHasSpecies(team, sb->species)) {
+		return false;
+	}
+	struct CliTeamSlotSpec spec;
+	memset(&spec, 0, sizeof(spec));
+	spec.species = sb->species;
+	spec.level = 50u;
+	spec.ability = sb->ability ? sb->ability : bdb->baseDb->species[sb->species].abilities[0];
+	spec.item = sb->item;
+	spec.teraType = sb->teraType ? sb->teraType : bdb->baseDb->species[sb->species].type1;
+	memcpy(spec.moves, sb->moves, sizeof(spec.moves));
+	spec.evPreset = CliInferEvPresetAndNature(bdb, sb->species, &spec.nature);
+	spec.gimmickFlags = spec.teraType ? POKE_AIB_GIMMICK_TERA : 0u;
+	if (!CliValidateSpecMoves(bdb, &spec)) {
+		return false;
+	}
+	team->slots[team->count++] = spec;
+	return true;
+}
+
+static bool CliFillArchetypeSpec(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t format,
+	uint16_t species,
+	uint16_t ability,
+	uint16_t item,
+	uint8_t teraType,
+	const uint16_t* reqMoves,
+	uint8_t reqCount,
+	const uint16_t* flexMoves,
+	uint8_t flexCount,
+	struct CliTeamSlotSpec* outSpec) {
+	if (!CliSpeciesUsable(bdb, species)) return false;
+	memset(outSpec, 0, sizeof(*outSpec));
+	outSpec->species = species;
+	outSpec->level = 50u;
+
+	const struct PoketopiaAiSpeciesBuildEntry* fallback = NULL;
+	int32_t bIdx = (format == POKE_AI_FORMAT_DOUBLES)
+		? bdb->buildIdxDoubles[species] : bdb->buildIdxSingles[species];
+	if (bIdx < 0) {
+		bIdx = (format == POKE_AI_FORMAT_DOUBLES)
+			? bdb->buildIdxSingles[species] : bdb->buildIdxDoubles[species];
+	}
+	if (bIdx >= 0 && (uint32_t) bIdx < bdb->speciesBuildCount) {
+		fallback = &bdb->speciesBuilds[bIdx];
+	}
+
+	outSpec->ability = ability ? ability
+		: (fallback && fallback->ability ? fallback->ability : bdb->baseDb->species[species].abilities[0]);
+	outSpec->item = item ? item : (fallback ? fallback->item : 0u);
+	outSpec->teraType = teraType ? teraType
+		: (fallback && fallback->teraType ? fallback->teraType : bdb->baseDb->species[species].type1);
+
+	uint8_t mc = 0u;
+	for (uint8_t i = 0; i < reqCount && mc < POKE_AIB_MAX_MOVES; ++i) {
+		uint16_t mv = reqMoves[i];
+		if (mv != 0u && mv < POKE_AI_MAX_MOVES_CAP && bdb->baseDb->moves[mv].valid && !CliMovesHas(outSpec->moves, mv)) {
+			outSpec->moves[mc++] = mv;
+		}
+	}
+	for (uint8_t i = 0; i < flexCount && mc < POKE_AIB_MAX_MOVES; ++i) {
+		uint16_t mv = flexMoves[i];
+		if (mv != 0u && mv < POKE_AI_MAX_MOVES_CAP && bdb->baseDb->moves[mv].valid && !CliMovesHas(outSpec->moves, mv)) {
+			outSpec->moves[mc++] = mv;
+		}
+	}
+	if (fallback) {
+		for (uint8_t i = 0; i < POKE_AIB_MAX_MOVES && mc < POKE_AIB_MAX_MOVES; ++i) {
+			uint16_t mv = fallback->moves[i];
+			if (mv != 0u && mv < POKE_AI_MAX_MOVES_CAP && bdb->baseDb->moves[mv].valid && !CliMovesHas(outSpec->moves, mv)) {
+				outSpec->moves[mc++] = mv;
+			}
+		}
+	}
+	outSpec->evPreset = CliInferEvPresetAndNature(bdb, species, &outSpec->nature);
+	outSpec->gimmickFlags = outSpec->teraType ? POKE_AIB_GIMMICK_TERA : 0u;
+	return CliValidateSpecMoves(bdb, outSpec);
+}
+
+/*
+ * Deterministically samples one Singles (3-mon) or Doubles (4-mon) team from
+ * Layer 1 (Colosseum pools), Layer 2 (archetypes / partner combos), or Layer 3
+ * (all-species auto builds including minors).
+ */
+static bool CliSampleTeam(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t format,
+	uint8_t layerMode,
+	const uint32_t* npcIdx,
+	uint32_t npcCount,
+	const uint32_t* archIdx,
+	uint32_t archCount,
+	const uint32_t* buildIdx,
+	uint32_t buildCount,
+	uint32_t* rng,
+	struct CliTeam* outTeam) {
+	uint8_t targetSize = (format == POKE_AI_FORMAT_DOUBLES) ? 4u : 3u;
+	memset(outTeam, 0, sizeof(*outTeam));
+	outTeam->poolId = POKE_AIB_POOL_ID_UNKNOWN;
+
+	if (layerMode == 0u && npcCount > 0u) {
+		/* Layer 1: Colosseum NPC pool team (prefers same poolId for cohesive sets). */
+		uint32_t pick = CliXorshift32(rng) % npcCount;
+		uint16_t poolId = bdb->npcSets[npcIdx[pick]].poolId;
+		outTeam->poolId = poolId;
+		uint32_t offset = CliXorshift32(rng) % npcCount;
+		for (uint32_t pass = 0; pass < 2u && outTeam->count < targetSize; ++pass) {
+			for (uint32_t k = 0; k < npcCount && outTeam->count < targetSize; ++k) {
+				const struct PoketopiaAiNpcSetEntry* ns = &bdb->npcSets[npcIdx[(offset + k) % npcCount]];
+				if (pass == 0u && ns->poolId != poolId) continue;
+				if (!CliSpeciesUsable(bdb, ns->species) || CliTeamHasSpecies(outTeam, ns->species)) continue;
+				struct CliTeamSlotSpec spec;
+				memset(&spec, 0, sizeof(spec));
+				spec.species = ns->species;
+				spec.level = 50u;
+				spec.ability = ns->ability ? ns->ability : bdb->baseDb->species[ns->species].abilities[0];
+				spec.item = ns->item;
+				spec.teraType = ns->teraType ? ns->teraType : bdb->baseDb->species[ns->species].type1;
+				spec.nature = ns->nature;
+				spec.evPreset = ns->evPreset;
+				spec.gimmickFlags = ns->gimmickFlags;
+				memcpy(spec.moves, ns->moves, sizeof(spec.moves));
+				if (CliValidateSpecMoves(bdb, &spec)) {
+					outTeam->slots[outTeam->count++] = spec;
+				}
+			}
+		}
+	} else if (layerMode == 1u && archCount > 0u) {
+		/* Layer 2: Partner combo (in Doubles) + representative archetypes. */
+		uint32_t offset = CliXorshift32(rng) % archCount;
+		if (format == POKE_AI_FORMAT_DOUBLES) {
+			for (uint32_t k = 0; k < archCount && outTeam->count + 2u <= targetSize; ++k) {
+				const struct PoketopiaAiArchetypeEntry* ae = &bdb->archetypes[archIdx[(offset + k) % archCount]];
+				if (ae->kind != POKE_AIB_ARCH_KIND_PARTNER_COMBO || ae->partnerSpecies == 0u) continue;
+				struct CliTeamSlotSpec s0, s1;
+				if (CliFillArchetypeSpec(
+						bdb, format, ae->species, ae->ability, ae->item, ae->teraType,
+						ae->reqMoves, ae->reqMoveCount, ae->flexMoves, ae->flexMoveCount, &s0)
+						&& !CliTeamHasSpecies(outTeam, s0.species)
+						&& CliFillArchetypeSpec(
+							bdb, format, ae->partnerSpecies, 0u, ae->partnerItem, 0u,
+							NULL, 0u, NULL, 0u, &s1)
+						&& s1.species != s0.species
+						&& !CliTeamHasSpecies(outTeam, s1.species)) {
+					outTeam->slots[outTeam->count++] = s0;
+					outTeam->slots[outTeam->count++] = s1;
+					break;
+				}
+			}
+		}
+		for (uint32_t k = 0; k < archCount && outTeam->count < targetSize; ++k) {
+			const struct PoketopiaAiArchetypeEntry* ae = &bdb->archetypes[archIdx[(offset + k) % archCount]];
+			if (ae->kind != POKE_AIB_ARCH_KIND_ARCHETYPE) continue;
+			if (CliTeamHasSpecies(outTeam, ae->species)) continue;
+			struct CliTeamSlotSpec spec;
+			if (CliFillArchetypeSpec(
+					bdb, format, ae->species, ae->ability, ae->item, ae->teraType,
+					ae->reqMoves, ae->reqMoveCount, ae->flexMoves, ae->flexMoveCount, &spec)) {
+				outTeam->slots[outTeam->count++] = spec;
+			}
+		}
+	}
+
+	/* Fill remaining slots (or full Layer 3 minor-species mix) from speciesBuilds. */
+	if (buildCount > 0u) {
+		for (uint32_t tries = 0; tries < 256u && outTeam->count < targetSize; ++tries) {
+			uint32_t pick = CliXorshift32(rng) % buildCount;
+			(void) CliTryAddLayer3Build(bdb, buildIdx[pick], outTeam);
+		}
+	}
+	return outTeam->count == targetSize;
+}
+
+static void CliInitSimMonFromSpec(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct CliTeamSlotSpec* spec,
+	uint8_t allowedRomMask,
+	struct PoketopiaSimMon* outMon,
+	struct PoketopiaAiBattleSelfSlot* outSelf) {
+	memset(outMon, 0, sizeof(*outMon));
+	memset(outSelf, 0, sizeof(*outSelf));
+
+	const struct PoketopiaAiSpeciesMeta* sm = &bdb->baseDb->species[spec->species];
+	uint16_t stats[6];
+	CliComputeMonStats(sm->baseStats, spec->level, spec->nature, spec->evPreset, spec->gimmickFlags, stats);
+
+	outMon->species = spec->species;
+	outMon->baseSpecies = spec->species;
+	outMon->ability = spec->ability;
+	outMon->item = spec->item;
+	outMon->level = spec->level;
+	outMon->type1 = sm->type1;
+	outMon->type2 = sm->type2;
+	outMon->baseType1 = sm->type1;
+	outMon->baseType2 = sm->type2;
+	outMon->teraType = spec->teraType ? spec->teraType : sm->type1;
+	outMon->dynamaxLevel = 10u;
+	outMon->curHp = stats[0];
+	outMon->maxHp = stats[0];
+	outMon->baseMaxHp = stats[0];
+	for (uint8_t i = 0; i < 5u; ++i) {
+		outMon->stats[i] = stats[i + 1u];
+	}
+	for (uint8_t m = 0; m < POKE_AIB_MAX_MOVES; ++m) {
+		outMon->moves[m] = spec->moves[m];
+		outMon->pp[m] = spec->moves[m] ? 10u : 0u;
+	}
+	outMon->canGimmickMask = CliInferCanGimmickMask(bdb, outMon, allowedRomMask);
+
+	outSelf->species = spec->species;
+	outSelf->item = spec->item;
+	outSelf->ability = spec->ability;
+	outSelf->level = spec->level;
+	outSelf->teraType = outMon->teraType;
+	outSelf->nature = spec->nature;
+	outSelf->evPreset = spec->evPreset;
+	outSelf->gimmickFlags = outMon->canGimmickMask | (spec->gimmickFlags & POKE_AIB_GIMMICK_SPEED_ZERO);
+	outSelf->curHp = stats[0];
+	outSelf->maxHp = stats[0];
+	for (uint8_t i = 0; i < 5u; ++i) {
+		outSelf->stats[i] = stats[i + 1u];
+	}
+	memcpy(outSelf->moves, outMon->moves, sizeof(outSelf->moves));
+	memcpy(outSelf->pp, outMon->pp, sizeof(outSelf->pp));
+}
+
+static void CliInitPublicSession(
+	struct PoketopiaAiBattleSession* sess,
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t format,
+	uint8_t actingSide,
+	uint32_t battleSeed,
+	uint8_t allowedRomMask,
+	const struct CliTeam* selfTeam,
+	const struct PoketopiaAiBattleSelfSlot* selfSlots,
+	const struct CliTeam* oppTeam) {
+	struct PoketopiaAiBattleInitReq ireq;
+	memset(&ireq, 0, sizeof(ireq));
+	ireq.battleSeed = battleSeed;
+	ireq.format = format;
+	ireq.actingSide = actingSide;
+	ireq.oppCount = oppTeam->count;
+	ireq.selfCount = selfTeam->count;
+	ireq.allowedGimmickMask = allowedRomMask;
+	ireq.poolId = oppTeam->poolId;
+	for (uint8_t i = 0; i < oppTeam->count; ++i) {
+		uint16_t sp = oppTeam->slots[i].species;
+		const struct PoketopiaAiSpeciesMeta* sm = &bdb->baseDb->species[sp];
+		ireq.oppSpecies[i] = sp;
+		ireq.oppLevel[i] = oppTeam->slots[i].level;
+		ireq.oppType1[i] = sm->type1;
+		ireq.oppType2[i] = sm->type2;
+		ireq.oppRevealPolicy[i] = POKE_AI_POLICY_PUBLIC;
+	}
+	PoketopiaAiBattleSessionInit(sess, bdb, &ireq);
+	PoketopiaAiBattleSessionSyncSelf(sess, 0u, selfTeam->count, selfSlots);
+}
+
+static bool CliIsEntryAbility(const struct PoketopiaAiBattleDatabase* bdb, uint16_t ability) {
+	if (!bdb || !bdb->baseDb || !bdb->baseDb->abilities || ability >= POKE_AI_MAX_ABILITIES_CAP) {
+		return false;
+	}
+	const uint64_t f = bdb->baseDb->abilities[ability].flags;
+	const uint64_t entryMask = POKE_AI_AFLAG_INTIMIDATE
+		| POKE_AI_AFLAG_SUN_SETTER | POKE_AI_AFLAG_RAIN_SETTER
+		| POKE_AI_AFLAG_SAND_SETTER | POKE_AI_AFLAG_SNOW_SETTER
+		| POKE_AI_AFLAG_ETERR_SETTER | POKE_AI_AFLAG_GTERR_SETTER
+		| POKE_AI_AFLAG_PTERR_SETTER | POKE_AI_AFLAG_MTERR_SETTER
+		| POKE_AI_AFLAG_NEUTRALIZING_GAS;
+	return (f & entryMask) != 0ULL;
+}
+
+static void CliEmitEventBoth(
+	struct PoketopiaAiBattleSession* sessA,
+	struct PoketopiaAiBattleSession* sessB,
+	uint32_t* nextSeq,
+	uint8_t eventType,
+	uint8_t realSide,
+	uint8_t realFlank,
+	uint8_t partySlot,
+	uint16_t arg0,
+	uint16_t arg1) {
+	struct PoketopiaAiBattleObsEvent ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.eventSeq = (*nextSeq)++;
+	ev.eventType = eventType;
+	ev.battler = (uint8_t) ((realSide & 1u) + ((realFlank & 1u) * 2u));
+	ev.partySlot = partySlot;
+	ev.arg0 = arg0;
+	ev.arg1 = arg1;
+	PoketopiaAiBattleSessionObserve(sessA, &ev);
+	PoketopiaAiBattleSessionObserve(sessB, &ev);
+}
+
+/*
+ * Builds a fair-play PoketopiaSimState from realSide's perspective:
+ *   - sim side 0 = exact known state of realSide
+ *   - sim side 1 = MAP hypothesis from sess->opp[] overlaid ONLY with public
+ *     battle state (HP ratio, status, stat stages, active gimmick, turns).
+ */
+static void CliBuildPerspectiveState(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiBattleSession* sess,
+	const struct PoketopiaSimState* realSim,
+	uint8_t realSide,
+	uint8_t allowedRomMask,
+	struct PoketopiaSimState* outSt) {
+	uint8_t oppSide = realSide ^ 1u;
+	uint8_t allowedInternal = CliRomMaskToInternal(allowedRomMask);
+	memset(outSt, 0, sizeof(*outSt));
+
+	outSt->format = realSim->format;
+	outSt->turnNumber = realSim->turnNumber;
+	outSt->turnsSimulated = realSim->turnsSimulated;
+	outSt->weather = realSim->weather;
+	outSt->weatherTurns = realSim->weatherTurns;
+	outSt->terrain = realSim->terrain;
+	outSt->terrainTurns = realSim->terrainTurns;
+	outSt->trickRoomTurns = realSim->trickRoomTurns;
+	outSt->gravityTurns = realSim->gravityTurns;
+
+	outSt->sideReflect[0] = realSim->sideReflect[realSide];
+	outSt->sideReflect[1] = realSim->sideReflect[oppSide];
+	outSt->sideLightScreen[0] = realSim->sideLightScreen[realSide];
+	outSt->sideLightScreen[1] = realSim->sideLightScreen[oppSide];
+	outSt->sideAuroraVeil[0] = realSim->sideAuroraVeil[realSide];
+	outSt->sideAuroraVeil[1] = realSim->sideAuroraVeil[oppSide];
+	outSt->sideTailwind[0] = realSim->sideTailwind[realSide];
+	outSt->sideTailwind[1] = realSim->sideTailwind[oppSide];
+	outSt->sideStealthRock[0] = realSim->sideStealthRock[realSide];
+	outSt->sideStealthRock[1] = realSim->sideStealthRock[oppSide];
+	outSt->sideSpikes[0] = realSim->sideSpikes[realSide];
+	outSt->sideSpikes[1] = realSim->sideSpikes[oppSide];
+	outSt->sideToxicSpikes[0] = realSim->sideToxicSpikes[realSide];
+	outSt->sideToxicSpikes[1] = realSim->sideToxicSpikes[oppSide];
+	outSt->sideStickyWeb[0] = realSim->sideStickyWeb[realSide];
+	outSt->sideStickyWeb[1] = realSim->sideStickyWeb[oppSide];
+	outSt->gimmickUsedMask[0] = realSim->gimmickUsedMask[realSide];
+	outSt->gimmickUsedMask[1] = realSim->gimmickUsedMask[oppSide];
+	outSt->stellarUsedTypeMask[0] = realSim->stellarUsedTypeMask[realSide];
+	outSt->stellarUsedTypeMask[1] = realSim->stellarUsedTypeMask[oppSide];
+	outSt->consecutiveSwitches[0] = realSim->consecutiveSwitches[realSide];
+	outSt->consecutiveSwitches[1] = realSim->consecutiveSwitches[oppSide];
+	outSt->totalSwitches[0] = realSim->totalSwitches[realSide];
+	outSt->totalSwitches[1] = realSim->totalSwitches[oppSide];
+	outSt->activeIdx[0][0] = realSim->activeIdx[realSide][0];
+	outSt->activeIdx[0][1] = realSim->activeIdx[realSide][1];
+	outSt->activeIdx[1][0] = realSim->activeIdx[oppSide][0];
+	outSt->activeIdx[1][1] = realSim->activeIdx[oppSide][1];
+	outSt->partyCount[0] = realSim->partyCount[realSide];
+	outSt->partyCount[1] = realSim->partyCount[oppSide];
+
+	memcpy(outSt->party[0], realSim->party[realSide], sizeof(outSt->party[0]));
+
+	for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
+		const struct PoketopiaSimMon* real = &realSim->party[oppSide][i];
+		const struct PoketopiaAiOppBeliefSlot* slot = &sess->opp[i];
+		struct PoketopiaSimMon* dst = &outSt->party[1][i];
+		if (real->species == 0u || slot->species == 0u) {
+			continue;
+		}
+
+		/* Pick MAP hypothesis (highest posteriorPermille) without touching real hidden attributes. */
+		uint8_t bestH = 0u;
+		uint16_t bestP = 0u;
+		for (uint8_t h = 0; h < slot->hypCount; ++h) {
+			if (slot->hyps[h].posteriorPermille > bestP) {
+				bestP = slot->hyps[h].posteriorPermille;
+				bestH = h;
+			}
+		}
+
+		uint16_t baseSp = slot->species;
+		const struct PoketopiaAiSpeciesMeta* sm = &bdb->baseDb->species[baseSp];
+		dst->species = (real->activeGimmick == POKE_AIB_ROM_GIMMICK_MEGA) ? real->species : baseSp;
+		dst->baseSpecies = baseSp;
+		dst->level = slot->level ? slot->level : 50u;
+		dst->type1 = real->type1;
+		dst->type2 = real->type2;
+		dst->baseType1 = sm->type1;
+		dst->baseType2 = sm->type2;
+
+		if (slot->hypCount > 0u) {
+			const struct PoketopiaAiSetHypothesis* hp = &slot->hyps[bestH];
+			dst->ability = (slot->revealedAbility != 0u) ? slot->revealedAbility : hp->ability;
+			dst->item = slot->itemKnockedOrLost ? 0u
+				: ((slot->revealedItem != 0u) ? slot->revealedItem : hp->item);
+			dst->teraType = (slot->revealedTeraType != 0u) ? slot->revealedTeraType : hp->teraType;
+			memcpy(dst->moves, hp->moves, sizeof(dst->moves));
+			dst->canGimmickMask = (uint8_t) ((hp->gimmickFlags & allowedInternal) | slot->revealedGimmickMask);
+			uint16_t calcStats[6];
+			const uint8_t* statBase = (real->activeGimmick == POKE_AIB_ROM_GIMMICK_MEGA
+					&& bdb->baseDb->species[real->species].valid)
+				? bdb->baseDb->species[real->species].baseStats : sm->baseStats;
+			CliComputeMonStats(statBase, dst->level, hp->nature, hp->evPreset, dst->canGimmickMask, calcStats);
+			dst->baseMaxHp = calcStats[0];
+			for (uint8_t s = 0; s < 5u; ++s) {
+				dst->stats[s] = calcStats[s + 1u];
+			}
+		} else {
+			dst->ability = slot->revealedAbility;
+			dst->item = slot->itemKnockedOrLost ? 0u : slot->revealedItem;
+			dst->teraType = slot->revealedTeraType;
+			uint16_t calcStats[6];
+			CliComputeMonStats(sm->baseStats, dst->level, 0u, 0u, 0u, calcStats);
+			dst->baseMaxHp = calcStats[0];
+			for (uint8_t s = 0; s < 5u; ++s) {
+				dst->stats[s] = calcStats[s + 1u];
+			}
+		}
+		if (real->activeGimmick == POKE_AIB_ROM_GIMMICK_TERA && slot->revealedTeraType != 0u) {
+			dst->teraType = slot->revealedTeraType;
+		}
+		for (uint8_t m = 0; m < POKE_AIB_MAX_MOVES; ++m) {
+			dst->pp[m] = dst->moves[m] ? 10u : 0u;
+		}
+
+		/* Preserve observable public battle condition and HP ratio from real field state. */
+		uint32_t oldMax = real->maxHp ? real->maxHp : 1u;
+		uint32_t newMax = (real->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX)
+			? (uint32_t) dst->baseMaxHp * 2u : (uint32_t) dst->baseMaxHp;
+		if (newMax == 0u) newMax = 1u;
+		uint32_t newCur = (real->curHp == 0u || real->fainted)
+			? 0u : (((uint32_t) real->curHp * newMax + oldMax - 1u) / oldMax);
+		if (!real->fainted && real->curHp > 0u && newCur == 0u) newCur = 1u;
+		if (newCur > newMax) newCur = newMax;
+		dst->maxHp = (uint16_t) (newMax > 0xFFFFu ? 0xFFFFu : newMax);
+		dst->curHp = (uint16_t) newCur;
+		dst->fainted = real->fainted;
+		dst->status1 = real->status1;
+		memcpy(dst->statStages, real->statStages, sizeof(dst->statStages));
+		dst->activeGimmick = real->activeGimmick;
+		dst->dynamaxTurns = real->dynamaxTurns;
+		dst->dynamaxLevel = real->dynamaxLevel;
+		dst->protectStreak = real->protectStreak;
+		dst->tauntTurns = real->tauntTurns;
+		dst->encoreTurns = real->encoreTurns;
+		dst->disableTurns = real->disableTurns;
+		dst->choicedMove = real->choicedMove;
+		dst->substituteHp = real->substituteHp;
+		dst->turnsOnField = real->turnsOnField;
+		dst->flinched = real->flinched;
+		dst->protectedMove = real->protectedMove;
+		dst->hasUsedGimmick = real->hasUsedGimmick;
+		dst->encoredMove = real->encoredMove;
+		dst->disabledMove = real->disabledMove;
+		dst->lastMove = real->lastMove;
+		dst->toxicCounter = real->toxicCounter;
+		dst->throatChopTurns = real->throatChopTurns;
+		dst->speedSwapped = real->speedSwapped;
+	}
+}
+
+static uint8_t CliCountAliveParty(const struct PoketopiaSimState* st, uint8_t side) {
+	uint8_t alive = 0u;
+	for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
+		const struct PoketopiaSimMon* m = &st->party[side][i];
+		if (m->species != 0u && !m->fainted && m->curHp > 0u) {
+			alive++;
+		}
+	}
+	return alive;
+}
+
+static uint8_t CliExtractRomGimmickReq(uint8_t gimmickFlags) {
+	for (uint8_t g = 1u; g <= POKE_AIB_ROM_GIMMICK_TERA; ++g) {
+		if (gimmickFlags & (1u << g)) return g;
+	}
+	return POKE_AIB_ROM_GIMMICK_NONE;
+}
+
+static void CliDecodeDecisionToSimAction(
+	const struct PoketopiaSimState* realSim,
+	uint8_t realSide,
+	uint8_t realFlank,
+	const struct PoketopiaAiBattleThinkDecision* dec,
+	struct PoketopiaSimSlotAction* outAct) {
+	memset(outAct, 0, sizeof(*outAct));
+	outAct->actionType = POKE_SIM_ACT_NONE;
+	uint8_t activeSlot = realSim->activeIdx[realSide][realFlank];
+	if (activeSlot == POKE_SIM_SLOT_NONE || activeSlot >= POKE_AIB_MAX_PARTY) {
+		return;
+	}
+	const struct PoketopiaSimMon* mon = &realSim->party[realSide][activeSlot];
+	if (mon->species == 0u || mon->fainted || mon->curHp == 0u) {
+		return;
+	}
+
+	if (dec->actionType == POKE_SIM_ACT_SWITCH
+			&& dec->switchPartySlot < POKE_AIB_MAX_PARTY) {
+		uint8_t sw = dec->switchPartySlot;
+		const struct PoketopiaSimMon* cand = &realSim->party[realSide][sw];
+		bool alreadyActive = (sw == realSim->activeIdx[realSide][0]
+			|| (realSim->format == POKE_AI_FORMAT_DOUBLES && sw == realSim->activeIdx[realSide][1]));
+		if (cand->species != 0u && !cand->fainted && cand->curHp > 0u && !alreadyActive) {
+			outAct->actionType = POKE_SIM_ACT_SWITCH;
+			outAct->switchPartySlot = sw;
+			outAct->gimmickReq = POKE_AIB_ROM_GIMMICK_NONE;
+			return;
+		}
+	}
+
+	uint8_t mvSlot = (dec->moveSlot < POKE_AIB_MAX_MOVES) ? dec->moveSlot : 0u;
+	if (mon->moves[mvSlot] == 0u) {
+		for (uint8_t k = 0; k < POKE_AIB_MAX_MOVES; ++k) {
+			if (mon->moves[k] != 0u) {
+				mvSlot = k;
+				break;
+			}
+		}
+	}
+	outAct->actionType = POKE_SIM_ACT_MOVE;
+	outAct->moveSlot = mvSlot;
+	uint8_t romSide = dec->targetBattler & 1u;
+	outAct->targetFlank = (realSim->format == POKE_AI_FORMAT_DOUBLES) ? ((dec->targetBattler >> 1) & 1u) : 0u;
+	outAct->targetSide = (romSide == (realSide & 1u)) ? realSide : (realSide ^ 1u);
+	outAct->gimmickReq = CliExtractRomGimmickReq(dec->gimmickFlags);
+}
+
+static void CliResetVolatileOnSwitchIn(struct PoketopiaSimMon* m) {
+	m->turnsOnField = 0u;
+	m->flinched = 0u;
+	m->protectStreak = 0u;
+	m->protectedMove = 0u;
+	m->tauntTurns = 0u;
+	m->encoreTurns = 0u;
+	m->encoredMove = 0u;
+	m->disableTurns = 0u;
+	m->disabledMove = 0u;
+	m->choicedMove = 0u;
+	m->substituteHp = 0u;
+	m->throatChopTurns = 0u;
+	m->speedSwapped = 0u;
+	memset(m->statStages, 0, sizeof(m->statStages));
+}
+
+static void CliHandlePostKoSwitches(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* sim,
+	struct PoketopiaAiBattleSession* sessA,
+	struct PoketopiaAiBattleSession* sessB,
+	const struct PoketopiaAiBattleWeights* wA,
+	const struct PoketopiaAiBattleWeights* wB,
+	uint8_t allowedRomMask,
+	uint16_t timeBudgetMs,
+	uint32_t turnSeed,
+	uint32_t* nextSeq,
+	uint32_t* maxTurnMsA) {
+	uint8_t maxFlanks = (sim->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
+	for (uint8_t side = 0; side < 2u; ++side) {
+		if (CliCountAliveParty(sim, side) == 0u) continue;
+		uint8_t needMask = 0u;
+		uint8_t occupiedMask = 0u;
+		for (uint8_t f = 0; f < maxFlanks; ++f) {
+			uint8_t idx = sim->activeIdx[side][f];
+			if (idx != POKE_SIM_SLOT_NONE && idx < POKE_AIB_MAX_PARTY
+					&& sim->party[side][idx].species != 0u
+					&& !sim->party[side][idx].fainted
+					&& sim->party[side][idx].curHp > 0u) {
+				occupiedMask |= (uint8_t) (1u << idx);
+			} else {
+				needMask |= (uint8_t) (1u << f);
+			}
+		}
+		if (needMask == 0u) continue;
+
+		/* Check if any living bench Pokemon exists to fill empty flank(s). */
+		bool hasBench = false;
+		for (uint8_t p = 0; p < POKE_AIB_MAX_PARTY; ++p) {
+			if ((occupiedMask & (1u << p)) == 0u && sim->party[side][p].species != 0u
+					&& !sim->party[side][p].fainted && sim->party[side][p].curHp > 0u) {
+				hasBench = true;
+				break;
+			}
+		}
+		if (!hasBench) {
+			for (uint8_t f = 0; f < maxFlanks; ++f) {
+				if (needMask & (1u << f)) sim->activeIdx[side][f] = POKE_SIM_SLOT_NONE;
+			}
+			continue;
+		}
+
+		struct PoketopiaAiBattleSession* sess = (side == 0u) ? sessA : sessB;
+		const struct PoketopiaAiBattleWeights* w = (side == 0u) ? wA : wB;
+		struct PoketopiaAiBattleThinkReq req;
+		memset(&req, 0, sizeof(req));
+		req.format = sim->format;
+		req.promptType = POKE_AIB_PROMPT_POST_KO_SWITCH;
+		req.turnNumber = sim->turnNumber;
+		req.timeBudgetMs = timeBudgetMs;
+		req.slotOrderNeeded = needMask;
+		req.forcedSwitchSlotMask = needMask;
+		req.searchSeed = turnSeed ^ (0x9E3779B9u + side * 37u);
+		req.weightsOverride = w;
+		CliBuildPerspectiveState(bdb, sess, sim, side, allowedRomMask, &req.baseState);
+
+		struct PoketopiaAiBattleThinkResult res;
+		uint64_t t0 = CliNowMs();
+		bool ok = PoketopiaAiBattleDecide(bdb, sess, &req, &res);
+		uint32_t dt = (uint32_t) (CliNowMs() - t0);
+		if (side == 0u && dt > *maxTurnMsA) {
+			*maxTurnMsA = dt;
+		}
+
+		for (uint8_t f = 0; f < maxFlanks; ++f) {
+			if ((needMask & (1u << f)) == 0u) continue;
+			uint8_t chosen = POKE_SIM_SLOT_NONE;
+			if (ok && res.ok && res.decisions[f].switchPartySlot < POKE_AIB_MAX_PARTY) {
+				uint8_t cand = res.decisions[f].switchPartySlot;
+				if ((occupiedMask & (1u << cand)) == 0u && sim->party[side][cand].species != 0u
+						&& !sim->party[side][cand].fainted && sim->party[side][cand].curHp > 0u) {
+					chosen = cand;
+				}
+			}
+			if (chosen == POKE_SIM_SLOT_NONE) {
+				for (uint8_t p = 0; p < POKE_AIB_MAX_PARTY; ++p) {
+					if ((occupiedMask & (1u << p)) == 0u && sim->party[side][p].species != 0u
+							&& !sim->party[side][p].fainted && sim->party[side][p].curHp > 0u) {
+						chosen = p;
+						break;
+					}
+				}
+			}
+			sim->activeIdx[side][f] = chosen;
+			if (chosen != POKE_SIM_SLOT_NONE) {
+				occupiedMask |= (uint8_t) (1u << chosen);
+				CliResetVolatileOnSwitchIn(&sim->party[side][chosen]);
+				CliEmitEventBoth(sessA, sessB, nextSeq, POKE_AIB_EVT_SWITCH_IN, side, f, chosen, 0u, 0u);
+				if (CliIsEntryAbility(bdb, sim->party[side][chosen].ability)) {
+					CliEmitEventBoth(sessA, sessB, nextSeq, POKE_AIB_EVT_ABILITY_REVEALED,
+						side, f, chosen, sim->party[side][chosen].ability, 0u);
+				}
+			}
+		}
+	}
+}
+
+static int RunSelfPlayCli(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t format,
+	const char* weightsPathA,
+	const char* weightsPathB,
+	uint32_t matches,
+	uint32_t seed,
+	uint16_t timeBudgetMs,
+	uint16_t maxTurns) {
+	if (format != POKE_AI_FORMAT_SINGLES && format != POKE_AI_FORMAT_DOUBLES) {
+		fprintf(stderr, "Invalid --format (expected 0 or 1)\n");
+		return 2;
+	}
+	if (matches == 0u) {
+		fprintf(stderr, "Invalid --matches (expected >= 1)\n");
+		return 2;
+	}
+	if (timeBudgetMs == 0u) timeBudgetMs = 25u;
+	if (maxTurns == 0u) maxTurns = 60u;
+
+	struct PoketopiaAiBattleWeights wA, wB;
+	if (weightsPathA) {
+		if (!PoketopiaAiBattleLoadWeightsTsv(&wA, weightsPathA)) {
+			fprintf(stderr, "Failed to load --weights-a TSV: %s\n", weightsPathA);
+			return 1;
+		}
+	} else {
+		PoketopiaAiBattleSetDefaultWeights(&wA, format);
+	}
+	if (weightsPathB) {
+		if (!PoketopiaAiBattleLoadWeightsTsv(&wB, weightsPathB)) {
+			fprintf(stderr, "Failed to load --weights-b TSV: %s\n", weightsPathB);
+			return 1;
+		}
+	} else {
+		PoketopiaAiBattleSetDefaultWeights(&wB, format);
+	}
+
+	uint8_t fmtBit = (format == POKE_AI_FORMAT_DOUBLES) ? POKE_AIB_FMT_MASK_DOUBLES : POKE_AIB_FMT_MASK_SINGLES;
+	uint32_t* npcIdx = bdb->npcSetCount ? (uint32_t*) malloc(bdb->npcSetCount * sizeof(uint32_t)) : NULL;
+	uint32_t npcCount = 0u;
+	for (uint32_t i = 0; i < bdb->npcSetCount; ++i) {
+		if ((bdb->npcSets[i].formatMask & fmtBit) != 0u && CliSpeciesUsable(bdb, bdb->npcSets[i].species)) {
+			npcIdx[npcCount++] = i;
+		}
+	}
+	uint32_t* archIdx = bdb->archetypeCount ? (uint32_t*) malloc(bdb->archetypeCount * sizeof(uint32_t)) : NULL;
+	uint32_t archCount = 0u;
+	for (uint32_t i = 0; i < bdb->archetypeCount; ++i) {
+		if ((bdb->archetypes[i].formatMask & fmtBit) != 0u && CliSpeciesUsable(bdb, bdb->archetypes[i].species)) {
+			archIdx[archCount++] = i;
+		}
+	}
+	uint32_t* buildIdx = bdb->speciesBuildCount ? (uint32_t*) malloc(bdb->speciesBuildCount * sizeof(uint32_t)) : NULL;
+	uint32_t buildCount = 0u;
+	for (uint32_t i = 0; i < bdb->speciesBuildCount; ++i) {
+		if ((bdb->speciesBuilds[i].formatMask & fmtBit) != 0u
+				&& CliSpeciesUsable(bdb, bdb->speciesBuilds[i].species)
+				&& bdb->speciesBuilds[i].moves[0] != 0u) {
+			buildIdx[buildCount++] = i;
+		}
+	}
+	if (buildCount == 0u) {
+		free(npcIdx);
+		free(archIdx);
+		free(buildIdx);
+		fprintf(stderr, "No usable species builds found for format %u\n", format);
+		return 1;
+	}
+
+	uint64_t totalStartMs = CliNowMs();
+	uint32_t rng = seed ? seed : 0xC0FFEE42u;
+	uint32_t winsA = 0u, winsB = 0u, draws = 0u;
+	int64_t sumKoDiffA = 0;
+	uint64_t sumTurns = 0u;
+	uint64_t sumSwitchesA = 0u;
+	uint32_t excessSwitchMatches = 0u;
+	uint32_t timeoutOrLoopMatches = 0u;
+	uint32_t maxTurnMsA = 0u;
+	uint8_t maxFlanks = (format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
+	const uint8_t allowedRomMask = POKE_AI_GIMMICK_ALL;
+
+	struct CliTeam pairTeam0, pairTeam1;
+	memset(&pairTeam0, 0, sizeof(pairTeam0));
+	memset(&pairTeam1, 0, sizeof(pairTeam1));
+
+	for (uint32_t m = 0; m < matches; ++m) {
+		/* Generate a new deterministic pair on even matches; swap sides on odd matches. */
+		if ((m & 1u) == 0u) {
+			uint8_t layerA = (uint8_t) ((m / 2u) % 3u);
+			uint8_t layerB = (uint8_t) (((m / 2u) + 1u) % 3u);
+			if (!CliSampleTeam(bdb, format, layerA, npcIdx, npcCount, archIdx, archCount, buildIdx, buildCount, &rng, &pairTeam0)
+					|| !CliSampleTeam(bdb, format, layerB, npcIdx, npcCount, archIdx, archCount, buildIdx, buildCount, &rng, &pairTeam1)) {
+				free(npcIdx);
+				free(archIdx);
+				free(buildIdx);
+				fprintf(stderr, "Failed to sample self-play teams for match %u\n", m);
+				return 1;
+			}
+		}
+		const struct CliTeam* teamA = ((m & 1u) == 0u) ? &pairTeam0 : &pairTeam1;
+		const struct CliTeam* teamB = ((m & 1u) == 0u) ? &pairTeam1 : &pairTeam0;
+
+		struct PoketopiaSimState sim;
+		memset(&sim, 0, sizeof(sim));
+		sim.format = format;
+		sim.activeIdx[0][0] = POKE_SIM_SLOT_NONE;
+		sim.activeIdx[0][1] = POKE_SIM_SLOT_NONE;
+		sim.activeIdx[1][0] = POKE_SIM_SLOT_NONE;
+		sim.activeIdx[1][1] = POKE_SIM_SLOT_NONE;
+		sim.partyCount[0] = teamA->count;
+		sim.partyCount[1] = teamB->count;
+
+		struct PoketopiaAiBattleSelfSlot selfA[POKE_AIB_MAX_PARTY];
+		struct PoketopiaAiBattleSelfSlot selfB[POKE_AIB_MAX_PARTY];
+		for (uint8_t i = 0; i < teamA->count; ++i) {
+			CliInitSimMonFromSpec(bdb, &teamA->slots[i], allowedRomMask, &sim.party[0][i], &selfA[i]);
+		}
+		for (uint8_t i = 0; i < teamB->count; ++i) {
+			CliInitSimMonFromSpec(bdb, &teamB->slots[i], allowedRomMask, &sim.party[1][i], &selfB[i]);
+		}
+		for (uint8_t f = 0; f < maxFlanks; ++f) {
+			sim.activeIdx[0][f] = f;
+			sim.activeIdx[1][f] = f;
+		}
+
+		uint32_t pairSeed = seed ^ ((m / 2u) * 2654435761u + 1013904223u);
+		uint32_t swapBit = m & 1u;
+		uint32_t seedA = pairSeed ^ (swapBit ? 0x2222u : 0x1111u);
+		uint32_t seedB = pairSeed ^ (swapBit ? 0x1111u : 0x2222u);
+		struct PoketopiaAiBattleSession sessA, sessB;
+		CliInitPublicSession(&sessA, bdb, format, 0u, seedA, allowedRomMask, teamA, selfA, teamB);
+		CliInitPublicSession(&sessB, bdb, format, 1u, seedB, allowedRomMask, teamB, selfB, teamA);
+
+		uint32_t nextSeq = 1u;
+		for (uint8_t s = 0; s < 2u; ++s) {
+			for (uint8_t f = 0; f < maxFlanks; ++f) {
+				uint8_t slot = sim.activeIdx[s][f];
+				CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_SWITCH_IN, s, f, slot, 0u, 0u);
+				if (CliIsEntryAbility(bdb, sim.party[s][slot].ability)) {
+					CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_ABILITY_REVEALED,
+						s, f, slot, sim.party[s][slot].ability, 0u);
+				}
+			}
+		}
+
+		uint32_t stepRng = pairSeed ^ 0x7F4A7C15u;
+		uint16_t turns = 0u;
+		uint8_t maxConsecSwitchesA = 0u;
+		bool matchTimeoutOrLoop = false;
+
+		while (turns < maxTurns && CliCountAliveParty(&sim, 0u) > 0u && CliCountAliveParty(&sim, 1u) > 0u) {
+			uint8_t preActiveIdx[2][POKE_SIM_MAX_FLANKS];
+			uint16_t prevItem[2][POKE_AIB_MAX_PARTY];
+			uint8_t prevGimmick[2][POKE_AIB_MAX_PARTY];
+			uint8_t prevFainted[2][POKE_AIB_MAX_PARTY];
+			uint8_t prevGimmickUsed[2] = { sim.gimmickUsedMask[0], sim.gimmickUsedMask[1] };
+			memcpy(preActiveIdx, sim.activeIdx, sizeof(preActiveIdx));
+			for (uint8_t s = 0; s < 2u; ++s) {
+				for (uint8_t p = 0; p < POKE_AIB_MAX_PARTY; ++p) {
+					prevItem[s][p] = sim.party[s][p].item;
+					prevGimmick[s][p] = sim.party[s][p].activeGimmick;
+					prevFainted[s][p] = sim.party[s][p].fainted;
+				}
+			}
+
+			struct PoketopiaSimJointAction ja;
+			memset(&ja, 0, sizeof(ja));
+			for (uint8_t s = 0; s < 2u; ++s) {
+				for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+					ja.actions[s][f].actionType = POKE_SIM_ACT_NONE;
+				}
+			}
+
+			for (uint8_t s = 0; s < 2u; ++s) {
+				uint8_t needMask = 0u;
+				for (uint8_t f = 0; f < maxFlanks; ++f) {
+					uint8_t idx = sim.activeIdx[s][f];
+					if (idx != POKE_SIM_SLOT_NONE && idx < POKE_AIB_MAX_PARTY
+							&& sim.party[s][idx].species != 0u
+							&& !sim.party[s][idx].fainted && sim.party[s][idx].curHp > 0u) {
+						needMask |= (uint8_t) (1u << f);
+					}
+				}
+				if (needMask == 0u) continue;
+
+				struct PoketopiaAiBattleSession* sess = (s == 0u) ? &sessA : &sessB;
+				const struct PoketopiaAiBattleWeights* w = (s == 0u) ? &wA : &wB;
+				struct PoketopiaAiBattleThinkReq req;
+				memset(&req, 0, sizeof(req));
+				req.format = format;
+				req.promptType = POKE_AIB_PROMPT_ACTION;
+				req.turnNumber = (uint16_t) (turns + 1u);
+				req.timeBudgetMs = timeBudgetMs;
+				req.activeMask = needMask;
+				req.slotOrderNeeded = needMask;
+				uint32_t logicalSide = (uint32_t) (s ^ swapBit);
+				req.searchSeed = pairSeed ^ (uint32_t) ((turns + 1u) * 131u + logicalSide * 17u);
+				req.weightsOverride = w;
+				CliBuildPerspectiveState(bdb, sess, &sim, s, allowedRomMask, &req.baseState);
+
+				struct PoketopiaAiBattleThinkResult res;
+				uint64_t t0 = CliNowMs();
+				bool ok = PoketopiaAiBattleDecide(bdb, sess, &req, &res);
+				uint32_t dt = (uint32_t) (CliNowMs() - t0);
+				if (s == 0u) {
+					if (dt > maxTurnMsA) maxTurnMsA = dt;
+					if (dt >= POKE_AIB_TIME_HARD_MAX_MS) matchTimeoutOrLoop = true;
+				}
+				if (!ok || !res.ok) {
+					matchTimeoutOrLoop = true;
+					break;
+				}
+				for (uint8_t f = 0; f < maxFlanks; ++f) {
+					if (needMask & (1u << f)) {
+						CliDecodeDecisionToSimAction(&sim, s, f, &res.decisions[f], &ja.actions[s][f]);
+					}
+				}
+			}
+
+			/* Prevent duplicate switches to the same bench slot on one Doubles turn. */
+			if (format == POKE_AI_FORMAT_DOUBLES) {
+				for (uint8_t s = 0; s < 2u; ++s) {
+					if (ja.actions[s][0].actionType == POKE_SIM_ACT_SWITCH
+							&& ja.actions[s][1].actionType == POKE_SIM_ACT_SWITCH
+							&& ja.actions[s][0].switchPartySlot == ja.actions[s][1].switchPartySlot) {
+						ja.actions[s][1].actionType = POKE_SIM_ACT_MOVE;
+						ja.actions[s][1].moveSlot = 0u;
+						ja.actions[s][1].targetSide = s ^ 1u;
+						ja.actions[s][1].targetFlank = 0u;
+						ja.actions[s][1].gimmickReq = POKE_AIB_ROM_GIMMICK_NONE;
+					}
+				}
+			}
+
+			struct PoketopiaSimStepTrace trace;
+			memset(&trace, 0, sizeof(trace));
+			if (!PoketopiaSimStepTurnTrace(bdb, &sim, &ja, &stepRng, &trace)) {
+				matchTimeoutOrLoop = true;
+				break;
+			}
+			turns++;
+			if (sim.consecutiveSwitches[0] > maxConsecSwitchesA) {
+				maxConsecSwitchesA = sim.consecutiveSwitches[0];
+			}
+
+			/* Emit public combat events observed by both sessions. */
+			for (uint8_t s = 0; s < 2u; ++s) {
+				for (uint8_t f = 0; f < maxFlanks; ++f) {
+					if (sim.activeIdx[s][f] != preActiveIdx[s][f]
+							&& sim.activeIdx[s][f] != POKE_SIM_SLOT_NONE
+							&& sim.activeIdx[s][f] < POKE_AIB_MAX_PARTY) {
+						uint8_t newSlot = sim.activeIdx[s][f];
+						CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_SWITCH_IN, s, f, newSlot, 0u, 0u);
+						if (CliIsEntryAbility(bdb, sim.party[s][newSlot].ability)) {
+							CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_ABILITY_REVEALED,
+								s, f, newSlot, sim.party[s][newSlot].ability, 0u);
+						}
+					}
+				}
+			}
+			for (uint8_t i = 0; i < trace.turnOrderCount; ++i) {
+				const struct PoketopiaSimTurnOrderEntry* e = &trace.turnOrder[i];
+				if (e->actionType == POKE_SIM_ACT_MOVE && e->moveId != 0u && e->side < 2u && e->flank < POKE_SIM_MAX_FLANKS) {
+					/* Attribute the move to the pre-turn occupant so pivots (e.g. U-turn) do not tag the replacement. */
+					uint8_t slot = preActiveIdx[e->side][e->flank];
+					if (slot == POKE_SIM_SLOT_NONE) slot = sim.activeIdx[e->side][e->flank];
+					if (slot < POKE_AIB_MAX_PARTY) {
+						CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_MOVE_USED,
+							e->side, e->flank, slot, e->moveId, 0u);
+					}
+				}
+			}
+			for (uint8_t s = 0; s < 2u; ++s) {
+				if ((prevGimmickUsed[s] & (1u << POKE_AIB_ROM_GIMMICK_Z_MOVE)) == 0u
+						&& (sim.gimmickUsedMask[s] & (1u << POKE_AIB_ROM_GIMMICK_Z_MOVE)) != 0u) {
+					for (uint8_t f = 0; f < maxFlanks; ++f) {
+						if (ja.actions[s][f].gimmickReq == POKE_AIB_ROM_GIMMICK_Z_MOVE) {
+							uint8_t zSlot = preActiveIdx[s][f];
+							if (zSlot < POKE_AIB_MAX_PARTY) {
+								CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_GIMMICK_USED,
+									s, f, zSlot, POKE_AIB_ROM_GIMMICK_Z_MOVE, 0u);
+							}
+						}
+					}
+				}
+				for (uint8_t p = 0; p < POKE_AIB_MAX_PARTY; ++p) {
+					const struct PoketopiaSimMon* mon = &sim.party[s][p];
+					if (mon->species == 0u) continue;
+					if (prevGimmick[s][p] == 0u && mon->activeGimmick != 0u) {
+						uint16_t teraArg = (mon->activeGimmick == POKE_AIB_ROM_GIMMICK_TERA) ? mon->type1 : 0u;
+						CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_GIMMICK_USED,
+							s, 0u, p, mon->activeGimmick, teraArg);
+					}
+					if (prevItem[s][p] != 0u && mon->item == 0u) {
+						CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_ITEM_LOST,
+							s, 0u, p, prevItem[s][p], 0u);
+					} else if (mon->choicedMove != 0u && mon->item != 0u
+							&& bdb->baseDb->items && mon->item < POKE_AI_MAX_ITEMS_CAP) {
+						uint32_t itf = bdb->baseDb->items[mon->item].flags;
+						if (itf & (POKE_AI_IFLAG_CHOICE_SCARF | POKE_AI_IFLAG_CHOICE_BAND | POKE_AI_IFLAG_CHOICE_SPECS)) {
+							CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_ITEM_REVEALED,
+								s, 0u, p, mon->item, 0u);
+						}
+					}
+					if (!prevFainted[s][p] && mon->fainted) {
+						CliEmitEventBoth(&sessA, &sessB, &nextSeq, POKE_AIB_EVT_FAINTED,
+							s, 0u, p, 0u, 0u);
+					}
+				}
+			}
+
+			CliHandlePostKoSwitches(
+				bdb, &sim, &sessA, &sessB, &wA, &wB,
+				allowedRomMask, timeBudgetMs,
+				pairSeed ^ (uint32_t) ((turns + 1u) * 977u),
+				&nextSeq, &maxTurnMsA);
+		}
+
+		uint8_t aliveA = CliCountAliveParty(&sim, 0u);
+		uint8_t aliveB = CliCountAliveParty(&sim, 1u);
+		if (aliveA > 0u && aliveB == 0u) {
+			winsA++;
+		} else if (aliveB > 0u && aliveA == 0u) {
+			winsB++;
+		} else {
+			draws++;
+			if (aliveA > 0u && aliveB > 0u && turns >= maxTurns) {
+				matchTimeoutOrLoop = true;
+			}
+		}
+
+		int32_t koDiff = (int32_t) ((int) teamB->count - (int) aliveB)
+			- (int32_t) ((int) teamA->count - (int) aliveA);
+		sumKoDiffA += koDiff;
+		sumTurns += turns;
+		sumSwitchesA += sim.totalSwitches[0];
+		if (sim.totalSwitches[0] >= 10u || maxConsecSwitchesA >= 3u) {
+			excessSwitchMatches++;
+		}
+		if (matchTimeoutOrLoop) {
+			timeoutOrLoopMatches++;
+		}
+	}
+
+	uint64_t elapsedTotalMs = CliNowMs() - totalStartMs;
+	double denom = (double) matches;
+	printf("{\"ok\":true,\"format\":%u,\"matches\":%u,\"winsA\":%u,\"winsB\":%u,\"draws\":%u,"
+		"\"winRateA\":%.4f,\"avgKoDiffA\":%.4f,\"avgTurns\":%.4f,\"avgSwitchesA\":%.4f,"
+		"\"excessSwitchRateA\":%.4f,\"timeoutOrLoopRateA\":%.4f,\"maxTurnMsA\":%u,\"elapsedTotalMs\":%llu}\n",
+		format, matches, winsA, winsB, draws,
+		(double) winsA / denom,
+		(double) sumKoDiffA / denom,
+		(double) sumTurns / denom,
+		(double) sumSwitchesA / denom,
+		(double) excessSwitchMatches / denom,
+		(double) timeoutOrLoopMatches / denom,
+		maxTurnMsA,
+		(unsigned long long) elapsedTotalMs);
+
+	free(npcIdx);
+	free(archIdx);
+	free(buildIdx);
+	return 0;
+}
+
 int main(int argc, char** argv) {
 	const char* assetsDir = NULL;
 	const char* weightsDump = NULL;
 	const char* weightsPath = NULL;
+	const char* weightsPathA = NULL;
+	const char* weightsPathB = NULL;
 	bool beliefDump = false;
 	bool simStep = false;
 	bool thinkMode = false;
+	bool selfPlayMode = false;
+	uint8_t spFormat = POKE_AI_FORMAT_SINGLES;
+	uint32_t spMatches = 12u;
+	uint32_t spSeed = 42u;
+	uint16_t spTimeBudgetMs = 25u;
+	uint16_t spMaxTurns = 60u;
 
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--assets") == 0 && i + 1 < argc) {
@@ -649,8 +1892,24 @@ int main(int argc, char** argv) {
 			simStep = true;
 		} else if (strcmp(argv[i], "--think") == 0) {
 			thinkMode = true;
+		} else if (strcmp(argv[i], "--self-play") == 0) {
+			selfPlayMode = true;
 		} else if (strcmp(argv[i], "--weights") == 0 && i + 1 < argc) {
 			weightsPath = argv[++i];
+		} else if (strcmp(argv[i], "--weights-a") == 0 && i + 1 < argc) {
+			weightsPathA = argv[++i];
+		} else if (strcmp(argv[i], "--weights-b") == 0 && i + 1 < argc) {
+			weightsPathB = argv[++i];
+		} else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
+			spFormat = (uint8_t) strtoul(argv[++i], NULL, 10);
+		} else if (strcmp(argv[i], "--matches") == 0 && i + 1 < argc) {
+			spMatches = (uint32_t) strtoul(argv[++i], NULL, 10);
+		} else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
+			spSeed = (uint32_t) strtoul(argv[++i], NULL, 10);
+		} else if (strcmp(argv[i], "--time-budget-ms") == 0 && i + 1 < argc) {
+			spTimeBudgetMs = (uint16_t) strtoul(argv[++i], NULL, 10);
+		} else if (strcmp(argv[i], "--max-turns") == 0 && i + 1 < argc) {
+			spMaxTurns = (uint16_t) strtoul(argv[++i], NULL, 10);
 		} else if (strcmp(argv[i], "--weights-dump") == 0 && i + 1 < argc) {
 			weightsDump = argv[++i];
 		}
@@ -670,8 +1929,8 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 
-	if (!assetsDir || (!beliefDump && !simStep && !thinkMode)) {
-		fprintf(stderr, "Usage: %s --assets <dir> --belief-dump | --sim-step | --think [--weights <tsv>] | --weights-dump <arg>\n", argv[0]);
+	if (!assetsDir || (!beliefDump && !simStep && !thinkMode && !selfPlayMode)) {
+		fprintf(stderr, "Usage: %s --assets <dir> --belief-dump | --sim-step | --think [--weights <tsv>] | --self-play [--format <0|1>] [--weights-a <tsv>] [--weights-b <tsv>] [--matches <m>] [--seed <n>] | --weights-dump <arg>\n", argv[0]);
 		return 2;
 	}
 
@@ -695,6 +1954,12 @@ int main(int argc, char** argv) {
 	}
 	if (thinkMode) {
 		int rc = RunThinkCli(&bdb, weightsPath);
+		PoketopiaAiBattleDbDeinit(&bdb);
+		PoketopiaAiDbDeinit(&baseDb);
+		return rc;
+	}
+	if (selfPlayMode) {
+		int rc = RunSelfPlayCli(&bdb, spFormat, weightsPathA, weightsPathB, spMatches, spSeed, spTimeBudgetMs, spMaxTurns);
 		PoketopiaAiBattleDbDeinit(&bdb);
 		PoketopiaAiDbDeinit(&baseDb);
 		return rc;

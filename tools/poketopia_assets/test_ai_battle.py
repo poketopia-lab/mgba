@@ -4222,6 +4222,187 @@ int main(int argc, char** argv) {{
     return 0 if failed == 0 else 1
 
 
+def verify_ga(mgba_root: Path, assets_dir: Path) -> int:
+    """Verify CLI ``--self-play`` arena and GA trainer smoke invariants.
+
+    Runs deterministic Singles/Doubles self-play checks, confirms exact JSON
+    schema and repeatability, executes a 1-generation GA smoke run into a
+    temporary directory, and verifies the emitted 38-key TSV loads cleanly
+    via ``PoketopiaAiBattleLoadWeightsTsv`` within interpretable bounds.
+    """
+    passed = 0
+    failed = 0
+
+    def check(name: str, cond: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if cond:
+            passed += 1
+            print(f"PASS: {name}" + (f" ({detail})" if detail else ""))
+        else:
+            failed += 1
+            print(f"FAIL: {name}" + (f" ({detail})" if detail else ""))
+
+    try:
+        cli_bin = _build_battle_cli(mgba_root)
+        check("0. Compile poketopia_battle_cli (-std=c11 -O2 -Wall -Wextra -Werror)", True, str(cli_bin))
+    except Exception as exc:
+        check("0. Compile poketopia_battle_cli (-std=c11 -O2 -Wall -Wextra -Werror)", False, str(exc))
+        print(f"SUMMARY: {passed} passed, {failed} failed")
+        return 1
+
+    required_keys = {
+        "ok",
+        "format",
+        "matches",
+        "winsA",
+        "winsB",
+        "draws",
+        "winRateA",
+        "avgKoDiffA",
+        "avgTurns",
+        "avgSwitchesA",
+        "excessSwitchRateA",
+        "timeoutOrLoopRateA",
+        "maxTurnMsA",
+        "elapsedTotalMs",
+    }
+    weights_singles = mgba_root / "tools" / "poketopia_assets" / "battle_weights_singles.tsv"
+    weights_doubles = mgba_root / "tools" / "poketopia_assets" / "battle_weights_doubles.tsv"
+
+    for fmt_int, fmt_name, wpath in ((0, "singles", weights_singles), (1, "doubles", weights_doubles)):
+        cmd = [
+            str(cli_bin),
+            "--self-play",
+            "--assets",
+            str(assets_dir),
+            "--format",
+            str(fmt_int),
+            "--weights-a",
+            str(wpath),
+            "--weights-b",
+            str(wpath),
+            "--matches",
+            "4",
+            "--seed",
+            "77",
+            "--time-budget-ms",
+            "15",
+            "--max-turns",
+            "40",
+        ]
+        r1 = subprocess.run(cmd, text=True, capture_output=True, timeout=30, check=False)
+        r2 = subprocess.run(cmd, text=True, capture_output=True, timeout=30, check=False)
+        ok_rc = r1.returncode == 0 and r2.returncode == 0
+        if not ok_rc:
+            check(f"self_play_{fmt_name}_schema_and_determinism", False, f"rc={r1.returncode}/{r2.returncode} err={r1.stderr.strip()}")
+            continue
+        d1 = json.loads(r1.stdout.strip().splitlines()[-1])
+        d2 = json.loads(r2.stdout.strip().splitlines()[-1])
+        keys_ok = required_keys.issubset(d1.keys()) and d1.get("ok") is True and d1.get("format") == fmt_int
+        counts_ok = (d1["winsA"] + d1["winsB"] + d1["draws"]) == 4 and 0.0 <= d1["winRateA"] <= 1.0
+        rates_ok = 0.0 <= d1["excessSwitchRateA"] <= 1.0 and 0.0 <= d1["timeoutOrLoopRateA"] <= 1.0
+        det_ok = (
+            d1["winsA"] == d2["winsA"]
+            and d1["winsB"] == d2["winsB"]
+            and d1["draws"] == d2["draws"]
+            and d1["avgKoDiffA"] == d2["avgKoDiffA"]
+            and d1["avgTurns"] == d2["avgTurns"]
+            and d1["avgSwitchesA"] == d2["avgSwitchesA"]
+        )
+        check(
+            f"self_play_{fmt_name}_schema_and_determinism",
+            keys_ok and counts_ok and rates_ok and det_ok,
+            f"W/L/D={d1['winsA']}/{d1['winsB']}/{d1['draws']} turns={d1['avgTurns']} ms={d1['elapsedTotalMs']}",
+        )
+
+    # Validate GA trainer helpers and bounds directly without modifying committed TSVs.
+    import sys
+    sys.path.insert(0, str(mgba_root / "tools" / "poketopia_assets"))
+    import train_battle_ai_ga as ga
+
+    fit_val = ga.compute_fitness(
+        {
+            "winRateA": 0.5,
+            "avgKoDiffA": 0.25,
+            "avgTurns": 10.0,
+            "excessSwitchRateA": 0.2,
+            "timeoutOrLoopRateA": 0.1,
+        }
+    )
+    check("ga_fitness_exact_formula", abs(fit_val - 34.9) < 1e-6, f"got={fit_val}")
+
+    for fmt_name, wpath in (("singles", weights_singles), ("doubles", weights_doubles)):
+        base_w = ga.load_weights_tsv(wpath)
+        in_bounds = all(ga.WEIGHT_BOUNDS[k][0] <= base_w[k] <= ga.WEIGHT_BOUNDS[k][1] for k in ga.WEIGHT_KEYS)
+        check(f"ga_baseline_within_bounds_{fmt_name}", in_bounds and len(base_w) == 38, f"keys={len(base_w)}")
+
+    # Run a 1-generation GA smoke test into an isolated temp directory and load output TSV via C CLI.
+    ga_script = mgba_root / "tools" / "poketopia_assets" / "train_battle_ai_ga.py"
+    with tempfile.TemporaryDirectory() as td:
+        out_dir = Path(td) / "ga_out"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(ga_script),
+                "--format",
+                "singles",
+                "--generations",
+                "1",
+                "--population",
+                "4",
+                "--matches-per-eval",
+                "4",
+                "--seed",
+                "42",
+                "--assets",
+                str(assets_dir),
+                "--out-dir",
+                str(out_dir),
+                "--cli",
+                str(cli_bin),
+                "--dry-run-smoke",
+            ],
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        gen_json = out_dir / "singles_gen_00.json"
+        sum_json = out_dir / "singles_summary.json"
+        best_tsv = out_dir / "best_weights_singles.tsv"
+        files_ok = proc.returncode == 0 and gen_json.is_file() and sum_json.is_file() and best_tsv.is_file()
+        check("ga_trainer_smoke_outputs", files_ok, proc.stderr.strip() or proc.stdout.strip())
+        if files_ok:
+            dump = subprocess.run(
+                [str(cli_bin), "--weights-dump", str(best_tsv)],
+                text=True,
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            loaded = json.loads(dump.stdout) if dump.returncode == 0 else {}
+            bounds_ok = (
+                dump.returncode == 0
+                and len(loaded) == 38
+                and all(ga.WEIGHT_BOUNDS[k][0] <= loaded[k] <= ga.WEIGHT_BOUNDS[k][1] for k in ga.WEIGHT_KEYS)
+            )
+            check("ga_best_tsv_c_loader_and_bounds", bounds_ok, f"rc={dump.returncode} keys={len(loaded)}")
+            summary = json.loads(sum_json.read_text(encoding="utf-8"))
+            gen0 = json.loads(gen_json.read_text(encoding="utf-8"))
+            meta_ok = (
+                summary.get("generations_completed") == 1
+                and "best_fitness" in gen0
+                and "baseline_fitness" in gen0
+                and "best_win_rate_vs_baseline" in gen0
+                and "excess_switch_rate" in gen0
+                and "max_turn_ms" in gen0
+            )
+            check("ga_log_json_schema", meta_ok, f"best={gen0.get('best_fitness')} base={gen0.get('baseline_fitness')}")
+
+    print(f"SUMMARY: {passed} passed, {failed} failed")
+    return 0 if failed == 0 else 1
+
+
 def main() -> int:
     """CLI entrypoint for Poketopia battle AI verification."""
     repo_root = Path(__file__).resolve().parents[2]
@@ -4262,6 +4443,11 @@ def main() -> int:
         action="store_true",
         help="Verify only the evaluator, Expectiminimax+PIMC search, and host HPTL integration.",
     )
+    parser.add_argument(
+        "--ga-only",
+        action="store_true",
+        help="Verify only CLI self-play arena and GA trainer smoke invariants.",
+    )
     args = parser.parse_args()
 
     if args.meta_only:
@@ -4272,6 +4458,8 @@ def main() -> int:
         return verify_sim(repo_root, args.emerald.resolve(), args.assets.resolve())
     if args.search_only:
         return verify_search(repo_root, args.emerald.resolve(), args.assets.resolve())
+    if args.ga_only:
+        return verify_ga(repo_root, args.assets.resolve())
     rc = verify_meta(args.emerald.resolve(), args.assets.resolve())
     if rc != 0:
         return rc
@@ -4281,7 +4469,10 @@ def main() -> int:
     rc = verify_sim(repo_root, args.emerald.resolve(), args.assets.resolve())
     if rc != 0:
         return rc
-    return verify_search(repo_root, args.emerald.resolve(), args.assets.resolve())
+    rc = verify_search(repo_root, args.emerald.resolve(), args.assets.resolve())
+    if rc != 0:
+        return rc
+    return verify_ga(repo_root, args.assets.resolve())
 
 
 if __name__ == "__main__":
