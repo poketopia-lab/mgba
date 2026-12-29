@@ -1200,6 +1200,17 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             spot_pixel_count = sum(1 for c in px if c in spot_colors)
             self.assertGreater(spot_pixel_count, 100, "Spinda front sprite must contain composited red spot pixels")
 
+    def test_legend_plate_item_and_judgment_detail(self):
+        import move_detail_gen as mdg
+
+        self.assertEqual(
+            ba.translate_item_ja("ITEM_LEGEND_PLATE", "Legend Plate", {}),
+            "レジェンドプレート",
+        )
+        judgment_desc = mdg.MOVE_OVERRIDES_JA["MOVE_JUDGMENT"]
+        self.assertIn("レジェンドプレート", judgment_desc)
+        self.assertLessEqual(len(judgment_desc.encode("utf-8")), mdg.MAX_NOTE_BULLET_BYTES)
+
 
 if __name__ == "__main__":
     unittest.main()
