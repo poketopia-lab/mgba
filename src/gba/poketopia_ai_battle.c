@@ -4102,6 +4102,7 @@ static bool SimExecuteHitOnTarget(
 struct SimOrderSlot {
 	uint8_t side;
 	uint8_t flank;
+	uint8_t partySlot;
 	int8_t priority;
 	uint16_t speed;
 	uint32_t tieRoll;
@@ -4285,6 +4286,7 @@ bool PoketopiaSimStepTurnTrace(
 			struct SimOrderSlot* slot = &order[orderCount++];
 			slot->side = s;
 			slot->flank = f;
+			slot->partySlot = st->activeIdx[s][f];
 			slot->priority = SimCalcMovePriority(bdb, st, mon, mvId, isDmax);
 			slot->speed = PoketopiaSimCalcEffectiveSpeed(bdb, st, s, f);
 			slot->tieRoll = NextXorshift32(rng);
@@ -4316,6 +4318,10 @@ bool PoketopiaSimStepTurnTrace(
 	for (uint8_t i = 0; i < orderCount; ++i) {
 		uint8_t s = order[i].side;
 		uint8_t f = order[i].flank;
+		/* Skip if this slot was phazed/switched out earlier in the turn so the replacement does not inherit the queued action. */
+		if (st->activeIdx[s][f] != order[i].partySlot) {
+			continue;
+		}
 		struct PoketopiaSimMon* atk = SimGetActiveMonMut(st, s, f);
 		if (!atk || atk->flinched) {
 			continue;

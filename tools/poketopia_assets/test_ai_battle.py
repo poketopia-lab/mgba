@@ -4492,7 +4492,7 @@ int main(int argc, char** argv) {
             rc = 12;
         }
     } else if (strcmp(mode, "i2_unexecuted_move") == 0) {
-        /* Case A: simulator trace sets executed=0 for Fake-Out-flinched move and Taunted status move, executed=1 for Fake Out. */
+        /* Case A: simulator trace sets executed=0 for Fake-Out-flinched move, executed=1 for Fake Out. */
         struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
         sim.format = POKE_AI_FORMAT_SINGLES; sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
         InitBasicMon(&sim.party[0][0], 727u, 22u, 0u, 252u, 282u, 200u, 200u, 150u, 11u, 18u, 11u, 0u);
@@ -4526,6 +4526,45 @@ int main(int argc, char** argv) {
         if (sB.opp[0].revealedMoveCount != 1u || sB.opp[0].revealedMoves[0] != 252u) {
             fprintf(stderr, "I2C: Executed Fake Out missing (count=%u mv=%u)\n", sB.opp[0].revealedMoveCount, sB.opp[0].revealedMoves[0]);
             rc = 23;
+        }
+    } else if (strcmp(mode, "i2_phazed_unexecuted_move") == 0) {
+        /* Faster Roar phazes out slower unacted Roar; replacement must not act/lose PP, and phazed move must not leak. */
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.partyCount[0] = 1u; sim.partyCount[1] = 2u;
+        InitBasicMon(&sim.party[0][0], 727u, 0u, 0u, 46u, 282u, 200u, 200u, 150u, 11u, 18u, 11u, 0u); /* Roar */
+        InitBasicMon(&sim.party[1][0], 485u, 18u, 0u, 46u, 53u, 200u, 200u, 90u, 11u, 9u, 11u, 0u);  /* Roar (unacted) */
+        InitBasicMon(&sim.party[1][1], 591u, 144u, 0u, 188u, 182u, 200u, 200u, 50u, 13u, 4u, 13u, 0u);
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        struct PoketopiaSimJointAction ja; memset(&ja, 0, sizeof(ja));
+        ja.actions[0][0].actionType = POKE_SIM_ACT_MOVE; ja.actions[0][0].moveSlot = 0u; ja.actions[0][0].targetSide = 1u;
+        ja.actions[1][0].actionType = POKE_SIM_ACT_MOVE; ja.actions[1][0].moveSlot = 0u; ja.actions[1][0].targetSide = 0u;
+        struct PoketopiaSimStepTrace tr; memset(&tr, 0, sizeof(tr));
+        uint32_t rng = 11u;
+        if (!PoketopiaSimStepTurnTrace(&bdb, &sim, &ja, &rng, &tr)) return 24;
+        bool sawExecP0 = false, sawUnexecP1 = false;
+        for (uint8_t i = 0; i < tr.turnOrderCount; ++i) {
+            if (tr.turnOrder[i].side == 0u && tr.turnOrder[i].moveId == 46u && tr.turnOrder[i].executed) sawExecP0 = true;
+            if (tr.turnOrder[i].side == 1u && tr.turnOrder[i].moveId == 46u && !tr.turnOrder[i].executed) sawUnexecP1 = true;
+        }
+        if (sim.activeIdx[1][0] != 1u || sim.party[1][1].pp[0] != 10u || !sawExecP0 || !sawUnexecP1) {
+            fprintf(stderr, "I2P-A: phazed order bug act1=%u replPp0=%u exec0=%d unexec1=%d\n",
+                sim.activeIdx[1][0], sim.party[1][1].pp[0], sawExecP0, sawUnexecP1);
+            rc = 25;
+        }
+        struct PoketopiaAiBattleSession sA, sB; InitSessPair(&bdb, &sim, POKE_AI_FORMAT_SINGLES, &sA, &sB);
+        uint8_t preIdx[2][2] = {{0u, 0xFFu}, {0u, 0xFFu}};
+        uint16_t prevItem[2][6] = {{0}}; uint8_t prevG[2][6] = {{0}}, prevF[2][6] = {{0}}, prevGU[2] = {0, 0};
+        uint32_t seq = 1u;
+        CliEmitTurnEvents(&bdb, &sim, &ja, &tr, preIdx, prevItem, prevG, prevF, prevGU, &sA, &sB, &seq);
+        if (sA.opp[0].revealedMoveCount != 0u || sA.opp[1].revealedMoveCount != 0u) {
+            fprintf(stderr, "I2P-B: phazed move leaked opp0=%u opp1=%u\n",
+                sA.opp[0].revealedMoveCount, sA.opp[1].revealedMoveCount);
+            rc = 26;
+        }
+        if (sB.opp[0].revealedMoveCount != 1u || sB.opp[0].revealedMoves[0] != 46u) {
+            fprintf(stderr, "I2P-C: faster executed Roar missing (count=%u mv=%u)\n",
+                sB.opp[0].revealedMoveCount, sB.opp[0].revealedMoves[0]);
+            rc = 27;
         }
     } else if (strcmp(mode, "i3_stellar_tera") == 0) {
         struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
@@ -4647,12 +4686,13 @@ int main(int argc, char** argv) {
                 text=True, capture_output=True, check=False,
             )
             if comp.returncode != 0:
-                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects"):
+                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i2_phazed_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects"):
                     check(f"fix_r1_{label}", False, f"compile failed: {comp.stderr.splitlines()[0] if comp.stderr else comp.returncode}")
             else:
-                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects"):
+                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i2_phazed_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects"):
+                    prefix = "fix_r2_" if label == "i2_phazed_unexecuted_move" else "fix_r1_"
                     run = subprocess.run([str(bpath), label, str(assets_dir)], text=True, capture_output=True, timeout=15, check=False)
-                    check(f"fix_r1_{label}", run.returncode == 0, run.stderr.strip())
+                    check(f"{prefix}{label}", run.returncode == 0, run.stderr.strip())
     except Exception as exc:
         check("fix_r1_c_harness", False, str(exc))
 
