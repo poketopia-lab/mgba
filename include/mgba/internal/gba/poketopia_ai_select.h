@@ -511,17 +511,21 @@ struct PoketopiaAiMonPublic {
 	uint8_t level;
 };
 
+#define POKE_AI_PASSIVE_MASK_EXPLICIT (1u << 7)
+
 struct PoketopiaAiSelectRequest {
-	uint8_t format;           /* POKE_AI_FORMAT_SINGLES or POKE_AI_FORMAT_DOUBLES */
-	uint8_t selfCount;        /* 1..6 valid entries in selfParty[] */
-	uint8_t oppCount;         /* 1..6 valid entries in oppParty[] */
-	uint8_t pickCount;        /* Desired picks (e.g. 3 for Singles, 4 for Doubles, clamped to selfCount) */
-	uint8_t hintCoreMask;     /* Optional soft hint bitmask for fixed Colosseum cores; 0 if none */
-	uint8_t aceReserveLast;   /* Non-zero in Singles to place highest-value closer in final slot when appropriate */
-	uint8_t allowedGimmickMask; /* POKE_AI_GIMMICK_* bitmask (0 = legacy ROM) */
-	uint8_t balanceModeMask;  /* POKE_AI_BALANCE_MASK_* bitmask (0 = vanilla) */
-	uint8_t selectionContext; /* POKE_AI_SELECT_CTX_* (0 = strict rank-1 determinism) */
-	uint32_t selectionSeed;   /* Non-zero RNG seed for close-margin top-3 weighted pick; 0 = rank-1 */
+	uint8_t format;                  /* POKE_AI_FORMAT_SINGLES or POKE_AI_FORMAT_DOUBLES */
+	uint8_t selfCount;               /* 1..6 valid entries in selfParty[] */
+	uint8_t oppCount;                /* 1..6 valid entries in oppParty[] */
+	uint8_t pickCount;               /* Desired picks (e.g. 3 for Singles, 4 for Doubles, clamped to selfCount) */
+	uint8_t hintCoreMask;            /* Optional soft hint bitmask for fixed Colosseum cores; 0 if none */
+	uint8_t aceReserveLast;          /* Non-zero in Singles to place highest-value closer in final slot when appropriate */
+	uint8_t allowedGimmickMask;      /* POKE_AI_GIMMICK_* bitmask (0 = legacy ROM) */
+	uint8_t balanceModeMask;         /* POKE_AI_BALANCE_MASK_* bitmask (0 = vanilla) */
+	uint8_t selectionContext;        /* POKE_AI_SELECT_CTX_* (0 = strict rank-1 determinism) */
+	uint8_t selfPassiveEligibleMask; /* Bit 7 = explicit mask active; bits 0..5 = eligible AI passive slots */
+	uint8_t oppPassiveEligibleMask;  /* Bit 7 = explicit mask active; bits 0..5 = eligible player passive slots */
+	uint32_t selectionSeed;          /* Non-zero RNG seed for close-margin top-3 weighted pick; 0 = rank-1 */
 	struct PoketopiaAiMonFull selfParty[POKE_AI_MAX_PARTY];
 	struct PoketopiaAiMonPublic oppParty[POKE_AI_MAX_PARTY];
 };

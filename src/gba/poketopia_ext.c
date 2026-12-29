@@ -2171,8 +2171,10 @@ static bool SnapshotStatusPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	pkt->dirtyScopeMask = raw[0x0BC];
 	pkt->balanceModeMask = raw[0x0C0];
 	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
-	pkt->passivePad = raw[0x0C1];
+	pkt->passiveFlags = raw[0x0C1];
 	pkt->passiveAbility = ReadLE16(raw + 0x0C2);
+	pkt->passiveExp = raw[0x0C4];
+	pkt->passiveExpReq = raw[0x0C5];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -2454,7 +2456,7 @@ static bool SnapshotBattleHudPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	memcpy(pkt->oppKnownMoveTypes, raw + 0x144, sizeof(pkt->oppKnownMoveTypes));
 	pkt->balanceModeMask = raw[0x14C];
 	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
-	pkt->passivePad = raw[0x14D];
+	pkt->passiveEligibleMask = raw[0x14D];
 	for (unsigned b = 0; b < 4u; ++b) {
 		pkt->battlerPassiveAbilities[b] = ReadLE16(raw + 0x14Eu + b * 2u);
 	}
@@ -2575,6 +2577,7 @@ static bool SnapshotColosseumPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	pkt->newlyUnlockedMask = raw[0x034];
 	pkt->retireConfirm = raw[0x035];
 	pkt->economyFlags = raw[0x036];
+	pkt->passivePreviewFlags = raw[0x037];
 
 	for (unsigned c = 0; c < POKE_COLOSSEUM_CUP_COUNT; ++c) {
 		const uint8_t* p = raw + 0x038 + c * 12u;
@@ -2816,7 +2819,7 @@ static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopia
 	}
 	pkt->balanceModeMask = raw[0x16Cu];
 	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
-	pkt->passivePad = raw[0x16Du];
+	pkt->passiveEligibleMask = raw[0x16Du];
 	pkt->actingPassiveAbility = ReadLE16(raw + 0x16Eu);
 	for (unsigned i = 0; i < 4u; ++i) {
 		pkt->battlerPassiveAbilities[i] = ReadLE16(raw + 0x170u + i * 2u);
@@ -4105,7 +4108,7 @@ static void PlayLogMaybeTeamPreview(const struct GBA* gba, struct GBAPoketopiaEx
 	uint8_t pickedCount = 0u;
 	uint8_t orderSlots[6] = { 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu };
 	for (uint8_t i = 0; i < 6u; ++i) {
-		uint8_t ord = pkt->playerParty[i].selectionOrder;
+		uint8_t ord = POKE_PREVIEW_ORDER(pkt->playerParty[i].selectionOrder);
 		if (ord >= 1u && ord <= 6u) {
 			orderSlots[ord - 1u] = i;
 			pickedCount++;
@@ -4534,6 +4537,9 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 		d->friendship = f[0x3B];
 		d->personality = ReadLE32(f + 0x44);
 		d->passiveAbility = ReadLE16(f + 0x48u);
+		d->passiveExp = f[0x4Au];
+		d->passiveExpReq = f[0x4Bu];
+		d->passiveFlags = f[0x4Cu];
 	}
 
 	for (unsigned i = 0; i < 6u; ++i) {
@@ -4559,7 +4565,7 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	pkt->bannerSpeciesId = ReadLE16(raw + 0x15Au);
 	pkt->balanceModeMask = raw[0x15Cu];
 	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
-	pkt->passivePad = raw[0x15Du];
+	pkt->partyPassiveUnlockedMask = raw[0x15Du];
 	for (unsigned i = 0; i < 6u; ++i) {
 		pkt->partyPassiveAbilities[i] = ReadLE16(raw + 0x15Eu + i * 2u);
 	}
@@ -4649,6 +4655,8 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 	req.balanceModeMask = raw[0x01Bu];
 	req.selectionContext = raw[0x02Fu];
 	req.selectionSeed = ReadLE32(raw + 0x128u);
+	req.selfPassiveEligibleMask = raw[0x12Eu];
+	req.oppPassiveEligibleMask = raw[0x12Fu];
 
 	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
 		const uint8_t* sb = raw + 0x030u + (size_t) i * 32u;
@@ -4881,6 +4889,9 @@ static bool SnapshotSummaryPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	pkt->balanceModeMask = raw[0x0E9u];
 	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 	pkt->passiveAbility = ReadLE16(raw + 0x0EAu);
+	pkt->passiveExp = raw[0x0ECu];
+	pkt->passiveExpReq = raw[0x0EDu];
+	pkt->passiveFlags = raw[0x0EEu];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -6372,6 +6383,52 @@ static unsigned CountActiveMons(const struct PoketopiaPreviewMon* party) {
 	return count;
 }
 
+static void DrawLabelBoldFit(
+	struct GBAPoketopiaExt* ext, struct mPainter* p,
+	int maxPt, int minPt, int maxW,
+	uint32_t color, const char* text, int x, int y, enum mAlignment align);
+
+/*
+ * Formats passive unlock status or EXP progress for HPT3 / HPT9 / HPTI strips.
+ *
+ * Params:
+ *   flags       - POKE_PASSIVE_FLAG_* bitmask (bit 2 indicates EXP metadata present).
+ *   exp         - Current species passive EXP [0..63].
+ *   req         - Required species passive EXP [4..60].
+ *   out         - Output UTF-8 buffer (always NUL-terminated when cap > 0).
+ *   cap         - Size of out in bytes.
+ *   outUnlocked - Receives true when passive is unlocked/all-unlocked or legacy metadata absent.
+ */
+static void FormatPassiveProgressTag(uint8_t flags,
+                                     uint8_t exp,
+                                     uint8_t req,
+                                     char* out,
+                                     size_t cap,
+                                     bool* outUnlocked) {
+	if (out && cap > 0u) {
+		out[0] = '\0';
+	}
+	if ((flags & POKE_PASSIVE_FLAG_HAS_EXP_META) == 0u) {
+		if (outUnlocked) *outUnlocked = true;
+		return;
+	}
+	if ((flags & POKE_PASSIVE_FLAG_ALL_UNLOCKED) != 0u) {
+		if (outUnlocked) *outUnlocked = true;
+		if (out && cap > 0u) snprintf(out, cap, "全解放");
+		return;
+	}
+	if ((flags & POKE_PASSIVE_FLAG_UNLOCKED) != 0u) {
+		if (outUnlocked) *outUnlocked = true;
+		if (out && cap > 0u) snprintf(out, cap, "解放済");
+		return;
+	}
+	if (outUnlocked) *outUnlocked = false;
+	if (out && cap > 0u) {
+		unsigned dispExp = (exp > req && req > 0u) ? (unsigned) req : (unsigned) exp;
+		snprintf(out, cap, "EXP %u/%u", dispExp, (unsigned) req);
+	}
+}
+
 static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
 		ext->canvas = mImageCreate(POKE_EXT_WIDTH, POKE_EXT_HEIGHT, mCOLOR_NATIVE);
@@ -6401,7 +6458,7 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 	unsigned pickTarget = (pkt->pickCount > 0 && pkt->pickCount <= 6u) ? pkt->pickCount : 4u;
 	unsigned pickedCount = 0;
 	for (int i = 0; i < 6; ++i) {
-		if (pkt->playerParty[i].species != 0 && pkt->playerParty[i].selectionOrder > 0) {
+		if (pkt->playerParty[i].species != 0 && POKE_PREVIEW_ORDER(pkt->playerParty[i].selectionOrder) > 0u) {
 			pickedCount++;
 		}
 	}
@@ -6436,7 +6493,7 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 	DrawSlantedSlab(&painter, 12, 47, 342, 20, 0, -6, 0xFF1E9E76u, 0xFF116A4Eu, 0xFF3AC496u);
 	DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, leftHeader, 20, 57, mALIGN_LEFT | mALIGN_VCENTER);
 	for (unsigned b = 0; b < 6u; ++b) {
-		uint8_t bs = (b < playerActiveCount) ? ((pkt->playerParty[b].selectionOrder > 0) ? POKE_BALL_STATUS : POKE_BALL_ALIVE) : POKE_BALL_EMPTY;
+		uint8_t bs = (b < playerActiveCount) ? ((POKE_PREVIEW_ORDER(pkt->playerParty[b].selectionOrder) > 0u) ? POKE_BALL_STATUS : POKE_BALL_ALIVE) : POKE_BALL_EMPTY;
 		DrawPartyBallIcon(ext, &painter, ext->canvas, bs, 250 + (int) b * 15, 50, 1.0f);
 	}
 
@@ -6458,7 +6515,9 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 			int y = 70 + i * 40;
 			bool empty = (mon->species == 0);
 			bool focused = (pkt->focusSide == (uint8_t) side && pkt->focusSlot == (uint8_t) i);
-			bool picked = (side == 0 && mon->selectionOrder > 0);
+			uint8_t selOrd = POKE_PREVIEW_ORDER(mon->selectionOrder);
+			bool picked = (side == 0 && selOrd > 0u);
+			bool hasPas = ((mon->selectionOrder & POKE_PREVIEW_PASSIVE_FLAG) != 0u);
 
 			if (empty) {
 				DrawRoundedRectFill(&painter, baseX, y, 342, 36, 4, 0xFF232A38u);
@@ -6485,7 +6544,7 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 				/* Selection order badge: Stadium Gold when picked, obsidian muted when unselected */
 				if (picked) {
 					char ordBuf[8];
-					snprintf(ordBuf, sizeof(ordBuf), "%u", (unsigned) mon->selectionOrder);
+					snprintf(ordBuf, sizeof(ordBuf), "%u", (unsigned) selOrd);
 					DrawRoundedRectFill(&painter, baseX + 7, y + 7, 20, 22, 4, 0xFFF6C038u);
 					DrawRoundedRectBorder(&painter, baseX + 7, y + 7, 20, 22, 4, 0xFFC57B00u, 1);
 					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, ordBuf, baseX + 17, y + 18, mALIGN_HCENTER | mALIGN_VCENTER);
@@ -6508,7 +6567,13 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 			uint32_t nameColor = (focused || picked || side == 1) ? 0xFF161A22u : 0xFF334155u;
 			char spBuf[32];
 			const char* spName = LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]), mon->species, spBuf, sizeof(spBuf), "MON");
-			DrawLabelBold(ext, &painter, 8, nameColor, spName, textX, y + 12, mALIGN_LEFT | mALIGN_VCENTER);
+			int nameMaxW = (side == 0) ? (hasPas ? 88 : 120) : (hasPas ? 118 : 154);
+			DrawLabelBoldFit(ext, &painter, 8, 6, nameMaxW, nameColor, spName, textX, y + 12, mALIGN_LEFT | mALIGN_VCENTER);
+			if (hasPas) {
+				int pasX = (side == 0) ? (baseX + 158) : (baseX + 168);
+				DrawRoundedRectFill(&painter, pasX, y + 5, 30, 13, 3, 0xFF1D4ED8u);
+				DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "PAS", pasX + 15, y + 11, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
 
 			char subBuf[64];
 			if (side == 0) {
@@ -6577,6 +6642,10 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBold(ext, &painter, 11, 0xFF161A22u, fSpName, 102, 336, mALIGN_LEFT | mALIGN_VCENTER);
 		snprintf(lineBuf, sizeof(lineBuf), "Lv.%u  (%s)", (unsigned) focusMon->level, fSide == 0 ? "自分" : "相手");
 		DrawLabel(&painter, 8, (fSide == 0) ? 0xFF1E9E76u : 0xFFE62845u, lineBuf, 102, 355, mALIGN_LEFT | mALIGN_VCENTER);
+		if ((focusMon->selectionOrder & POKE_PREVIEW_PASSIVE_FLAG) != 0u) {
+			DrawRoundedRectFill(&painter, 206, 347, 56, 16, 3, 0xFF1D4ED8u);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "PAS有効", 234, 355, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
 
 		if (fSide == 0) {
 			/* Real 24x24 1x held-item icon + Bold item name */
@@ -6609,6 +6678,11 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 					: "公開方針: 実タイプ公開";
 			DrawLabelBold(ext, &painter, 8, 0xFFB81D36u, polText, 102, 384, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawLabel(&painter, 8, 0xFF526074u, "持ち物・技・能力は対戦開始まで非公開", 102, 408, mALIGN_LEFT | mALIGN_VCENTER);
+			if ((focusMon->selectionOrder & POKE_PREVIEW_PASSIVE_FLAG) != 0u) {
+				DrawRoundedRectFill(&painter, 102, 422, 204, 18, 4, 0xFFEFF6FFu);
+				DrawRoundedRectBorder(&painter, 102, 422, 204, 18, 4, 0xFF2563EBu, 1);
+				DrawLabelBoldFit(ext, &painter, 7, 5, 196, 0xFF1D4ED8u, "パッシブ発動対象（特性名は対戦中公開）", 107, 431, mALIGN_LEFT | mALIGN_VCENTER);
+			}
 		}
 
 		/* Right detail tabs: [L] Moves vs [R] Stats using unified chips */
@@ -6672,10 +6746,6 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 }
 
 /* Forward declarations for helpers defined after RenderTeamEditorOverlay. */
-static void DrawLabelBoldFit(
-	struct GBAPoketopiaExt* ext, struct mPainter* p,
-	int maxPt, int minPt, int maxW,
-	uint32_t color, const char* text, int x, int y, enum mAlignment align);
 static void DrawRankCostBadge(
 	struct GBAPoketopiaExt* ext, struct mPainter* p,
 	int x, int y, int w, int h,
@@ -8359,17 +8429,30 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 		snprintf(frNum, sizeof(frNum), "%u", (unsigned) pkt->friendship);
 		DrawLabelBold(ext, &painter, 7, 0xFFBE184Bu, frNum, 290, eqMidY, mALIGN_RIGHT | mALIGN_VCENTER);
 
-		/* Cobalt Passive Ability Strip (y=184..202; 3px below eq strip, 4px above compact radar HP label at y=206) */
+		/* Cobalt/Slate Passive Ability Strip with EXP Unlock Status (y=184..202) */
 		if (hasPassive) {
-			char pasBuf[32];
+			char pasBuf[32], progBuf[24];
+			bool pasUnlocked = true;
 			const char* pasName = LookupName(abTable, sAbilityNamesFallback,
 				sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
 				pkt->passiveAbility, pasBuf, sizeof(pasBuf), "AB");
-			DrawRoundedRectFill(&painter, 18, 184, 278, 18, 4, 0xFFEFF6FFu);
-			DrawRoundedRectBorder(&painter, 18, 184, 278, 18, 4, 0xFF2563EBu, 1);
-			DrawRoundedRectFill(&painter, 22, 186, 50, 14, 3, 0xFF1D4ED8u);
-			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "パッシブ", 47, 193, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawLabelBoldFit(ext, &painter, 7, 6, 212, 0xFF1E3A8Au, pasName, 78, 193, mALIGN_LEFT | mALIGN_VCENTER);
+			FormatPassiveProgressTag(pkt->passiveFlags, pkt->passiveExp, pkt->passiveExpReq,
+				progBuf, sizeof(progBuf), &pasUnlocked);
+			uint32_t sBg = pasUnlocked ? 0xFFEFF6FFu : 0xFFF1F5F9u;
+			uint32_t sBd = pasUnlocked ? 0xFF2563EBu : 0xFF94A3B8u;
+			uint32_t bBg = pasUnlocked ? 0xFF1D4ED8u : 0xFF64748Bu;
+			uint32_t nFg = pasUnlocked ? 0xFF1E3A8Au : 0xFF475569u;
+			DrawRoundedRectFill(&painter, 18, 184, 278, 18, 4, sBg);
+			DrawRoundedRectBorder(&painter, 18, 184, 278, 18, 4, sBd, 1);
+			DrawRoundedRectFill(&painter, 22, 186, 50, 14, 3, bBg);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, pasUnlocked ? "パッシブ" : "未解放", 47, 193, mALIGN_HCENTER | mALIGN_VCENTER);
+			int nameW = (progBuf[0] != '\0') ? 140 : 212;
+			DrawLabelBoldFit(ext, &painter, 7, 6, nameW, nFg, pasName, 78, 193, mALIGN_LEFT | mALIGN_VCENTER);
+			if (progBuf[0] != '\0') {
+				uint32_t pBg = pasUnlocked ? 0xFF1E9E76u : 0xFF475569u;
+				DrawRoundedRectFill(&painter, 224, 186, 68, 14, 3, pBg);
+				DrawLabelBoldFit(ext, &painter, 6, 5, 64, 0xFFFFFFFFu, progBuf, 258, 193, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
 		}
 
 		/* Hexagonal 6-Stat Radar Stage (cy=304 compact when passive strip shown, else vanilla cy=294) */
@@ -11197,11 +11280,15 @@ static void DrawBattleHudOverlayOnFrame(struct GBAPoketopiaExt* ext, mColor* out
 				DrawLabelBold(ext, &painter, line1Pt, 0xFF161A22u, oppHpBuf, 356, line1Y, mALIGN_RIGHT | mALIGN_VCENTER);
 
 				if (pasModeOn) {
+					bool eligValid = (pkt->passiveEligibleMask & POKE_PASSIVE_ELIG_VALID) != 0u;
+					bool slotElig = !eligValid || (fSlot < 4u && (pkt->passiveEligibleMask & (1u << fSlot)) != 0u);
 					if (oppPas != 0u) {
 						char pasBuf[32], pasLine[64];
 						const char* pasName = LookupName(abTable, sAbilityNamesFallback, sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]), oppPas, pasBuf, sizeof(pasBuf), "AB");
 						snprintf(pasLine, sizeof(pasLine), "パッシブ: %s", pasName);
 						DrawLabelBoldFit(ext, &painter, 7, 6, 326, 0xFF1D4ED8u, pasLine, 28, dy + 49, mALIGN_LEFT | mALIGN_VCENTER);
+					} else if (!slotElig) {
+						DrawLabel(&painter, 7, 0xFF94A3B8u, "パッシブ: なし", 28, dy + 49, mALIGN_LEFT | mALIGN_VCENTER);
 					} else {
 						DrawLabel(&painter, 7, 0xFF7A6870u, "パッシブ: 未確認", 28, dy + 49, mALIGN_LEFT | mALIGN_VCENTER);
 					}
@@ -11628,17 +11715,17 @@ static void DrawPartyGuideFaqModal(
 	DrawLabelFit(painter, 7, 6, 258, 0xFF334155u, "合わせて相手編成とリーダーも連動します", 86, 344, mALIGN_LEFT | mALIGN_VCENTER);
 	DrawLabelFit(painter, 7, 6, 258, 0xFF475569u, "未解放レンタルも[X]で技・特性を事前確認可", 86, 362, mALIGN_LEFT | mALIGN_VCENTER);
 
-	/* Right Card: Other 7 Cups = Own Pokemon Only */
+	/* Right Card: Other 7 Cups = Own Pokemon + Rule-Fitting Rentals */
 	DrawRoundedRectFill(painter, 366, 258, 282, 118, 5, 0xFFECFDF5u);
 	DrawRoundedRectBorder(painter, 366, 258, 282, 118, 5, 0xFF1E9E76u, 2);
 	DrawBox(painter, 366, 260, 5, 114, 0xFF1E9E76u, 0, 0);
-	DrawRoundedRectFill(painter, 380, 268, 96, 18, 4, 0xFF1E9E76u);
-	DrawLabelBold(ext, painter, 7, 0xFFFFFFFFu, "自前パーティ限定", 428, 277, mALIGN_HCENTER | mALIGN_VCENTER);
-	DrawLabelBold(ext, painter, 9, 0xFF161A22u, "その他7施設", 484, 277, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawLabelBoldFit(ext, painter, 8, 6, 258, 0xFF14532Du, "手持ち または バトルチームで挑戦", 380, 304, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawLabelFit(painter, 7, 6, 258, 0xFF334155u, "ゲート（標準）・サンセット（ノーギミック）", 380, 326, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawLabelFit(painter, 7, 6, 258, 0xFF334155u, "キャッスル・スタービュー・特殊3施設に対応", 380, 344, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawLabelFit(painter, 7, 6, 258, 0xFF475569u, "一覧の[Y]からポケモン整理・チーム編成へ直行", 380, 362, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawRoundedRectFill(painter, 380, 268, 108, 18, 4, 0xFF1E9E76u);
+	DrawLabelBoldFit(ext, painter, 7, 5, 102, 0xFFFFFFFFu, "自前＋適合レンタル", 434, 277, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelBold(ext, painter, 9, 0xFF161A22u, "その他7施設", 494, 277, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, painter, 8, 6, 258, 0xFF14532Du, "手持ち・BT・ルール適合レンタルで挑戦", 380, 304, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelFit(painter, 7, 6, 258, 0xFF334155u, "ゲート・サンセットは標準帯レンタルに対応", 380, 326, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelFit(painter, 7, 6, 258, 0xFF334155u, "キャッスル・スタービュー等は上位レンタルも可", 380, 344, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelFit(painter, 7, 6, 258, 0xFF475569u, "レンタルはパッシブEXP対象外（解放済種族は発動）", 380, 362, mALIGN_LEFT | mALIGN_VCENTER);
 
 	/* Bottom Modal Dismiss Bar */
 	DrawRoundedRectFill(painter, 72, 388, 576, 34, 5, 0xFF161A22u);
@@ -12072,7 +12159,7 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				DrawBox(&painter, 22, ry + 2, 5, 74, sel ? 0xFFF06824u : srcAccent, 0, 0);
 
 				DrawLabelBold(ext, &painter, 7, 0xFF475569u,
-					cupView->rentalOnly ? "参加パーティ（レンタル限定）" : "参加パーティ（手持ち・BT限定）",
+					cupView->rentalOnly ? "参加パーティ（レンタル限定）" : "参加パーティ（手持ち・BT・レンタル）",
 					34, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
 				DrawUiChipGuide(&painter, "[◀/▶]切替 [A]一覧", 204, ry + 13, 340, 0xFF334155u, 6, mALIGN_RIGHT, NULL, NULL);
 
@@ -12091,7 +12178,7 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				DrawLabelFit(&painter, 7, 6, 304, 0xFF475569u,
 					cupView->rentalOnly
 						? "選んだレンタルのルール帯に合わせて相手編成も連動"
-						: "Lv50コピーで対戦（[A]で手持ち・BT一覧 / 整理へ移動）",
+						: "Lv50コピーで対戦（適合レンタル可・レンタルはEXP対象外）",
 					34, ry + 62, mALIGN_LEFT | mALIGN_VCENTER);
 				continue;
 			}
@@ -12119,15 +12206,40 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 					pkt->selectedRank ? "マスター" : "スタンダード",
 					(pkt->selectedRank && !cupView->masterUnlocked) ? " [未解放]" : "");
 			} else {
-				label = (pkt->cauldronLevel == 0 && pkt->totalWins < 7u)
-					? "悪魔の釜（上級者向け・初回はLv.0のままでOK）"
-					: "悪魔の釜（相手ランクアップ・報酬倍率）";
+				bool pasPrevOn = (pkt->passivePreviewFlags & POKE_COLOSSEUM_PAS_ENABLED) != 0u;
+				label = pasPrevOn
+					? "悪魔の釜"
+					: ((pkt->cauldronLevel == 0 && pkt->totalWins < 7u)
+						? "悪魔の釜（上級者向け・初回はLv.0のままでOK）"
+						: "悪魔の釜（相手ランクアップ・報酬倍率）");
 				snprintf(valBuf, sizeof(valBuf), "< Lv.%u (%s) %s >",
 					(unsigned) pkt->cauldronLevel,
 					CauldronMultLabel(pkt->cauldronLevel),
 					CauldronTierSummary(pkt->cauldronLevel));
 			}
 			DrawLabel(&painter, 7, cauldronHot ? 0xFFB01C32u : 0xFF64748Bu, label, 34, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
+			if (row == 3u && (pkt->passivePreviewFlags & POKE_COLOSSEUM_PAS_ENABLED) != 0u) {
+				uint8_t tier = (uint8_t) ((pkt->passivePreviewFlags & POKE_COLOSSEUM_PAS_TIER_MASK) >> POKE_COLOSSEUM_PAS_TIER_SHIFT);
+				const char* tierTxt = "敵PAS:なし";
+				switch (tier) {
+				case POKE_COLOSSEUM_PAS_TIER_LEADER1: tierTxt = "敵PAS:ボス1体"; break;
+				case POKE_COLOSSEUM_PAS_TIER_LV1:     tierTxt = "敵PAS:-1帯以下"; break;
+				case POKE_COLOSSEUM_PAS_TIER_LV2:     tierTxt = "敵PAS:平均以下"; break;
+				case POKE_COLOSSEUM_PAS_TIER_LV3:     tierTxt = "敵PAS:+1帯以下"; break;
+				case POKE_COLOSSEUM_PAS_TIER_ALL:     tierTxt = "敵PAS:全員"; break;
+				default: break;
+				}
+				bool oppAct = (pkt->passivePreviewFlags & POKE_COLOSSEUM_PAS_OPP_ACTIVE) != 0u;
+				DrawRoundedRectFill(&painter, 102, ry + 6, 128, 15, 3, oppAct ? 0xFF1D4ED8u : 0xFF64748Bu);
+				DrawLabelBoldFit(ext, &painter, 6, 5, 122, 0xFFFFFFFFu, tierTxt, 166, ry + 13, mALIGN_HCENTER | mALIGN_VCENTER);
+
+				bool allUnl = (pkt->passivePreviewFlags & POKE_COLOSSEUM_PAS_ALL_UNLOCKED) != 0u;
+				bool expOk = (pkt->passivePreviewFlags & POKE_COLOSSEUM_PAS_EXP_ELIGIBLE) != 0u;
+				const char* expTxt = allUnl ? "PAS全解放中" : (expOk ? "PAS EXP ○" : "PAS EXP ×");
+				uint32_t expBg = allUnl ? 0xFF2563EBu : (expOk ? 0xFF1E9E76u : 0xFF64748Bu);
+				DrawRoundedRectFill(&painter, 234, ry + 6, 108, 15, 3, expBg);
+				DrawLabelBoldFit(ext, &painter, 6, 5, 102, 0xFFFFFFFFu, expTxt, 288, ry + 13, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
 			DrawLabelBoldFit(ext, &painter, 9, 7, 304, cauldronHot ? 0xFF9E162Cu : 0xFF161A22u, valBuf, 34, ry + 34, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
@@ -16782,17 +16894,26 @@ static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, ix, abY, rx + rw - 14 - ix, abH, 5, boxBg);
 		DrawRoundedRectBorder(&painter, ix, abY, rx + rw - 14 - ix, abH, 5, boxBd, 1);
 		if (hasPassive) {
-			char pasBuf[32];
+			char pasBuf[32], progBuf[24];
+			bool pasUnlocked = true;
 			const char* pasName = LookupName(abTable, sAbilityNamesFallback,
 				sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
 				fd->passiveAbility, pasBuf, sizeof(pasBuf), "特性");
+			FormatPassiveProgressTag(fd->passiveFlags, fd->passiveExp, fd->passiveExpReq,
+				progBuf, sizeof(progBuf), &pasUnlocked);
 			int pasRowY = isBattle ? (abY + 25) : (abY + 26);
 			int pasBadgeH = isBattle ? 13 : 14;
+			int boxRight = rx + rw - 14;
 			DrawLabelBold(ext, &painter, 7, 0xFF566C64u, "とくせい", ix + 8, abY + 9, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawLabelBoldFit(ext, &painter, 8, 6, rx + rw - 14 - (ix + 64), 0xFF18201Eu, abName, ix + 60, abY + 9, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawRoundedRectFill(&painter, ix + 6, pasRowY - pasBadgeH / 2, 48, pasBadgeH, 3, 0xFF1D4ED8u);
-			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "パッシブ", ix + 30, pasRowY, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawLabelBoldFit(ext, &painter, 8, 6, rx + rw - 14 - (ix + 64), 0xFF1E3A8Au, pasName, ix + 60, pasRowY, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, boxRight - (ix + 64), 0xFF18201Eu, abName, ix + 60, abY + 9, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, ix + 6, pasRowY - pasBadgeH / 2, 48, pasBadgeH, 3, pasUnlocked ? 0xFF1D4ED8u : 0xFF64748Bu);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, pasUnlocked ? "パッシブ" : "未解放", ix + 30, pasRowY, mALIGN_HCENTER | mALIGN_VCENTER);
+			int pasNameW = boxRight - (ix + 64) - ((progBuf[0] != '\0') ? 70 : 0);
+			DrawLabelBoldFit(ext, &painter, 8, 6, pasNameW > 40 ? pasNameW : 40, pasUnlocked ? 0xFF1E3A8Au : 0xFF475569u, pasName, ix + 60, pasRowY, mALIGN_LEFT | mALIGN_VCENTER);
+			if (progBuf[0] != '\0') {
+				DrawRoundedRectFill(&painter, boxRight - 66, pasRowY - pasBadgeH / 2, 62, pasBadgeH, 3, pasUnlocked ? 0xFF1E9E76u : 0xFF475569u);
+				DrawLabelBoldFit(ext, &painter, 6, 5, 58, 0xFFFFFFFFu, progBuf, boxRight - 35, pasRowY, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
 		} else {
 			DrawLabelBold(ext, &painter, 7, 0xFF566C64u, "とくせい", ix + 8, abY + 14, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawLabelBoldFit(ext, &painter, 9, 7, rx + rw - 14 - (ix + 64), 0xFF18201Eu, abName, ix + 60, abY + 14, mALIGN_LEFT | mALIGN_VCENTER);
@@ -20016,7 +20137,10 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 28: /* PASSIVE_ABILITY */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（第2特性有効）" : "OFF");
 		return;
-	case 29: /* CLOSE */
+	case 29: /* PASSIVE_ALL_UNLOCKED */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（全種族解放）" : "OFF（個別解放）");
+		return;
+	case 30: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -20059,7 +20183,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[30] = {
+	static const char* const sOptionLabels[31] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -20089,9 +20213,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"バランス調整：わざ",
 		"追加タマゴ技（ボーナス技）",
 		"パッシブ特性（第2特性）",
+		"パッシブ全解放（ブースト）",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[30] = {
+	static const char* const sOptionDescs[31] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -20121,6 +20246,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"技の威力・命中・PP・タイプ・優先度の独自バランス調整を有効にします（既定は原作準拠のOFF）。",
 		"種族ごとの追加タマゴ技（最大4種）を技編集・対戦で使用可能にします（既定はOFF）。",
 		"通常特性に加えて全種族へ第2特性（パッシブ特性）を有効化します。OFF時は完全バニラ挙動になります。",
+		"ONにするとパッシブEXPに関わらず全種族のパッシブを即解放します。OFFは対戦勝利で種族ごとに解放します。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
@@ -20175,7 +20301,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 29u);
+		bool isClose = (choiceCount == 0u || optId == 30u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -20192,7 +20318,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 30u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 31u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -20238,8 +20364,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 30u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 30u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 31u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 31u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];
@@ -20517,13 +20643,21 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabelFit(&painter, 7, 6, 432, 0xFF1E293Bu, abDesc, 266, 90, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawBox(&painter, 264, 100, 436, 1, 0xFFCBD5E1u, 0, 0);
 
-			char pasBuf[32];
+			char pasBuf[32], progBuf[24];
+			bool pasUnlocked = true;
 			const char* pasName = LookupName(abTable, sAbilityNamesFallback,
 				sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
 				pkt->passiveAbility, pasBuf, sizeof(pasBuf), "---");
-			DrawRoundedRectFill(&painter, 266, 104, 56, 16, 4, 0xFF1D4ED8u);
-			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "パッシブ", 294, 112, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawLabelBoldFit(ext, &painter, 9, 7, 368, 0xFF1E3A8Au, pasName, 330, 112, mALIGN_LEFT | mALIGN_VCENTER);
+			FormatPassiveProgressTag(pkt->passiveFlags, pkt->passiveExp, pkt->passiveExpReq,
+				progBuf, sizeof(progBuf), &pasUnlocked);
+			DrawRoundedRectFill(&painter, 266, 104, 56, 16, 4, pasUnlocked ? 0xFF1D4ED8u : 0xFF64748Bu);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, pasUnlocked ? "パッシブ" : "未解放", 294, 112, mALIGN_HCENTER | mALIGN_VCENTER);
+			int nameW = (progBuf[0] != '\0') ? 280 : 368;
+			DrawLabelBoldFit(ext, &painter, 9, 7, nameW, pasUnlocked ? 0xFF1E3A8Au : 0xFF475569u, pasName, 330, 112, mALIGN_LEFT | mALIGN_VCENTER);
+			if (progBuf[0] != '\0') {
+				DrawRoundedRectFill(&painter, 616, 104, 82, 16, 4, pasUnlocked ? 0xFF1E9E76u : 0xFF475569u);
+				DrawLabelBoldFit(ext, &painter, 7, 5, 76, 0xFFFFFFFFu, progBuf, 657, 112, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
 
 			const char* pasDesc = (abDescTable && pkt->passiveAbility < abDescTable->capacity && abDescTable->entries[pkt->passiveAbility])
 				? abDescTable->entries[pkt->passiveAbility]
@@ -21025,65 +21159,90 @@ static void DrawQuestToastOverlay(struct GBAPoketopiaExt* ext, mColor* out720x48
 	DrawRoundedRectFill(&painter, x + 3, cardY + 3, cardW, cardH, 7, 0xFF06080Eu);
 
 	bool arrivalFlash = (t < 14u);
+	bool isPassiveToast = (item->category == POKE_TOAST_CAT_PASSIVE_UNLOCK);
 	uint8_t cat = (item->category < 5u) ? item->category : 0u;
 	DrawRoundedRectFill(&painter, x, cardY, cardW, cardH, 6, 0xFF121826u);
 	DrawRoundedRectBorder(&painter, x - 1, cardY - 1, cardW + 2, cardH + 2, 7, 0xFF0A0E17u, 2);
 	DrawRoundedRectBorder(&painter, x, cardY, cardW, cardH, 6,
-		arrivalFlash ? 0xFFFFFFFFu : 0xFFF6C038u, 2);
+		arrivalFlash ? 0xFFFFFFFFu : (isPassiveToast ? 0xFF38BDF8u : 0xFFF6C038u), 2);
 
 	/* Top celebration header band (y = cardY+2 .. cardY+22) */
 	DrawBox(&painter, x + 2, cardY + 2, cardW - 4, 20,
-		arrivalFlash ? 0xFFB45309u : 0xFF2B1F06u, 0, 0);
-	DrawBox(&painter, x + 2, cardY + 2, 5, cardH - 4, sQuestCatAccents[cat], 0, 0);
+		arrivalFlash ? (isPassiveToast ? 0xFF0284C7u : 0xFFB45309u) : (isPassiveToast ? 0xFF0C2D48u : 0xFF2B1F06u), 0, 0);
+	DrawBox(&painter, x + 2, cardY + 2, 5, cardH - 4,
+		isPassiveToast ? 0xFF38BDF8u : sQuestCatAccents[cat], 0, 0);
 
 	/* Arrival glint sweep cleanly along top rim without obscuring header text */
 	if (t >= 3u && t <= 13u) {
 		int sheenX = x + 10 + (int) ((t - 3u) * 22u);
 		if (sheenX + 36 < x + cardW - 4) {
-			DrawBox(&painter, sheenX, cardY + 2, 36, 2, 0xFFFFF7CCu, 0, 0);
+			DrawBox(&painter, sheenX, cardY + 2, 36, 2, isPassiveToast ? 0xFFE0F2FEu : 0xFFFFF7CCu, 0, 0);
 		}
 	}
 
-	DrawLabelBold(ext, &painter, 8, 0xFFFFE57Au, "★ クエスト達成！", x + 13, cardY + 12, mALIGN_LEFT | mALIGN_VCENTER);
+	if (isPassiveToast) {
+		const struct PoketopiaNameTable* spTable = store ? &store->speciesNames : NULL;
+		const struct PoketopiaNameTable* abTable = store ? &store->abilityNames : NULL;
+		char spBuf[32], abBuf[32];
+		const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			item->rewardBp, spBuf, sizeof(spBuf), "ポケモン");
+		const char* abName = LookupName(abTable, sAbilityNamesFallback,
+			sizeof(sAbilityNamesFallback) / sizeof(sAbilityNamesFallback[0]),
+			item->rewardMoneyHundred, abBuf, sizeof(abBuf), "パッシブ特性");
 
-	/* Chain counter pill ("連鎖 1/5") or overall completion pill */
-	char chainBuf[24];
-	if (item->chainTotal > 1u) {
-		snprintf(chainBuf, sizeof(chainBuf), "連鎖 %u/%u",
-			(unsigned) item->chainIndex, (unsigned) item->chainTotal);
-		DrawRoundedRectFill(&painter, x + cardW - 64, cardY + 4, 58, 16, 3, 0xFFF6C038u);
-		DrawLabelBold(ext, &painter, 7, 0xFF0F172Au, chainBuf, x + cardW - 35, cardY + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 8, 0xFF7DD3FCu, "★ パッシブ解放！", x + 13, cardY + 12, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawRoundedRectFill(&painter, x + cardW - 58, cardY + 4, 52, 16, 3, 0xFF0284C7u);
+		DrawLabelBoldFit(ext, &painter, 6, 5, 48, 0xFFFFFFFFu, "UNLOCK", x + cardW - 32, cardY + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		DrawLabelBoldFit(ext, &painter, 9, 7, 132, 0xFFFFFFFFu, spName, x + 13, cardY + 33, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 122, 0xFF7DD3FCu, abName, x + cardW - 8, cardY + 33, mALIGN_RIGHT | mALIGN_VCENTER);
+
+		DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 20, 0xFFCBD5E1u, "種族パッシブの個別解放が完了しました！", x + 13, cardY + 48, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawBox(&painter, x + 7, cardY + 56, cardW - 9, 16, 0xFF0C2D48u, 0, 0);
+		DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 18, 0xFFBAE6FDu, "▶ 次の対戦からパッシブ特性が発動します", x + 12, cardY + 64, mALIGN_LEFT | mALIGN_VCENTER);
 	} else {
-		snprintf(chainBuf, sizeof(chainBuf), "%u/%u",
-			(unsigned) item->completedCount, (unsigned) item->totalActiveQuests);
-		DrawRoundedRectFill(&painter, x + cardW - 50, cardY + 4, 44, 16, 3, 0xFF0C4A6Eu);
-		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, chainBuf, x + cardW - 28, cardY + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 8, 0xFFFFE57Au, "★ クエスト達成！", x + 13, cardY + 12, mALIGN_LEFT | mALIGN_VCENTER);
+
+		/* Chain counter pill ("連鎖 1/5") or overall completion pill */
+		char chainBuf[24];
+		if (item->chainTotal > 1u) {
+			snprintf(chainBuf, sizeof(chainBuf), "連鎖 %u/%u",
+				(unsigned) item->chainIndex, (unsigned) item->chainTotal);
+			DrawRoundedRectFill(&painter, x + cardW - 64, cardY + 4, 58, 16, 3, 0xFFF6C038u);
+			DrawLabelBold(ext, &painter, 7, 0xFF0F172Au, chainBuf, x + cardW - 35, cardY + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			snprintf(chainBuf, sizeof(chainBuf), "%u/%u",
+				(unsigned) item->completedCount, (unsigned) item->totalActiveQuests);
+			DrawRoundedRectFill(&painter, x + cardW - 50, cardY + 4, 44, 16, 3, 0xFF0C4A6Eu);
+			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, chainBuf, x + cardW - 28, cardY + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+
+		/* Middle Body: Quest Name + Reward Pill + Condition Confirmation */
+		char titleBuf[64];
+		if (meta && meta->name) {
+			snprintf(titleBuf, sizeof(titleBuf), "%s", meta->name);
+		} else {
+			snprintf(titleBuf, sizeof(titleBuf), "クエスト Q%02u", (unsigned) item->questId + 1u);
+		}
+		char yenStr[24];
+		FormatScoutYen((uint32_t) item->rewardMoneyHundred * 100u, yenStr, sizeof(yenStr), false);
+		char rewBuf[40];
+		snprintf(rewBuf, sizeof(rewBuf), "+%s / +%uBP", yenStr, (unsigned) item->rewardBp);
+
+		DrawLabelBoldFit(ext, &painter, 9, 7, 152, 0xFFFFFFFFu, titleBuf, x + 13, cardY + 33, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 7, 6, 102, 0xFFFFE57Au, rewBuf, x + cardW - 8, cardY + 33, mALIGN_RIGHT | mALIGN_VCENTER);
+
+		const char* condLine = (meta && meta->condition) ? meta->condition : "達成条件をクリアしました！";
+		DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 20, 0xFFCBD5E1u, condLine, x + 13, cardY + 48, mALIGN_LEFT | mALIGN_VCENTER);
+
+		/* Bottom Claim Prompt Strip */
+		DrawBox(&painter, x + 7, cardY + 56, cardW - 9, 16, 0xFF132B2Eu, 0, 0);
+		char promptBuf[64];
+		snprintf(promptBuf, sizeof(promptBuf), "▶ ホーム[ZL]クエストで受取（未受取 %u件）",
+			(unsigned) item->totalClaimable);
+		DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 18, 0xFFA7F3D0u, promptBuf, x + 12, cardY + 64, mALIGN_LEFT | mALIGN_VCENTER);
 	}
-
-	/* Middle Body: Quest Name + Reward Pill + Condition Confirmation */
-	char titleBuf[64];
-	if (meta && meta->name) {
-		snprintf(titleBuf, sizeof(titleBuf), "%s", meta->name);
-	} else {
-		snprintf(titleBuf, sizeof(titleBuf), "クエスト Q%02u", (unsigned) item->questId + 1u);
-	}
-	char yenStr[24];
-	FormatScoutYen((uint32_t) item->rewardMoneyHundred * 100u, yenStr, sizeof(yenStr), false);
-	char rewBuf[40];
-	snprintf(rewBuf, sizeof(rewBuf), "+%s / +%uBP", yenStr, (unsigned) item->rewardBp);
-
-	DrawLabelBoldFit(ext, &painter, 9, 7, 152, 0xFFFFFFFFu, titleBuf, x + 13, cardY + 33, mALIGN_LEFT | mALIGN_VCENTER);
-	DrawLabelBoldFit(ext, &painter, 7, 6, 102, 0xFFFFE57Au, rewBuf, x + cardW - 8, cardY + 33, mALIGN_RIGHT | mALIGN_VCENTER);
-
-	const char* condLine = (meta && meta->condition) ? meta->condition : "達成条件をクリアしました！";
-	DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 20, 0xFFCBD5E1u, condLine, x + 13, cardY + 48, mALIGN_LEFT | mALIGN_VCENTER);
-
-	/* Bottom Claim Prompt Strip */
-	DrawBox(&painter, x + 7, cardY + 56, cardW - 9, 16, 0xFF132B2Eu, 0, 0);
-	char promptBuf[64];
-	snprintf(promptBuf, sizeof(promptBuf), "▶ ホーム[ZL]クエストで受取（未受取 %u件）",
-		(unsigned) item->totalClaimable);
-	DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 18, 0xFFA7F3D0u, promptBuf, x + 12, cardY + 64, mALIGN_LEFT | mALIGN_VCENTER);
 
 	/* Animated 8-Ray Gold/White Sparkle Burst Particles on Arrival (frames 2..18) */
 	if (t >= 2u && t <= 18u) {
@@ -21216,7 +21375,7 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBoldFit(ext, &painter, 8, 6, 496, 0xFFE2E8F0u,
 			rentalOnly
 				? "ファクトリー専用：全8組から選択（選んだ帯に相手編成も連動）"
-				: "自分のポケモン限定（手持ち・バトルチームで挑戦）",
+				: "手持ち・バトルチーム・適合レンタルから選択（レンタルはパッシブEXP対象外）",
 			86, 59, mALIGN_LEFT | mALIGN_VCENTER);
 		DrawUiChipGuide(&painter, "[SELECT] ガイド", 580, 59, 698, 0xFFFFE57Au, 7, mALIGN_RIGHT, NULL, NULL);
 	}

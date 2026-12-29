@@ -2148,8 +2148,12 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 			dst->abilityFlags = am->flags;
 			dst->immuneTypeMask |= TypeMaskBit(am->immuneType);
 		}
-		/* Merge species passive ability when POKE_AI_BALANCE_MASK_PASSIVE (bit 5) is active. */
-		uint16_t pasAb = GetPassiveAbilityForMask(db, ctx->balanceModeMask, src->species, src->ability);
+		/* Merge species passive ability when POKE_AI_BALANCE_MASK_PASSIVE (bit 5) is active and slot is eligible. */
+		bool selfPasEligible = ((req->selfPassiveEligibleMask & POKE_AI_PASSIVE_MASK_EXPLICIT) == 0u)
+			|| ((req->selfPassiveEligibleMask & (1u << i)) != 0u);
+		uint16_t pasAb = selfPasEligible
+			? GetPassiveAbilityForMask(db, ctx->balanceModeMask, src->species, src->ability)
+			: 0u;
 		const struct PoketopiaAiAbilityMeta* pam = GetAbilityMeta(db, pasAb);
 		if (pam) {
 			dst->abilityFlags |= pam->flags;
@@ -3395,8 +3399,12 @@ static void AnalyzeOpponentParty(struct RosterContext* ctx) {
 			dst->baseQuality = 40;
 		}
 
-		/* Merge deterministic public species passive when POKE_AI_BALANCE_MASK_PASSIVE (bit 5) is active. */
-		dst->passiveAbility = GetPassiveAbilityForMask(db, ctx->balanceModeMask, src->species, 0u);
+		/* Merge deterministic public species passive when POKE_AI_BALANCE_MASK_PASSIVE (bit 5) is active and slot is unlocked. */
+		bool oppPasEligible = ((req->oppPassiveEligibleMask & POKE_AI_PASSIVE_MASK_EXPLICIT) == 0u)
+			|| ((req->oppPassiveEligibleMask & (1u << i)) != 0u);
+		dst->passiveAbility = oppPasEligible
+			? GetPassiveAbilityForMask(db, ctx->balanceModeMask, src->species, 0u)
+			: 0u;
 		/* Suppress passive when every legal normal ability equals it (guaranteed runtime duplicate). */
 		if (sp && dst->passiveAbility != 0u) {
 			int nonZeroAb = 0;
@@ -5284,6 +5292,33 @@ bool PoketopiaAiSelectTeam(
 		sum->offenseAvg = (int32_t) (offAccum / 1000);
 		sum->comboAvg = (int32_t) (comboAccum / 1000);
 		sum->finalScore = (sum->expectedScore * wExp + sum->worstCaseScore * wWorst) / wSum;
+	}
+
+	/* Anti-whiff guarantee: when explicit AI passive eligibility mask is non-zero,
+	 * restrict candidate plans to those including at least one passive-eligible slot. */
+	if ((req->selfPassiveEligibleMask & POKE_AI_PASSIVE_MASK_EXPLICIT) != 0u
+		&& (req->selfPassiveEligibleMask & 0x3Fu) != 0u) {
+		uint8_t eligMask = (uint8_t) (req->selfPassiveEligibleMask & 0x3Fu);
+		uint16_t kept = 0u;
+		for (uint16_t p = 0; p < nSelfPlans; ++p) {
+			bool hasElig = false;
+			for (uint8_t s = 0; s < evaluated[p].count; ++s) {
+				if (evaluated[p].indices[s] < POKE_AI_MAX_PARTY
+					&& (eligMask & (1u << evaluated[p].indices[s])) != 0u) {
+					hasElig = true;
+					break;
+				}
+			}
+			if (hasElig) {
+				if (kept != p) {
+					evaluated[kept] = evaluated[p];
+				}
+				kept++;
+			}
+		}
+		if (kept > 0u) {
+			nSelfPlans = kept;
+		}
 	}
 
 	/* Stage 5: Sort deterministically, then apply optional close-margin weighted draw. */

@@ -149,10 +149,37 @@ struct PoketopiaPreviewMon {
 	uint16_t stats[6];
 };
 
-/* Accessors for PoketopiaPreviewMon.typeDisplayPolicy (mirrors ROM CUSTOM_MGBA_PREVIEW_* macros). */
+/* Accessors for PoketopiaPreviewMon.typeDisplayPolicy & selectionOrder (mirrors ROM CUSTOM_MGBA_PREVIEW_*). */
 #define POKE_PREVIEW_POLICY(packed)      ((uint8_t) ((packed) & 0x03u))
 #define POKE_PREVIEW_NATURE_UP(packed)   ((uint8_t) (((packed) >> 2) & 0x07u))
 #define POKE_PREVIEW_NATURE_DOWN(packed) ((uint8_t) (((packed) >> 5) & 0x07u))
+#define POKE_PREVIEW_ORDER(packed)       ((uint8_t) ((packed) & 0x0Fu))
+#define POKE_PREVIEW_PASSIVE_FLAG        0x80u
+
+/* Common passive unlock display flags packed in HPT3 / HPT9 / HPTI packets. */
+#define POKE_PASSIVE_FLAG_UNLOCKED       (1u << 0)
+#define POKE_PASSIVE_FLAG_ALL_UNLOCKED   (1u << 1)
+#define POKE_PASSIVE_FLAG_HAS_EXP_META   (1u << 2)
+
+/* Battle-screen passive eligibility flags packed in HPT5 / HPT8 (bits 0..3 = battler 0..3). */
+#define POKE_PASSIVE_ELIG_VALID          0x80u
+
+/* HPT7 setup passive preview byte (offset 0x037). */
+#define POKE_COLOSSEUM_PAS_ENABLED       (1u << 0)
+#define POKE_COLOSSEUM_PAS_EXP_ELIGIBLE  (1u << 1)
+#define POKE_COLOSSEUM_PAS_OPP_ACTIVE    (1u << 2)
+#define POKE_COLOSSEUM_PAS_ALL_UNLOCKED  (1u << 3)
+#define POKE_COLOSSEUM_PAS_TIER_SHIFT    4u
+#define POKE_COLOSSEUM_PAS_TIER_MASK     0x70u
+#define POKE_COLOSSEUM_PAS_TIER_NONE     0u
+#define POKE_COLOSSEUM_PAS_TIER_LEADER1  1u
+#define POKE_COLOSSEUM_PAS_TIER_LV1      2u
+#define POKE_COLOSSEUM_PAS_TIER_LV2      3u
+#define POKE_COLOSSEUM_PAS_TIER_LV3      4u
+#define POKE_COLOSSEUM_PAS_TIER_ALL      5u
+
+/* Special HPTF toast category indicating a newly unlocked species passive ability. */
+#define POKE_TOAST_CAT_PASSIVE_UNLOCK    0xFEu
 
 struct PoketopiaExtPacket {
 	uint32_t magic;
@@ -334,14 +361,17 @@ struct PoketopiaStatusEditorPacket {
 	uint8_t dirtyScopeMask;
 	uint8_t billingReserved[3];
 	uint8_t balanceModeMask; /* 0x0C0: CustomBalance_GetActiveModeMask() (bits 0..5) */
-	uint8_t passivePad;      /* 0x0C1: Explicit 2-byte alignment padding (0) */
+	uint8_t passiveFlags;    /* 0x0C1: POKE_PASSIVE_FLAG_* */
 	uint16_t passiveAbility; /* 0x0C2: Effective species passive (0 when OFF/duplicate) */
-	uint8_t reserved[268];   /* 0x0C4: Explicit zero-filled padding to exact 464 B */
+	uint8_t passiveExp;      /* 0x0C4: Current 6-bit passive unlock EXP [0..63] */
+	uint8_t passiveExpReq;   /* 0x0C5: Required passive unlock EXP [4..60] */
+	uint8_t reserved[266];   /* 0x0C6: Explicit zero-filled padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaStatusEditorPacket) == 464, "PoketopiaStatusEditorPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaStatusEditorPacket, balanceModeMask) == 0x0C0, "HPT3 balanceModeMask offset must match ROM (0x0C0)");
 static_assert(offsetof(struct PoketopiaStatusEditorPacket, passiveAbility) == 0x0C2, "HPT3 passiveAbility offset must match ROM (0x0C2)");
+static_assert(offsetof(struct PoketopiaStatusEditorPacket, passiveExp) == 0x0C4, "HPT3 passiveExp offset must match ROM (0x0C4)");
 
 enum PoketopiaMovePane {
 	POKE_MOVE_PANE_SLOTS = 0,
@@ -634,7 +664,7 @@ struct PoketopiaBattleHudPacket {
 	uint16_t oppKnownMoves[2][4];
 	uint8_t oppKnownMoveTypes[2][4];
 	uint8_t balanceModeMask;              /* 0x14C: CustomBalance_GetActiveModeMask() (bits 0..5) */
-	uint8_t passivePad;                   /* 0x14D: Explicit 2-byte alignment padding (0) */
+	uint8_t passiveEligibleMask;          /* 0x14D: bits 0..3 = battler 0..3 passive-eligible; bit 7 = valid */
 	uint16_t battlerPassiveAbilities[4];  /* 0x14E: [0..1] Player, [2..3] Opponent (public/redacted) */
 	uint8_t reserved[122];                /* 0x156: Explicit zero-filled padding to exact 464 B */
 };
@@ -790,7 +820,7 @@ struct PoketopiaColosseumPacket {
 	uint8_t newlyUnlockedMask;
 	uint8_t retireConfirm;
 	uint8_t economyFlags;
-	uint8_t headerReserved;
+	uint8_t passivePreviewFlags; /* 0x037: POKE_COLOSSEUM_PAS_* setup passive/EXP preview flags */
 
 	struct PoketopiaColosseumCupView cups[POKE_COLOSSEUM_CUP_COUNT];
 	struct PoketopiaColosseumMonSlot previewTeam[6];
@@ -997,7 +1027,7 @@ struct PoketopiaBattleUiPacket {
 	uint8_t moveDetailOpen;
 	struct PoketopiaBattlePopupSlot popups[4];
 	uint8_t balanceModeMask;             /* 0x16C: CustomBalance_GetActiveModeMask() (bits 0..5) */
-	uint8_t passivePad;                  /* 0x16D: Explicit 2-byte alignment padding (0) */
+	uint8_t passiveEligibleMask;         /* 0x16D: bits 0..3 = battler 0..3 passive-eligible; bit 7 = valid */
 	uint16_t actingPassiveAbility;       /* 0x16E: Acting player public passive (0 in LIVE / OFF) */
 	uint16_t battlerPassiveAbilities[4]; /* 0x170: [0..1] Player, [2..3] Opponent (public/redacted) */
 	uint8_t reserved[88];                /* 0x178: Explicit zero-filled padding to exact 464 B */
@@ -1142,7 +1172,10 @@ struct PoketopiaPartyFocusDetail {
 	uint16_t movePower[4];
 	uint32_t personality;    /* 0x44 */
 	uint16_t passiveAbility; /* 0x48: Focused mon effective/public passive (0 when Egg/OFF/dup) */
-	uint8_t reserved[22];    /* 0x4A: Explicit zero padding to exact 96 B */
+	uint8_t passiveExp;      /* 0x4A: Current 6-bit passive unlock EXP [0..63] */
+	uint8_t passiveExpReq;   /* 0x4B: Required passive unlock EXP [4..60] */
+	uint8_t passiveFlags;    /* 0x4C: POKE_PASSIVE_FLAG_* */
+	uint8_t reserved[19];    /* 0x4D: Explicit zero padding to exact 96 B */
 };
 
 struct PoketopiaPartyOppSlot {
@@ -1191,7 +1224,7 @@ struct PoketopiaPartyUiPacket {
 	uint16_t bannerItemId;
 	uint16_t bannerSpeciesId;
 	uint8_t balanceModeMask;           /* 0x15C: CustomBalance_GetActiveModeMask() (bits 0..5) */
-	uint8_t passivePad;                /* 0x15D: Explicit 2-byte alignment padding (0) */
+	uint8_t partyPassiveUnlockedMask;  /* 0x15D: bits 0..5 = player slot unlocked; bit 7 = valid */
 	uint16_t partyPassiveAbilities[6]; /* 0x15E: Player party slots [0..5] effective/public passive */
 	uint8_t reserved[102];             /* 0x16A: Explicit zero padding to exact 464 B */
 };
@@ -1366,10 +1399,12 @@ struct PoketopiaAiSelectPacket {
 	struct PoketopiaAiSelectSelfMon selfParty[6];
 	struct PoketopiaAiSelectOppMon oppParty[6];
 	struct PoketopiaAiGimmickPlan outGimmickPlan;
-	uint32_t selectionSeed;   /* 0x128: Non-zero seed for close-margin weighted selection */
-	uint8_t outSelectedRank;  /* 0x12C: Host write-back selected variant rank (0..2) */
-	uint8_t outVariantCount;  /* 0x12D: Host write-back eligible close-margin count (1..3) */
-	uint8_t reservedTail[162];
+	uint32_t selectionSeed;          /* 0x128: Non-zero seed for close-margin weighted selection */
+	uint8_t outSelectedRank;         /* 0x12C: Host write-back selected variant rank (0..2) */
+	uint8_t outVariantCount;         /* 0x12D: Host write-back eligible close-margin count (1..3) */
+	uint8_t selfPassiveEligibleMask; /* 0x12E: AI-side 6-mon passive mask (bit 7 = explicit valid) */
+	uint8_t oppPassiveEligibleMask;  /* 0x12F: Player-side 6-mon passive mask (bit 7 = explicit valid) */
+	uint8_t reservedTail[160];
 };
 
 static_assert(sizeof(struct PoketopiaAiGimmickPlan) == 8, "PoketopiaAiGimmickPlan ABI size must be 8 B");
@@ -1381,6 +1416,7 @@ static_assert(offsetof(struct PoketopiaAiSelectPacket, selectionContext) == 0x02
 static_assert(offsetof(struct PoketopiaAiSelectPacket, selectionSeed) == 0x128, "HPTB selectionSeed offset must match ROM (0x128)");
 static_assert(offsetof(struct PoketopiaAiSelectPacket, outSelectedRank) == 0x12C, "HPTB outSelectedRank offset must match ROM (0x12C)");
 static_assert(offsetof(struct PoketopiaAiSelectPacket, outVariantCount) == 0x12D, "HPTB outVariantCount offset must match ROM (0x12D)");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, selfPassiveEligibleMask) == 0x12E, "HPTB selfPassiveEligibleMask offset must match ROM (0x12E)");
 
 enum PoketopiaHomeItem {
 	POKE_HOME_ITEM_COLOSSEUM = 0,
@@ -1999,13 +2035,17 @@ struct PoketopiaSummaryPacket {
 	uint8_t speciesCostQuarter; /* Context-aware cup species cost in 0.25 units */ /* 0x0E8: Relative species cost in 0.25 units */
 	uint8_t balanceModeMask;    /* 0x0E9: CustomBalance_GetActiveModeMask() (bits 0..5) */
 	uint16_t passiveAbility;    /* 0x0EA: Effective species passive (0 when Egg/OFF/duplicate) */
-	uint8_t reserved[228];      /* 0x0EC: Explicit zero padding to exact 464 B */
+	uint8_t passiveExp;         /* 0x0EC: Current 6-bit passive unlock EXP [0..63] */
+	uint8_t passiveExpReq;      /* 0x0ED: Required passive unlock EXP [4..60] */
+	uint8_t passiveFlags;       /* 0x0EE: POKE_PASSIVE_FLAG_* */
+	uint8_t reserved[225];      /* 0x0EF: Explicit zero padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaSummaryMove) == 8, "PoketopiaSummaryMove ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaSummaryPacket) == 464, "PoketopiaSummaryPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaSummaryPacket, balanceModeMask) == 0x0E9, "HPTI balanceModeMask offset must match ROM (0x0E9)");
 static_assert(offsetof(struct PoketopiaSummaryPacket, passiveAbility) == 0x0EA, "HPTI passiveAbility offset must match ROM (0x0EA)");
+static_assert(offsetof(struct PoketopiaSummaryPacket, passiveExp) == 0x0EC, "HPTI passiveExp offset must match ROM (0x0EC)");
 
 /* =========================================================================
  * HPTJ v1 (0x0013) — 720x480 HD Colosseum Party Picker Packet (464 B)
