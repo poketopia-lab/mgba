@@ -170,6 +170,14 @@ struct PoketopiaPreviewMon {
 /* Battle-screen passive eligibility flags packed in HPT5 / HPT8 (bits 0..3 = battler 0..3). */
 #define POKE_PASSIVE_ELIG_VALID          0x80u
 
+/* Player battle timer snapshot flags mirrored from ROM CUSTOM_BTIMER_HUD_* (HPT8 0x17C / HPT9 0x16E). */
+#define POKE_BUI_TIMER_FLAG_ENABLED       (1u << 0)
+#define POKE_BUI_TIMER_FLAG_ACTIVE        (1u << 1)
+#define POKE_BUI_TIMER_FLAG_TURN_WARN     (1u << 2)
+#define POKE_BUI_TIMER_FLAG_TOTAL_WARN    (1u << 3)
+#define POKE_BUI_TIMER_FLAG_EXPIRED_TURN  (1u << 4)
+#define POKE_BUI_TIMER_FLAG_EXPIRED_TOTAL (1u << 5)
+
 /* HPT7 setup passive preview byte (offset 0x037). */
 #define POKE_COLOSSEUM_PAS_ENABLED       (1u << 0)
 #define POKE_COLOSSEUM_PAS_EXP_ELIGIBLE  (1u << 1)
@@ -1036,7 +1044,11 @@ struct PoketopiaBattleUiPacket {
 	uint8_t passiveEligibleMask;         /* 0x16D: bits 0..3 = battler 0..3 passive-eligible; bit 7 = valid */
 	uint16_t actingPassiveAbility;       /* 0x16E: Acting player public passive (0 in LIVE / OFF) */
 	uint16_t battlerPassiveAbilities[4]; /* 0x170: [0..1] Player, [2..3] Opponent (public/redacted) */
-	uint8_t reserved[88];                /* 0x178: Explicit zero-filled padding to exact 464 B */
+	uint16_t timerTurnTenths;            /* 0x178: Remaining turn clock in tenths [0..600] */
+	uint16_t timerTotalSeconds;          /* 0x17A: Remaining match clock in seconds [0..900] */
+	uint8_t timerFlags;                  /* 0x17C: POKE_BUI_TIMER_FLAG_* bitmask */
+	uint8_t timerReserved[3];            /* 0x17D: Explicit padding to 0x180 */
+	uint8_t reserved[80];                /* 0x180: Explicit zero-filled padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaBattleUiSlot) == 20, "PoketopiaBattleUiSlot ABI size must be 20 B");
@@ -1046,6 +1058,10 @@ static_assert(sizeof(struct PoketopiaBattleUiPacket) == 464, "PoketopiaBattleUiP
 static_assert(offsetof(struct PoketopiaBattleUiPacket, balanceModeMask) == 0x16C, "HPT8 balanceModeMask offset must match ROM (0x16C)");
 static_assert(offsetof(struct PoketopiaBattleUiPacket, actingPassiveAbility) == 0x16E, "HPT8 actingPassiveAbility offset must match ROM (0x16E)");
 static_assert(offsetof(struct PoketopiaBattleUiPacket, battlerPassiveAbilities) == 0x170, "HPT8 battlerPassiveAbilities offset must match ROM (0x170)");
+static_assert(offsetof(struct PoketopiaBattleUiPacket, timerTurnTenths) == 0x178, "HPT8 timerTurnTenths offset must match ROM (0x178)");
+static_assert(offsetof(struct PoketopiaBattleUiPacket, timerTotalSeconds) == 0x17A, "HPT8 timerTotalSeconds offset must match ROM (0x17A)");
+static_assert(offsetof(struct PoketopiaBattleUiPacket, timerFlags) == 0x17C, "HPT8 timerFlags offset must match ROM (0x17C)");
+static_assert(offsetof(struct PoketopiaBattleUiPacket, reserved) == 0x180, "HPT8 reserved offset must match ROM (0x180)");
 
 /* -------------------------------------------------------------------------
  * HPT9 v1: 720x480 HD Party Screen (Field Emerald + In-Battle Switch Stadium)
@@ -1232,7 +1248,11 @@ struct PoketopiaPartyUiPacket {
 	uint8_t balanceModeMask;           /* 0x15C: CustomBalance_GetActiveModeMask() (bits 0..5) */
 	uint8_t partyPassiveUnlockedMask;  /* 0x15D: bits 0..5 = player slot unlocked; bit 7 = valid */
 	uint16_t partyPassiveAbilities[6]; /* 0x15E: Player party slots [0..5] effective/public passive */
-	uint8_t reserved[102];             /* 0x16A: Explicit zero padding to exact 464 B */
+	uint16_t timerTurnTenths;          /* 0x16A: In-battle turn clock in tenths [0..600]; 0 in field */
+	uint16_t timerTotalSeconds;        /* 0x16C: In-battle match clock in seconds [0..900]; 0 in field */
+	uint8_t timerFlags;                /* 0x16E: POKE_BUI_TIMER_FLAG_* bitmask; 0 in field */
+	uint8_t timerReserved[3];          /* 0x16F: Explicit padding to 0x172 */
+	uint8_t reserved[94];              /* 0x172: Explicit zero padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaPartySlot) == 20, "PoketopiaPartySlot ABI size must be 20 B");
@@ -1243,6 +1263,10 @@ static_assert(offsetof(struct PoketopiaPartyOppSlot, passiveAbility) == 0x0A, "H
 static_assert(sizeof(struct PoketopiaPartyUiPacket) == 464, "PoketopiaPartyUiPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaPartyUiPacket, balanceModeMask) == 0x15C, "HPT9 balanceModeMask offset must match ROM (0x15C)");
 static_assert(offsetof(struct PoketopiaPartyUiPacket, partyPassiveAbilities) == 0x15E, "HPT9 partyPassiveAbilities offset must match ROM (0x15E)");
+static_assert(offsetof(struct PoketopiaPartyUiPacket, timerTurnTenths) == 0x16A, "HPT9 timerTurnTenths offset must match ROM (0x16A)");
+static_assert(offsetof(struct PoketopiaPartyUiPacket, timerTotalSeconds) == 0x16C, "HPT9 timerTotalSeconds offset must match ROM (0x16C)");
+static_assert(offsetof(struct PoketopiaPartyUiPacket, timerFlags) == 0x16E, "HPT9 timerFlags offset must match ROM (0x16E)");
+static_assert(offsetof(struct PoketopiaPartyUiPacket, reserved) == 0x172, "HPT9 reserved offset must match ROM (0x172)");
 
 enum PoketopiaScoutMode {
 	POKE_SCOUT_MODE_GACHA = 0,

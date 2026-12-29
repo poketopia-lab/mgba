@@ -2850,8 +2850,8 @@ static bool SnapshotColosseumPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 
 /*
  * Snapshots and validates a 464-byte HPT8 v1 Battle Command UI packet from GBA
- * EWRAM, including balanceModeMask (0x16C), actingPassiveAbility (0x16E), and
- * battlerPassiveAbilities[4] (0x170).
+ * EWRAM, including balanceModeMask (0x16C), actingPassiveAbility (0x16E),
+ * battlerPassiveAbilities[4] (0x170), and player timer snapshot (0x178..0x17C).
  *
  * Params:
  *   gba - Active GBA core providing EWRAM backing memory.
@@ -3021,6 +3021,9 @@ static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopia
 	for (unsigned i = 0; i < 4u; ++i) {
 		pkt->battlerPassiveAbilities[i] = ReadLE16(raw + 0x170u + i * 2u);
 	}
+	pkt->timerTurnTenths = ReadLE16(raw + 0x178u);
+	pkt->timerTotalSeconds = ReadLE16(raw + 0x17Au);
+	pkt->timerFlags = raw[0x17Cu];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -4776,6 +4779,9 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	for (unsigned i = 0; i < 6u; ++i) {
 		pkt->partyPassiveAbilities[i] = ReadLE16(raw + 0x15Eu + i * 2u);
 	}
+	pkt->timerTurnTenths = ReadLE16(raw + 0x16Au);
+	pkt->timerTotalSeconds = ReadLE16(raw + 0x16Cu);
+	pkt->timerFlags = raw[0x16Eu];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -7661,6 +7667,190 @@ static int DrawBalanceModePills(
 	}
 	// Exact horizontal span occupied by the rendered pill(s) and internal gaps.
 	return totalW;
+}
+
+/*
+ * Draws a compact battle timer pill (60s turn / 15m total) for HPT8 and
+ * in-battle HPT9 headers. Renders nothing and returns 0 when ENABLED is clear
+ * or space is insufficient so timer-OFF layouts stay pixel-identical.
+ *
+ * Params:
+ *   ext          - Host extension context for font width queries.
+ *   p            - Active mPainter targeting the output frame or canvas.
+ *   turnTenths   - Remaining turn clock in tenths of a second [0..600].
+ *   totalSeconds - Remaining total match clock in whole seconds [0..900].
+ *   timerFlags   - Bitmask of POKE_BUI_TIMER_FLAG_*.
+ *   forceMuted   - When true (e.g. LIVE phase), always render compact muted total-only pill.
+ *   x, y         - Anchor X (left edge, or right edge when rightAlign is true) and top Y.
+ *   h            - Pill height in logical pixels (typical: 16..20).
+ *   maxW         - Maximum horizontal width budget available for the pill.
+ *   rightAlign   - When true, right edge aligns to x; otherwise left edge aligns to x.
+ *   alpha        - Opacity multiplier in [0.0f, 1.0f].
+ * Returns:
+ *   Horizontal pixel width consumed, or 0 when hidden or skipped due to invalid args/maxW.
+ * Preconditions:
+ *   ext != NULL and p != NULL when drawing is expected.
+ * Postconditions:
+ *   All drawn pixels remain strictly inside [x - maxW, x] (right-aligned) or
+ *   [x, x + maxW] (left-aligned) and [y, y + h].
+ */
+static int DrawBattleTimerPill(
+	struct GBAPoketopiaExt* ext, struct mPainter* p,
+	uint16_t turnTenths, uint16_t totalSeconds, uint8_t timerFlags,
+	bool forceMuted, int x, int y, int h, int maxW,
+	bool rightAlign, float alpha) {
+	if (!ext || !p || (timerFlags & POKE_BUI_TIMER_FLAG_ENABLED) == 0u || h <= 0 || maxW <= 0 || alpha <= 0.0f) {
+		return 0;
+	}
+
+	if (turnTenths > 600u) {
+		turnTenths = 600u;
+	}
+	if (totalSeconds > 900u) {
+		totalSeconds = 900u;
+	}
+
+	bool active = !forceMuted && ((timerFlags & POKE_BUI_TIMER_FLAG_ACTIVE) != 0u);
+	bool turnWarn = ((timerFlags & POKE_BUI_TIMER_FLAG_TURN_WARN) != 0u);
+	bool totalWarn = ((timerFlags & POKE_BUI_TIMER_FLAG_TOTAL_WARN) != 0u);
+	bool expTurn = ((timerFlags & POKE_BUI_TIMER_FLAG_EXPIRED_TURN) != 0u);
+	bool expTotal = ((timerFlags & POKE_BUI_TIMER_FLAG_EXPIRED_TOTAL) != 0u);
+
+	char turnBuf[12];
+	char totalBuf[12];
+	snprintf(turnBuf, sizeof(turnBuf), "%u.%u", (unsigned) (turnTenths / 10u), (unsigned) (turnTenths % 10u));
+	snprintf(totalBuf, sizeof(totalBuf), "%02u:%02u", (unsigned) (totalSeconds / 60u), (unsigned) (totalSeconds % 60u));
+
+	// Reserve width from fixed widest templates so 0.1s ticks never jitter horizontally.
+	bool showTurn = active;
+	bool showIcon = false;
+	int pt = 6;
+	int padX = 5;
+	int divGap = 3;
+	int turnSegW = 0;
+	int totalSegW = 0;
+	int pillW = 0;
+
+	if (showTurn) {
+		turnSegW = TextWidthPxBold(ext, p, pt, "60.0");
+		int twCur = TextWidthPxBold(ext, p, pt, turnBuf);
+		if (twCur > turnSegW) {
+			turnSegW = twCur;
+		}
+		totalSegW = TextWidthPxBold(ext, p, pt, "15:00");
+		int totCur = TextWidthPxBold(ext, p, pt, totalBuf);
+		if (totCur > totalSegW) {
+			totalSegW = totCur;
+		}
+		pillW = padX + turnSegW + divGap + 1 + divGap + totalSegW + padX;
+		if (pillW > maxW) {
+			pt = 5;
+			padX = 3;
+			divGap = 2;
+			turnSegW = TextWidthPxBold(ext, p, pt, "60.0");
+			twCur = TextWidthPxBold(ext, p, pt, turnBuf);
+			if (twCur > turnSegW) {
+				turnSegW = twCur;
+			}
+			totalSegW = TextWidthPxBold(ext, p, pt, "15:00");
+			totCur = TextWidthPxBold(ext, p, pt, totalBuf);
+			if (totCur > totalSegW) {
+				totalSegW = totCur;
+			}
+			pillW = padX + turnSegW + divGap + 1 + divGap + totalSegW + padX;
+		}
+		if (pillW > maxW) {
+			// Fall back to compact total-only pill rather than overflowing neighbor slabs.
+			showTurn = false;
+		}
+	}
+
+	if (!showTurn) {
+		pt = 6;
+		padX = 4;
+		totalSegW = TextWidthPxBold(ext, p, pt, "15:00");
+		int totCur = TextWidthPxBold(ext, p, pt, totalBuf);
+		if (totCur > totalSegW) {
+			totalSegW = totCur;
+		}
+		if (h >= 12 && padX + 7 + 3 + totalSegW + padX <= maxW) {
+			showIcon = true;
+			pillW = padX + 7 + 3 + totalSegW + padX;
+		} else if (padX + totalSegW + padX <= maxW) {
+			showIcon = false;
+			pillW = padX + totalSegW + padX;
+		} else {
+			pt = 5;
+			padX = 3;
+			totalSegW = TextWidthPxBold(ext, p, pt, "15:00");
+			totCur = TextWidthPxBold(ext, p, pt, totalBuf);
+			if (totCur > totalSegW) {
+				totalSegW = totCur;
+			}
+			showIcon = false;
+			pillW = padX + totalSegW + padX;
+			if (pillW > maxW) {
+				return 0;
+			}
+		}
+	}
+
+	uint32_t bgCol = active ? 0xFF141E28u : 0xCC161A22u;
+	uint32_t bdCol = active ? 0xFF38BDF8u : 0xFF526071u;
+	uint32_t turnFg = 0xFFFFFFFFu;
+	uint32_t totalFg = active ? 0xFFCBD5E1u : 0xFFB6C2D0u;
+	uint32_t divCol = 0xFF334155u;
+
+	if (expTotal) {
+		bdCol = active ? 0xFFE62845u : 0xFFC03040u;
+		totalFg = 0xFFFF647Au;
+	} else if (totalWarn) {
+		bdCol = active ? 0xFFF6C038u : 0xFFB88B1Eu;
+		totalFg = 0xFFF6C038u;
+	}
+
+	if (showTurn) {
+		if (expTurn) {
+			turnFg = 0xFFFF647Au;
+			if (!expTotal) {
+				bdCol = 0xFFE62845u;
+			}
+		} else if (turnWarn) {
+			turnFg = 0xFFF6C038u;
+			if (!expTotal && !totalWarn) {
+				bdCol = 0xFFF6C038u;
+			}
+		}
+	}
+
+	int px = rightAlign ? (x - pillW) : x;
+	int rad = (h >= 16) ? 4 : 3;
+	DrawRoundedRectFill(p, px, y, pillW, h, rad, ScaleColorAlpha(bgCol, alpha));
+	DrawRoundedRectBorder(p, px, y, pillW, h, rad, ScaleColorAlpha(bdCol, alpha), 1);
+
+	int cy = y + h / 2;
+	if (showTurn) {
+		int turnCx = px + padX + turnSegW / 2;
+		int divX = px + padX + turnSegW + divGap;
+		int totalCx = divX + 1 + divGap + totalSegW / 2;
+		DrawLabelBold(ext, p, pt, ScaleColorAlpha(turnFg, alpha), turnBuf, turnCx, cy, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawBox(p, divX, y + 3, 1, (h > 6) ? (h - 6) : 1, ScaleColorAlpha(divCol, alpha), 0, 0);
+		DrawLabelBold(ext, p, pt, ScaleColorAlpha(totalFg, alpha), totalBuf, totalCx, cy, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		int curX = px + padX;
+		if (showIcon) {
+			int iconY = y + (h - 7) / 2;
+			uint32_t icoCol = ScaleColorAlpha(totalFg, alpha);
+			DrawRoundedRectBorder(p, curX, iconY, 7, 7, 3, icoCol, 1);
+			DrawBox(p, curX + 3, iconY + 1, 1, 3, icoCol, 0, 0);
+			DrawBox(p, curX + 3, iconY + 3, 2, 1, icoCol, 0, 0);
+			curX += 10;
+		}
+		DrawLabelBold(ext, p, pt, ScaleColorAlpha(totalFg, alpha), totalBuf,
+			curX + totalSegW / 2, cy, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	return pillW;
 }
 
 /*
@@ -14491,6 +14681,12 @@ static void DrawBattleLiveTopStrip(
 	bool isWild = (pkt->isWild != 0);
 	int fx = 10;
 	int maxFx = POKE_EXT_WIDTH - 10;
+	int timerW = DrawBattleTimerPill(
+		ext, p, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+		true, maxFx, 4, 20, maxFx - fx, true, alpha);
+	if (timerW > 0) {
+		maxFx -= timerW + 4;
+	}
 	int balW = DrawBalanceModePills(ext, p, pkt->balanceModeMask, maxFx, 6, 16, maxFx - fx, true, alpha);
 	if (balW > 0) {
 		maxFx -= balW + 4;
@@ -14963,21 +15159,34 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			(pkt->surrenderMode == 1u) ? "長押しで確定..." : "長押しで確認を開く...");
 		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, holdBuf, 10 + chipW + 8, 12, mALIGN_LEFT | mALIGN_VCENTER);
 		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
-		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 568, 5, 16, 142, true, 1.0f);
+		int pillMaxX = 568;
+		int holdRightMinX = 424;
+		int timerW = DrawBattleTimerPill(
+			ext, &painter, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+			false, pillMaxX, 5, 16, pillMaxX - holdRightMinX, true, 1.0f);
+		if (timerW > 0) {
+			pillMaxX -= timerW + 4;
+		}
+		int balMaxW = (timerW > 0) ? (pillMaxX - holdRightMinX) : 142;
+		if (balMaxW > 0) {
+			DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, pillMaxX, 5, 16, balMaxW, true, 1.0f);
+		}
 	} else {
 		bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
-		/* Compact left/ball slabs when BAL/BONUS/PAS pills are active so 2+ field pills still fit. */
-		int forfeitW = hasBalPills ? 104 : 138;
-		int fmtX = hasBalPills ? 106 : 140;
-		int fmtW = hasBalPills ? 68 : 86;
-		int fmtCx = hasBalPills ? 135 : 178;
-		int pBallX = hasBalPills ? 176 : 228;
-		int pBallW = hasBalPills ? 102 : 106;
-		int pBallsDrawX = hasBalPills ? 178 : 232;
-		int vsX = hasBalPills ? 283 : 342;
-		int oBallX = hasBalPills ? 298 : 356;
-		int oBallW = hasBalPills ? 102 : 106;
-		int oBallsDrawX = hasBalPills ? 300 : 360;
+		bool hasTimerPill = ((pkt->timerFlags & POKE_BUI_TIMER_FLAG_ENABLED) != 0u);
+		bool compactTopBar = hasBalPills || hasTimerPill;
+		/* Compact left/ball slabs when BAL/BONUS/PAS or timer pills are active so 2+ field pills still fit. */
+		int forfeitW = compactTopBar ? 104 : 138;
+		int fmtX = compactTopBar ? 106 : 140;
+		int fmtW = compactTopBar ? 68 : 86;
+		int fmtCx = compactTopBar ? 135 : 178;
+		int pBallX = compactTopBar ? 176 : 228;
+		int pBallW = compactTopBar ? 102 : 106;
+		int pBallsDrawX = compactTopBar ? 178 : 232;
+		int vsX = compactTopBar ? 283 : 342;
+		int oBallX = compactTopBar ? 298 : 356;
+		int oBallW = compactTopBar ? 102 : 106;
+		int oBallsDrawX = compactTopBar ? 300 : 360;
 
 		if (canForfeit) {
 			DrawSlantedSlab(&painter, 0, 2, forfeitW, 21, 0, -10, 0xFF161A22u, 0xFFE62845u, 0xFF262D3Bu);
@@ -15020,6 +15229,12 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 
 		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
 		int pillMaxX = 568;
+		int timerW = DrawBattleTimerPill(
+			ext, &painter, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+			false, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
+		if (timerW > 0) {
+			pillMaxX -= timerW + 4;
+		}
 		int balW = DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
 		if (balW > 0) {
 			pillMaxX -= balW + 4;
@@ -16765,12 +16980,28 @@ static void DrawPartyBattleTopTracker(
 	DrawLabelBold(ext, p, 11, 0xFFFFFFFFu, title, 40, 20, mALIGN_LEFT | mALIGN_VCENTER);
 
 	const char* sub = "相手6体（既出=活性）";
+	const char* subShort = "相手6体";
 	if (pkt->oppTrackerMode == POKE_PARTY_OPP_TRAINER_BLIND) {
 		sub = "相手（未登場=？）";
+		subShort = "相手？";
 	} else if (pkt->oppTrackerMode == POKE_PARTY_OPP_WILD_1) {
 		sub = "野生のポケモン";
+		subShort = "野生";
 	}
-	DrawLabel(p, 7, 0xFFC4CED6u, sub, 12, 43, mALIGN_LEFT | mALIGN_VCENTER);
+	bool hasTimerPill = (pkt->mode == POKE_PARTY_MODE_IN_BATTLE) && ((pkt->timerFlags & POKE_BUI_TIMER_FLAG_ENABLED) != 0u);
+	if (hasTimerPill) {
+		/* Right edge 152 leaves an 8px gap before opponent tracker card 0 (x=160). */
+		int timerW = DrawBattleTimerPill(
+			ext, p, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+			false, 152, 34, 17, 98, true, 1.0f);
+		int subMaxW = (timerW > 0) ? (152 - timerW - 14) : 140;
+		if (subMaxW >= 12) {
+			DrawLabelBoldFit(ext, p, 7, 5, subMaxW, 0xFFC4CED6u,
+				(timerW > 0) ? subShort : sub, 10, 42, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+	} else {
+		DrawLabel(p, 7, 0xFFC4CED6u, sub, 12, 43, mALIGN_LEFT | mALIGN_VCENTER);
+	}
 
 	/* 6-slot Opponent Reveal Tracker (x=160..708, y=6..50) */
 	const int ox0 = 160;
