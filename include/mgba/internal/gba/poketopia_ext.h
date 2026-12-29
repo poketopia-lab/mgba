@@ -1410,7 +1410,8 @@ struct PoketopiaAiSelectPacket {
 	uint8_t outVariantCount;         /* 0x12D: Host write-back eligible close-margin count (1..3) */
 	uint8_t selfPassiveEligibleMask; /* 0x12E: AI-side 6-mon passive mask (bit 7 = explicit valid) */
 	uint8_t oppPassiveEligibleMask;  /* 0x12F: Player-side 6-mon passive mask (bit 7 = explicit valid) */
-	uint8_t reservedTail[160];
+	uint8_t selfDecoyMask;           /* 0x130: AI-side 6-mon bluff/decoy mask (bit 7 = explicit valid) */
+	uint8_t reservedTail[159];
 };
 
 static_assert(sizeof(struct PoketopiaAiGimmickPlan) == 8, "PoketopiaAiGimmickPlan ABI size must be 8 B");
@@ -1423,6 +1424,7 @@ static_assert(offsetof(struct PoketopiaAiSelectPacket, selectionSeed) == 0x128, 
 static_assert(offsetof(struct PoketopiaAiSelectPacket, outSelectedRank) == 0x12C, "HPTB outSelectedRank offset must match ROM (0x12C)");
 static_assert(offsetof(struct PoketopiaAiSelectPacket, outVariantCount) == 0x12D, "HPTB outVariantCount offset must match ROM (0x12D)");
 static_assert(offsetof(struct PoketopiaAiSelectPacket, selfPassiveEligibleMask) == 0x12E, "HPTB selfPassiveEligibleMask offset must match ROM (0x12E)");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, selfDecoyMask) == 0x130, "HPTB selfDecoyMask offset must match ROM (0x130)");
 
 enum PoketopiaHomeItem {
 	POKE_HOME_ITEM_COLOSSEUM = 0,

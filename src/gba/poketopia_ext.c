@@ -4428,12 +4428,12 @@ static void PlayLogAiSelectRpc(const struct GBA* gba, struct GBAPoketopiaExt* ex
 	if (outCount > 6u) {
 		outCount = 6u;
 	}
-	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"ai_select_rpc\",\"ok\":%u,\"status\":%u,\"format\":\"%s\",\"pickCount\":%u,\"outCount\":%u,\"ctx\":%u,\"seed\":%u,\"rank\":%u,\"variants\":%u,\"indices\":[",
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"ai_select_rpc\",\"ok\":%u,\"status\":%u,\"format\":\"%s\",\"pickCount\":%u,\"outCount\":%u,\"ctx\":%u,\"seed\":%u,\"rank\":%u,\"variants\":%u,\"decoyMask\":%u,\"indices\":[",
 		ts, (unsigned) PlayLogFrame(gba), ok ? "info" : "warn",
 		ok ? 1u : 0u, (unsigned) status, raw[0x00Cu] ? "doubles" : "singles",
 		(unsigned) raw[0x00Fu], (unsigned) outCount,
 		(unsigned) raw[0x02Fu], (unsigned) ReadLE32(raw + 0x128u),
-		(unsigned) raw[0x12Cu], (unsigned) raw[0x12Du]);
+		(unsigned) raw[0x12Cu], (unsigned) raw[0x12Du], (unsigned) raw[0x130u]);
 	for (uint8_t i = 0; i < outCount; ++i) {
 		fprintf(f, "%s%u", (i == 0u) ? "" : ",", (unsigned) raw[0x014u + i]);
 	}
@@ -4863,6 +4863,7 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 	req.selectionSeed = ReadLE32(raw + 0x128u);
 	req.selfPassiveEligibleMask = raw[0x12Eu];
 	req.oppPassiveEligibleMask = raw[0x12Fu];
+	req.selfDecoyMask = raw[0x130u];
 
 	for (uint8_t i = 0; i < POKE_AI_MAX_PARTY; ++i) {
 		const uint8_t* sb = raw + 0x030u + (size_t) i * 32u;

@@ -78,6 +78,7 @@ def run_scenario(
     selection_seed: int = 0,
     self_passive_mask: int = 0,
     opp_passive_mask: int = 0,
+    self_decoy_mask: int = 0,
     self_tera: list[str] | None = None,
     self_gflags: list[int] | None = None,
 ) -> dict:
@@ -100,6 +101,8 @@ def run_scenario(
         lines.append(f"SELF_PASSIVE_MASK 0x{self_passive_mask:x}")
     if opp_passive_mask != 0:
         lines.append(f"OPP_PASSIVE_MASK 0x{opp_passive_mask:x}")
+    if self_decoy_mask != 0:
+        lines.append(f"SELF_DECOY_MASK 0x{self_decoy_mask:x}")
     for i, (sp, item, ab, moves, stats) in enumerate(self_mons):
         mids = [env[m] for m in moves]
         while len(mids) < 4:
@@ -2547,6 +2550,71 @@ def main() -> int:
         and ("Weather" in r52_opp_on["detectedOppCombo"]),
         f"none={r52_none['outIndices']} only5={r52_only5['outIndices']} "
         f"oppCombo(off->on)={r52_opp_off['detectedOppCombo']}->{r52_opp_on['detectedOppCombo']}",
+    )
+
+    # =========================================================================
+    # 53. HPTB 0x130 explicit selfDecoyMask soft penalty (bench neutral, still pick extreme counter)
+    # =========================================================================
+    self_s53_decoy = [
+        ("SPECIES_FLUTTER_MANE", "ITEM_BOOSTER_ENERGY", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_MOONBLAST", "MOVE_SHADOW_BALL", "MOVE_ICY_WIND", "MOVE_PROTECT"], (140, 67, 85, 175, 155, 195)),
+        ("SPECIES_INCINEROAR", "ITEM_SITRUS_BERRY", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_PARTING_SHOT", "MOVE_KNOCK_OFF"], (202, 136, 120, 90, 125, 81)),
+        ("SPECIES_RILLABOOM", "ITEM_ASSAULT_VEST", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_WOOD_HAMMER", "MOVE_GRASSY_GLIDE", "MOVE_U_TURN"], (205, 185, 114, 72, 96, 106)),
+        ("SPECIES_TORNADUS", "ITEM_COVERT_CLOAK", "ABILITY_PRANKSTER",
+         ["MOVE_TAILWIND", "MOVE_BLEAKWIND_STORM", "MOVE_TAUNT", "MOVE_PROTECT"], (178, 121, 96, 160, 104, 165)),
+        ("SPECIES_SCIZOR", "ITEM_LUM_BERRY", "ABILITY_TECHNICIAN",
+         ["MOVE_BULLET_PUNCH", "MOVE_U_TURN", "MOVE_CLOSE_COMBAT", "MOVE_PROTECT"], (177, 198, 121, 67, 102, 85)),
+        ("SPECIES_URSHIFU_RAPID_STRIKE", "ITEM_MYSTIC_WATER", "ABILITY_UNSEEN_FIST",
+         ["MOVE_SURGING_STRIKES", "MOVE_CLOSE_COMBAT", "MOVE_AQUA_JET", "MOVE_DETECT"], (190, 196, 124, 74, 84, 127)),
+    ]
+    # Neutral opponent: Urshifu-R [5] is normally selected; flagging [5] as DECOY drops it to the bench.
+    opp_s53_neutral = [
+        ("SPECIES_FLUTTER_MANE", "TYPE_GHOST", "TYPE_FAIRY", 0),
+        ("SPECIES_INCINEROAR", "TYPE_FIRE", "TYPE_DARK", 0),
+        ("SPECIES_SNORLAX", "TYPE_NORMAL", "TYPE_NORMAL", 0),
+        ("SPECIES_DRAGONITE", "TYPE_DRAGON", "TYPE_FLYING", 0),
+        ("SPECIES_GHOLDENGO", "TYPE_STEEL", "TYPE_GHOST", 0),
+        ("SPECIES_ARCANINE", "TYPE_FIRE", "TYPE_FIRE", 0),
+    ]
+    # Extreme counter opponent (mono Fire/Rock/Ground): Urshifu-R [5] STILL gets picked despite DECOY flag!
+    opp_s53_fire_rock = [
+        ("SPECIES_TORKOAL", "TYPE_FIRE", "TYPE_FIRE", 0),
+        ("SPECIES_TYRANITAR", "TYPE_ROCK", "TYPE_DARK", 0),
+        ("SPECIES_INCINEROAR", "TYPE_FIRE", "TYPE_DARK", 0),
+        ("SPECIES_ARCANINE_HISUI", "TYPE_FIRE", "TYPE_ROCK", 0),
+        ("SPECIES_HEATRAN", "TYPE_FIRE", "TYPE_STEEL", 0),
+        ("SPECIES_URSALUNA", "TYPE_GROUND", "TYPE_NORMAL", 0),
+    ]
+    r53_no_flag = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s53_decoy, opp_mons=opp_s53_neutral,
+        self_decoy_mask=0x00,
+    )
+    r53_explicit_zero = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s53_decoy, opp_mons=opp_s53_neutral,
+        self_decoy_mask=0x80,
+    )
+    r53_decoy_neutral = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s53_decoy, opp_mons=opp_s53_neutral,
+        self_decoy_mask=0x80 | (1 << 5),
+    )
+    r53_decoy_counter = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s53_decoy, opp_mons=opp_s53_fire_rock,
+        self_decoy_mask=0x80 | (1 << 5),
+    )
+    check(
+        "53. HPTB 0x130 selfDecoyMask benches decoy neutrally, preserves 0x00 legacy, and still picks extreme counter",
+        (r53_no_flag["outIndices"] == r53_explicit_zero["outIndices"])
+        and (5 in r53_no_flag["outIndices"])
+        and (5 not in r53_decoy_neutral["outIndices"])
+        and (5 in r53_decoy_counter["outIndices"]),
+        f"legacy={r53_no_flag['outIndices']} exp0={r53_explicit_zero['outIndices']} "
+        f"decoy_neutral={r53_decoy_neutral['outIndices']} decoy_counter={r53_decoy_counter['outIndices']}",
     )
 
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")

@@ -4795,6 +4795,14 @@ static struct MatchupBreakdown EvaluateMatchup(
 		if (ctx->req->hintCoreMask & (1u << selfPlan->indices[a])) {
 			out.comboScore += w->rosterHintBonus;
 		}
+		/* Soft penalty for explicit bluff/decoy slots: bench neutrally, still pick on extreme counters. */
+		if ((ctx->req->selfDecoyMask & POKE_AI_DECOY_MASK_EXPLICIT) != 0u
+		 && (ctx->req->selfDecoyMask & (1u << selfPlan->indices[a])) != 0u) {
+			out.comboScore -= 65;
+			if (a < selfLeadN) {
+				out.leadScore -= 25;
+			}
+		}
 		if (sm->isPassiveSupport) {
 			passiveTotal++;
 			if (a < selfLeadN) passiveLeads++;
