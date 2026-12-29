@@ -154,6 +154,7 @@ FORM_SUFFIX_RULES: list[tuple[str, str]] = [
 CUSTOM_ITEM_JA_OVERRIDES: dict[str, str] = {
     "ITEM_NONE": "なし",
     "ITEM_FIELD_KIT": "フィールドキット",
+    "ITEM_LEGEND_PLATE": "レジェンドプレート",
 }
 
 CUSTOM_MOVE_JA_OVERRIDES: dict[str, str] = {
