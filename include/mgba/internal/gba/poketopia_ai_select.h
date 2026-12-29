@@ -512,6 +512,7 @@ struct PoketopiaAiMonPublic {
 };
 
 #define POKE_AI_PASSIVE_MASK_EXPLICIT (1u << 7)
+#define POKE_AI_DECOY_MASK_EXPLICIT   (1u << 7)
 
 struct PoketopiaAiSelectRequest {
 	uint8_t format;                  /* POKE_AI_FORMAT_SINGLES or POKE_AI_FORMAT_DOUBLES */
@@ -525,6 +526,7 @@ struct PoketopiaAiSelectRequest {
 	uint8_t selectionContext;        /* POKE_AI_SELECT_CTX_* (0 = strict rank-1 determinism) */
 	uint8_t selfPassiveEligibleMask; /* Bit 7 = explicit mask active; bits 0..5 = eligible AI passive slots */
 	uint8_t oppPassiveEligibleMask;  /* Bit 7 = explicit mask active; bits 0..5 = eligible player passive slots */
+	uint8_t selfDecoyMask;           /* Bit 7 = explicit mask active; bits 0..5 = bluff/decoy AI slots */
 	uint32_t selectionSeed;          /* Non-zero RNG seed for close-margin top-3 weighted pick; 0 = rank-1 */
 	struct PoketopiaAiMonFull selfParty[POKE_AI_MAX_PARTY];
 	struct PoketopiaAiMonPublic oppParty[POKE_AI_MAX_PARTY];

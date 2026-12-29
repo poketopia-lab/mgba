@@ -232,6 +232,12 @@ int main(int argc, char** argv) {
 			if (endp != line + 16) {
 				req.oppPassiveEligibleMask = (uint8_t) (mask & 0xFFu);
 			}
+		} else if (strncmp(line, "SELF_DECOY_MASK", 15) == 0 && (line[15] == ' ' || line[15] == '\t')) {
+			char* endp = NULL;
+			unsigned long mask = strtoul(line + 15, &endp, 0);
+			if (endp != line + 15) {
+				req.selfDecoyMask = (uint8_t) (mask & 0xFFu);
+			}
 		} else if (strncmp(line, "SELF ", 5) == 0 && req.selfCount < POKE_AI_MAX_PARTY) {
 			int n = sscanf(line + 5, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %x",
 				&u1, &u2, &u3, &u4, &u5, &u6, &u7, &u8, &u9, &u10, &u11, &u12, &u13, &u14, &u15, &u16_flags);
