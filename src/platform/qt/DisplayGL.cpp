@@ -1004,7 +1004,10 @@ void PainterGL::enqueue(const uint32_t* backing) {
 		}
 		if (buffer) {
 			QSize size = m_context->screenDimensions();
-			memcpy(buffer, backing, size.width() * size.height() * BYTES_PER_PIXEL);
+			size_t pixels = static_cast<size_t>(size.width()) * static_cast<size_t>(size.height());
+			if (pixels <= m_buffers[0].size()) {
+				memcpy(buffer, backing, pixels * BYTES_PER_PIXEL);
+			}
 		}
 	}
 	m_queue.enqueue(buffer);

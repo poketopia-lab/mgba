@@ -49,6 +49,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_OPTION_MAGIC        0x48545048u /* "HPTH" */
 #define POKE_EXT_SUMMARY_MAGIC       0x49545048u /* "HPTI" */
 #define POKE_EXT_PARTY_PICKER_MAGIC  0x4A545048u /* "HPTJ" */
+#define POKE_EXT_POKEDEX_MAGIC       0x4B545048u /* "HPTK" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -72,6 +73,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_SUMMARY_UI_V1    0x0012u
 #define POKE_EXT_CMD_PARTY_PICKER_V1  0x0013u
 #define POKE_EXT_CMD_DIAG_EVENT_V1    0x0014u
+#define POKE_EXT_CMD_POKEDEX_V1       0x0015u
 
 /* Diagnostic event IDs mirrored from emerald-poketopia enum CustomMgbaDiagEvent. */
 #define POKE_DIAG_EVENT_NONE                       0u
@@ -118,11 +120,15 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_VKEY_ZL             (1u << 2)
 #define POKE_EXT_VKEY_ZR             (1u << 3)
 #define POKE_EXT_VKEY_SURRENDER      (1u << 4)
+#define POKE_EXT_VKEY_POKEDEX        (1u << 5)
 #define POKE_EXT_VKEYS_CORE_SHIFT    16u
 
 /* Fixed 3:2 output canvas (exact 3x integer multiple of GBA 240x160). */
 #define POKE_EXT_WIDTH               720u
 #define POKE_EXT_HEIGHT              480u
+#define POKE_EXT_UI_SCALE            2u
+#define POKE_EXT_OUT_WIDTH           (POKE_EXT_WIDTH * POKE_EXT_UI_SCALE)
+#define POKE_EXT_OUT_HEIGHT          (POKE_EXT_HEIGHT * POKE_EXT_UI_SCALE)
 
 enum PoketopiaTypeDisplayPolicy {
 	POKE_TYPE_DISPLAY_PUBLIC = 0,
@@ -1429,7 +1435,8 @@ enum PoketopiaHomeItem {
 	POKE_HOME_ITEM_OPTIONS   = 7,
 	POKE_HOME_ITEM_SAVE      = 8,
 	POKE_HOME_ITEM_FIELD     = 9,
-	POKE_HOME_ITEM_COUNT     = 10,
+	POKE_HOME_ITEM_POKEDEX   = 10,
+	POKE_HOME_ITEM_COUNT     = 11,
 };
 
 enum PoketopiaHomePageMode {
@@ -1453,7 +1460,8 @@ enum PoketopiaHomePrepSlot {
 	POKE_HOME_PREP_TEAMS    = 2,
 	POKE_HOME_PREP_ORGANIZE = 3,
 	POKE_HOME_PREP_SHOP     = 4,
-	POKE_HOME_PREP_COUNT    = 5,
+	POKE_HOME_PREP_POKEDEX  = 5,
+	POKE_HOME_PREP_COUNT    = 6,
 };
 
 enum PoketopiaHomeOtherSlot {
@@ -1551,13 +1559,16 @@ struct PoketopiaHomePacket {
 	uint8_t questFeaturedState;
 	uint8_t pageMode;
 	uint8_t subCursor;
-	uint8_t reserved[251];
+	uint8_t trainingPickActive;
+	uint8_t trainingPickCursor;
+	uint8_t reserved[249];
 };
 
 static_assert(sizeof(struct PoketopiaHomeMonSlot) == 12, "PoketopiaHomeMonSlot ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaHomePacket) == 464, "PoketopiaHomePacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaHomePacket, pageMode) == 0x0D3, "HPTC pageMode offset must match ROM (0x0D3)");
 static_assert(offsetof(struct PoketopiaHomePacket, subCursor) == 0x0D4, "HPTC subCursor offset must match ROM (0x0D4)");
+static_assert(offsetof(struct PoketopiaHomePacket, trainingPickActive) == 0x0D5, "HPTC trainingPickActive offset must match ROM (0x0D5)");
 
 enum PoketopiaBoxPane {
 	POKE_BOX_PANE_BOX   = 0,
@@ -1588,8 +1599,9 @@ enum PoketopiaBoxActionItem {
 	POKE_BOX_ACT_TRANSFER    = 1,
 	POKE_BOX_ACT_STATUS_HPT3 = 2,
 	POKE_BOX_ACT_MOVES_HPT4  = 3,
-	POKE_BOX_ACT_RELEASE     = 4,
-	POKE_BOX_ACT_COUNT       = 5,
+	POKE_BOX_ACT_POKEDEX     = 4,
+	POKE_BOX_ACT_RELEASE     = 5,
+	POKE_BOX_ACT_COUNT       = 6,
 };
 
 enum PoketopiaBoxFilterAttr {
@@ -2131,6 +2143,239 @@ struct PoketopiaPartyPickerPacket {
 static_assert(sizeof(struct PoketopiaPartyPickerRow) == 16, "PoketopiaPartyPickerRow ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaPartyPickerMon) == 12, "PoketopiaPartyPickerMon ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaPartyPickerPacket) == 464, "PoketopiaPartyPickerPacket ABI size must be 464 B");
+
+/* =========================================================================
+ * HPTK v1 (0x0015) — 720x480 Unified HD Poketopia Pokedex Packet (464 B)
+ * ========================================================================= */
+
+#define POKE_DEX_LIST_VISIBLE   10u
+#define POKE_DEX_MOVES_VISIBLE  8u
+#define POKE_DEX_EVOS_MAX       8u
+#define POKE_DEX_FORMS_MAX      12u
+#define POKE_DEX_RULE_AXES      5u
+#define POKE_DEX_GIMMICK_AXES   6u
+#define POKE_DEX_TYPE_CHART_LEN 20u
+
+enum PoketopiaPokedexMode {
+	POKE_DEX_MODE_FULL              = 0,
+	POKE_DEX_MODE_TRAINING_JUMP     = 1,
+	POKE_DEX_MODE_BATTLE_RESTRICTED = 2,
+};
+
+enum PoketopiaPokedexFocusPane {
+	POKE_DEX_FOCUS_LIST   = 0,
+	POKE_DEX_FOCUS_DETAIL = 1,
+};
+
+enum PoketopiaPokedexTab {
+	POKE_DEX_TAB_STATS_ABILITIES = 0,
+	POKE_DEX_TAB_MOVES           = 1,
+	POKE_DEX_TAB_EVO_FORMS       = 2,
+	POKE_DEX_TAB_COUNT           = 3,
+};
+
+enum PoketopiaPokedexSortMode {
+	POKE_DEX_SORT_NATDEX    = 0,
+	POKE_DEX_SORT_RANK_DESC = 1,
+	POKE_DEX_SORT_BST_DESC  = 2,
+};
+
+enum PoketopiaPokedexRuleAxis {
+	POKE_DEX_RULE_ANCHOR     = 0,
+	POKE_DEX_RULE_SINGLES    = 1,
+	POKE_DEX_RULE_DOUBLES    = 2,
+	POKE_DEX_RULE_S_INVERSE  = 3,
+	POKE_DEX_RULE_D_INVERSE  = 4,
+};
+
+enum PoketopiaPokedexGimmickAxis {
+	POKE_DEX_GIMMICK_ALL     = 0,
+	POKE_DEX_GIMMICK_MEGA    = 1,
+	POKE_DEX_GIMMICK_ZMOVE   = 2,
+	POKE_DEX_GIMMICK_DYNAMAX = 3,
+	POKE_DEX_GIMMICK_TERA    = 4,
+	POKE_DEX_GIMMICK_NONE    = 5,
+};
+
+#define POKE_DEX_FLAG_DRAFT_DIRTY        (1u << 0)
+#define POKE_DEX_FLAG_CONFIRM_HOME_OPEN  (1u << 1)
+#define POKE_DEX_FLAG_CONFIRM_HOME_YES   (1u << 2)
+#define POKE_DEX_FLAG_MOVE_DETAIL_OPEN   (1u << 3)
+#define POKE_DEX_FLAG_PASSIVE_TOGGLE_ON  (1u << 4)
+#define POKE_DEX_FLAG_PASSIVE_UNLOCKED   (1u << 5)
+#define POKE_DEX_FLAG_CAN_RETURN_HOME    (1u << 6)
+#define POKE_DEX_FLAG_HAS_EVO_HISTORY    (1u << 7)
+
+#define POKE_DEX_ROW_ORIGIN_MON          (1u << 0)
+#define POKE_DEX_ROW_BALANCE_MOD         (1u << 1)
+#define POKE_DEX_ROW_OPPONENT_SIDE       (1u << 2)
+#define POKE_DEX_ROW_SCOUT_ELIGIBLE      (1u << 3)
+#define POKE_DEX_ROW_PRE_EVO_ALLOW       (1u << 4)
+#define POKE_DEX_ROW_HAS_FORMS           (1u << 5)
+
+#define POKE_DEX_MMOD_BALANCE            (1u << 0)
+#define POKE_DEX_MMOD_CHAMPIONS          (1u << 1)
+#define POKE_DEX_MMOD_HAS_TRANSFORM      (1u << 2)
+#define POKE_DEX_MMOD_HAS_SIG_ZMOVE      (1u << 3)
+#define POKE_DEX_MMOD_HAS_GMAX           (1u << 4)
+
+#define POKE_DEX_EVO_FLAG_JUMPABLE       (1u << 0)
+#define POKE_DEX_EVO_FLAG_BALANCE_MOD    (1u << 1)
+#define POKE_DEX_EVO_FLAG_SCOUT_ELIGIBLE (1u << 2)
+
+#define POKE_DEX_FORM_FLAG_ACTIVE        (1u << 0)
+#define POKE_DEX_FORM_FLAG_BALANCE_MOD   (1u << 1)
+#define POKE_DEX_FORM_FLAG_SELECTABLE    (1u << 2)
+
+struct PoketopiaPokedexListRow {
+	uint16_t species;
+	uint16_t natDexNum;
+	uint8_t costQuarter;
+	uint8_t tier;
+	uint8_t rowFlags;
+	uint8_t type1;
+};
+
+struct PoketopiaPokedexMoveRow {
+	uint16_t move;
+	uint8_t type;
+	uint8_t category;
+	uint8_t power;
+	uint8_t accuracy;
+	uint8_t basePp;
+	int8_t priority;
+	uint8_t sourceMask;
+	uint8_t level;
+	uint8_t modFlags;
+	uint8_t zPower;
+	uint16_t maxMoveId;
+	uint8_t maxPower;
+	uint8_t zEffect;
+};
+
+struct PoketopiaPokedexEvoEntry {
+	uint16_t species;
+	uint16_t natDexNum;
+	uint8_t relation;
+	uint8_t costQuarter;
+	uint8_t tier;
+	uint8_t evoFlags;
+	uint8_t type1;
+	uint8_t type2;
+	uint16_t reserved;
+};
+
+struct PoketopiaPokedexFormEntry {
+	uint16_t species;
+	uint16_t triggerItem;
+	uint8_t formKind;
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t tier;
+	uint8_t costQuarter;
+	uint8_t formFlags;
+	uint16_t gmaxMoveId;
+};
+
+union PoketopiaPokedexTabPayload {
+	struct {
+		uint8_t defEffNormal[POKE_DEX_TYPE_CHART_LEN];
+		uint8_t defEffInverse[POKE_DEX_TYPE_CHART_LEN];
+		uint8_t pad[208];
+	} stats;
+
+	struct {
+		uint16_t totalMoves;
+		uint16_t moveCursor;
+		uint16_t moveScroll;
+		uint8_t moveVisibleCount;
+		uint8_t moveFilter;
+		struct PoketopiaPokedexMoveRow visibleMoves[POKE_DEX_MOVES_VISIBLE];
+		uint16_t detailSigZMove;
+		uint16_t detailSigZItem;
+		uint16_t detailTransformMove;
+		uint16_t detailTransformItem;
+		uint16_t detailTransformSpecies;
+		uint8_t detailSigZPower;
+		uint8_t detailVanillaPower;
+		uint8_t detailVanillaAcc;
+		uint8_t detailVanillaPp;
+		uint8_t detailVanillaType;
+		int8_t detailVanillaPriority;
+		uint8_t detailZEffect;
+		uint8_t detailTransformFlags;
+		uint16_t detailZTypeMove;
+		uint8_t pad[92];
+	} moves;
+
+	struct {
+		uint8_t evoCount;
+		uint8_t detailCursor;
+		uint8_t formListCount;
+		uint8_t formListScroll;
+		struct PoketopiaPokedexEvoEntry evos[POKE_DEX_EVOS_MAX];
+		struct PoketopiaPokedexFormEntry forms[POKE_DEX_FORMS_MAX];
+		uint8_t formListTotal;
+		uint8_t pad[3];
+	} evoForms;
+};
+
+struct PoketopiaPokedexPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+	uint8_t mode;
+	uint8_t focusPane;
+	uint8_t activeTab;
+	uint8_t sortMode;
+	uint8_t rankRuleAxis;
+	uint8_t flags;
+	uint8_t balanceModeMask;
+	uint8_t formIndex;
+	uint16_t totalListCount;
+	uint16_t listCursor;
+	uint16_t listScroll;
+	uint16_t originSpecies;
+	uint16_t currentSpecies;
+	uint16_t natDexNum;
+
+	struct PoketopiaPokedexListRow listRows[POKE_DEX_LIST_VISIBLE];
+
+	uint8_t effStats[6];
+	int8_t statDeltas[6];
+	uint8_t effTypes[2];
+	uint8_t vanillaTypes[2];
+	uint16_t effAbilities[3];
+	uint16_t vanillaAbilities[3];
+	uint16_t passiveAbility;
+	uint16_t height;
+	uint16_t weight;
+	uint16_t gmaxMoveId;
+	uint16_t formTriggerItem;
+	uint8_t costQuarter;
+	uint8_t tier;
+	uint8_t rankFlags;
+	uint8_t formCount;
+	uint8_t formKind;
+	uint8_t gmaxMoveType;
+	uint16_t baseSpecies;
+	uint8_t passiveUnlockCur;
+	uint8_t passiveUnlockReq;
+	uint8_t ruleCosts[POKE_DEX_GIMMICK_AXES];
+	uint8_t listVisibleCount;
+	uint8_t rankGimmickAxis;
+
+	union PoketopiaPokedexTabPayload tab;
+	uint8_t statusUtf8[48];
+};
+
+static_assert(sizeof(struct PoketopiaPokedexListRow) == 8, "PoketopiaPokedexListRow ABI size must be 8 B");
+static_assert(sizeof(struct PoketopiaPokedexMoveRow) == 16, "PoketopiaPokedexMoveRow ABI size must be 16 B");
+static_assert(sizeof(struct PoketopiaPokedexEvoEntry) == 12, "PoketopiaPokedexEvoEntry ABI size must be 12 B");
+static_assert(sizeof(struct PoketopiaPokedexFormEntry) == 12, "PoketopiaPokedexFormEntry ABI size must be 12 B");
+static_assert(sizeof(union PoketopiaPokedexTabPayload) == 248, "PoketopiaPokedexTabPayload ABI size must be 248 B");
+static_assert(sizeof(struct PoketopiaPokedexPacket) == 464, "PoketopiaPokedexPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaPartyPickerPacket, rows) == 0x020, "HPTJ rows offset must match ROM (0x020)");
 static_assert(offsetof(struct PoketopiaPartyPickerPacket, focusedMons) == 0x0A0, "HPTJ focusedMons offset must match ROM (0x0A0)");
 static_assert(offsetof(struct PoketopiaPartyPickerPacket, focusedTitleUtf8) == 0x0E8, "HPTJ focusedTitleUtf8 offset must match ROM (0x0E8)");
@@ -2174,6 +2419,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaOptionPacket optionPacket;
 	struct PoketopiaSummaryPacket summaryPacket;
 	struct PoketopiaPartyPickerPacket partyPickerPacket;
+	struct PoketopiaPokedexPacket pokedexPacket;
 	char battleMsgRenderedUtf8[256];
 	uint16_t battleMsgRevealChars;
 	uint8_t battleMsgFrameTick;
@@ -2187,6 +2433,9 @@ struct GBAPoketopiaExt {
 	uint8_t questToastTimer;
 	uint16_t questToastLastBatchSeq;
 	struct mImage* canvas;
+	struct mImage* modalCanvas;
+	uint32_t modalCacheKey;
+	bool modalCacheValid;
 	struct mFont* font;
 	struct mFont* fontBold;
 	struct PoketopiaAssetStore* assets;

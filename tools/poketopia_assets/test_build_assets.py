@@ -24,6 +24,41 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertEqual(ba.parse_field_int(".iconPalIndex = 0 ? 1 : 2 }", "iconPalIndex"), 2)
         self.assertIsNone(ba.parse_field_int(".speciesName = \"Foo\",", "iconPalIndex"))
 
+    def test_format_species_ja_distinct_battle_forms_and_hero_guard(self) -> None:
+        dex_ja = {
+            6: "リザードン",
+            150: "ミュウツー",
+            445: "ガブリアス",
+            555: "ヒヒダルマ",
+            681: "ギルガルド",
+            718: "ジガルデ",
+            876: "イエッサン",
+            888: "ザシアン",
+            889: "ザマゼンタ",
+            890: "ムゲンダイナ",
+            892: "ウーラオス",
+            898: "バドレックス",
+            901: "ガチグマ",
+            964: "イルカマン",
+            1017: "オーガポン",
+        }
+        self.assertEqual(ba.format_species_ja("SPECIES_ZACIAN_HERO", 888, "Zacian", dex_ja), "ザシアン")
+        self.assertEqual(ba.format_species_ja("SPECIES_ZAMAZENTA_HERO", 889, "Zamazenta", dex_ja), "ザマゼンタ")
+        self.assertEqual(ba.format_species_ja("SPECIES_PALAFIN_HERO", 964, "Palafin", dex_ja), "イルカマン(マイティ)")
+        self.assertEqual(ba.format_species_ja("SPECIES_MEWTWO_MEGA_Y", 150, "Mewtwo", dex_ja), "ミュウツー(メガY)")
+        self.assertEqual(ba.format_species_ja("SPECIES_GARCHOMP_MEGA_Z", 445, "Garchomp", dex_ja), "ガブリアス(メガZ)")
+        self.assertEqual(ba.format_species_ja("SPECIES_CHARIZARD_GMAX", 6, "Charizard", dex_ja), "リザードン(キョダイ)")
+        self.assertEqual(ba.format_species_ja("SPECIES_DARMANITAN_GALAR_STANDARD", 555, "Darmanitan", dex_ja), "ヒヒダルマ(ガラル)")
+        self.assertEqual(ba.format_species_ja("SPECIES_DARMANITAN_GALAR_ZEN", 555, "Darmanitan", dex_ja), "ヒヒダルマ(ガラルダルマ)")
+        self.assertEqual(ba.format_species_ja("SPECIES_AEGISLASH_BLADE", 681, "Aegislash", dex_ja), "ギルガルド(ブレード)")
+        self.assertEqual(ba.format_species_ja("SPECIES_INDEEDEE_F", 876, "Indeedee", dex_ja), "イエッサン(♀)")
+        self.assertEqual(ba.format_species_ja("SPECIES_ETERNATUS_ETERNAMAX", 890, "Eternatus", dex_ja), "ムゲンダイナ(ムゲンダイ)")
+        self.assertEqual(ba.format_species_ja("SPECIES_URSALUNA_BLOODMOON", 901, "Ursaluna", dex_ja), "ガチグマ(アカツキ)")
+        self.assertEqual(ba.format_species_ja("SPECIES_CALYREX_SHADOW", 898, "Calyrex", dex_ja), "バドレックス(こくば)")
+        self.assertEqual(ba.format_species_ja("SPECIES_URSHIFU_RAPID_STRIKE_GMAX", 892, "Urshifu", dex_ja), "ウーラオス(連撃キョダイ)")
+        self.assertEqual(ba.format_species_ja("SPECIES_OGERPON_HEARTHFLAME_TERA", 1017, "Ogerpon", dex_ja), "オーガポン(かまどテラス)")
+        self.assertEqual(ba.format_species_ja("SPECIES_ZYGARDE_50_POWER_CONSTRUCT", 718, "Zygarde", dex_ja), "ジガルデ(50%スワーム)")
+
     def test_generated_icons_use_expected_palettes(self) -> None:
         assets_dir = Path(__file__).resolve().parents[2] / "build" / "poketopia_assets" / "icons"
         if not assets_dir.is_dir():
@@ -108,40 +143,92 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
 
         expected_anchors = {
             "SPECIES_ARCEUS_NORMAL": (38, "EX"),
-            "SPECIES_RAYQUAZA": (39, "EX"),
+            "SPECIES_RAYQUAZA": (31, "SS+"),
             "SPECIES_RAYQUAZA_MEGA": (39, "EX"),
-            "SPECIES_PALKIA": (32, "SS+"),
-            "SPECIES_PALKIA_ORIGIN": (31, "SS+"),
-            "SPECIES_GARCHOMP": (26, "S+"),
-            "SPECIES_GARCHOMP_MEGA": (18, "B+"),
-            "SPECIES_ZYGARDE_50_POWER_CONSTRUCT": (37, "EX"),
-            "SPECIES_HEATRAN": (25, "S+"),
-            "SPECIES_SERPERIOR": (19, "A-"),
+            "SPECIES_MEWTWO": (27, "SS-"),
+            "SPECIES_MEWTWO_MEGA_X": (34, "EX"),
+            "SPECIES_MEWTWO_MEGA_Y": (35, "EX"),
+            "SPECIES_PALKIA": (29, "SS-"),
+            "SPECIES_PALKIA_ORIGIN": (28, "SS-"),
+            "SPECIES_GARCHOMP": (20, "A-"),
+            "SPECIES_GARCHOMP_MEGA": (17, "B+"),
+            "SPECIES_GARCHOMP_MEGA_Z": (24, "S-"),
+            "SPECIES_ZYGARDE_50_POWER_CONSTRUCT": (29, "SS-"),
+            "SPECIES_TING_LU": (25, "S+"),
+            "SPECIES_URSALUNA": (21, "A+"),
+            "SPECIES_URSALUNA_BLOODMOON": (24, "S-"),
+            "SPECIES_SYLVEON": (19, "A-"),
+            "SPECIES_ZANGOOSE": (16, "B-"),
+            "SPECIES_TERAPAGOS_NORMAL": (24, "S-"),
+            "SPECIES_TERAPAGOS_TERASTAL": (24, "S-"),
+            "SPECIES_TERAPAGOS_STELLAR": (36, "EX"),
+            "SPECIES_IRON_CROWN": (20, "A-"),
+            "SPECIES_IRON_BOULDER": (18, "B+"),
+            "SPECIES_IRON_THORNS": (15, "B-"),
+            "SPECIES_CHARIZARD": (13, "C+"),
+            "SPECIES_AGGRON": (14, "C+"),
+            "SPECIES_VOLBEAT": (9, "D+"),
+            "SPECIES_ILLUMISE": (9, "D+"),
+            "SPECIES_REGIROCK": (15, "B-"),
+            "SPECIES_REGISTEEL": (17, "B+"),
+            "SPECIES_ENAMORUS_THERIAN": (16, "B-"),
+            "SPECIES_MAGNEZONE": (17, "B+"),
+            "SPECIES_MR_RIME": (12, "C-"),
+            "SPECIES_UNFEZANT": (12, "C-"),
+            "SPECIES_HEATRAN": (20, "A-"),
+            "SPECIES_SERPERIOR": (16, "B-"),
             "SPECIES_GOODRA_HISUI": (19, "A-"),
-            "SPECIES_PAWMOT": (19, "A-"),
-            "SPECIES_COMFEY": (17, "B+"),
-            "SPECIES_ORTHWORM": (14, "C+"),
-            "SPECIES_SABLEYE": (20, "A-"),
-            "SPECIES_KLEFKI": (14, "C+"),
-            "SPECIES_CINDERACE": (24, "S-"),
+            "SPECIES_PAWMOT": (15, "B-"),
+            "SPECIES_COMFEY": (13, "C+"),
+            "SPECIES_ORTHWORM": (12, "C-"),
+            "SPECIES_SABLEYE": (12, "C-"),
+            "SPECIES_KLEFKI": (15, "B-"),
+            "SPECIES_CINDERACE": (19, "A-"),
             "SPECIES_GOTHITELLE": (21, "A+"),
-            "SPECIES_AUDINO": (13, "C+"),
-            "SPECIES_KILOWATTREL": (20, "A-"),
-            "SPECIES_DURANT": (21, "A+"),
-            "SPECIES_DRACOZOLT": (17, "B+"),
-            "SPECIES_LILLIGANT_HISUI": (21, "A+"),
-            "SPECIES_FLAPPLE": (15, "B-"),
-            "SPECIES_MINIOR_METEOR_RED": (17, "B+"),
-            "SPECIES_COALOSSAL": (21, "A+"),
-            "SPECIES_MIMIKYU_DISGUISED": (23, "S-"),
-            "SPECIES_XURKITREE": (23, "S-"),
-            "SPECIES_DECIDUEYE": (17, "B+"),
-            "SPECIES_VICTINI": (20, "A-"),
-            "SPECIES_SHEDINJA": (25, "S+"),
-            "SPECIES_MANAPHY": (20, "A-"),
-            "SPECIES_WISHIWASHI_SOLO": (14, "C+"),
-            "SPECIES_REGIGIGAS": (14, "C+"),
-            "SPECIES_SLAKING": (14, "C+"),
+            "SPECIES_AUDINO": (12, "C-"),
+            "SPECIES_KILOWATTREL": (14, "C+"),
+            "SPECIES_DURANT": (14, "C+"),
+            "SPECIES_DRACOZOLT": (16, "B-"),
+            "SPECIES_REGIDRAGO": (20, "A-"),
+            "SPECIES_ARAQUANID": (16, "B-"),
+            "SPECIES_BLASTOISE": (16, "B-"),
+            "SPECIES_RHYPERIOR": (15, "B-"),
+            "SPECIES_EXEGGUTOR_ALOLA": (10, "D+"),
+            "SPECIES_DEOXYS_ATTACK": (25, "S+"),
+            "SPECIES_LILLIGANT_HISUI": (15, "B-"),
+            "SPECIES_FLAPPLE": (10, "D+"),
+            "SPECIES_MINIOR_METEOR_RED": (14, "C+"),
+            "SPECIES_COALOSSAL": (11, "C-"),
+            "SPECIES_MIMIKYU_DISGUISED": (19, "A-"),
+            "SPECIES_XURKITREE": (19, "A-"),
+            "SPECIES_DECIDUEYE": (14, "C+"),
+            "SPECIES_VICTINI": (17, "B+"),
+            "SPECIES_SHEDINJA": (10, "D+"),
+            "SPECIES_MANAPHY": (17, "B+"),
+            "SPECIES_WISHIWASHI_SOLO": (13, "C+"),
+            "SPECIES_REGIGIGAS": (19, "A-"),
+            "SPECIES_SLAKING": (17, "B+"),
+            "SPECIES_WEEZING_GALAR": (19, "A-"),
+            "SPECIES_WEEZING": (17, "B+"),
+            "SPECIES_ORANGURU": (14, "C+"),
+            "SPECIES_TOEDSCRUEL": (14, "C+"),
+            "SPECIES_AGGRON_MEGA": (18, "B+"),
+            "SPECIES_VENUSAUR_MEGA": (19, "A-"),
+            "SPECIES_PYROAR_MEGA": (20, "A-"),
+            "SPECIES_DARKRAI_MEGA": (16, "B-"),
+            "SPECIES_CLEFABLE_MEGA": (15, "B-"),
+            "SPECIES_GRENINJA_MEGA": (17, "B+"),
+            "SPECIES_AUDINO_MEGA": (11, "C-"),
+            "SPECIES_APPLETUN": (11, "C-"),
+            "SPECIES_PACHIRISU": (9, "D+"),
+            "SPECIES_PYUKUMUKU": (11, "C-"),
+            "SPECIES_ALOMOMOLA": (17, "B+"),
+            "SPECIES_BLISSEY": (17, "B+"),
+            "SPECIES_SKARMORY": (18, "B+"),
+            "SPECIES_QUAGSIRE": (14, "C+"),
+            "SPECIES_UMBREON": (15, "B-"),
+            "SPECIES_SLOWBRO": (16, "B-"),
+            "SPECIES_MANTINE": (13, "C+"),
             "SPECIES_CALYREX": (7, "D-"),
             "SPECIES_PHIONE": (6, "E+"),
             "SPECIES_COSMOG": (1, "F"),
@@ -160,15 +247,30 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         #   17..20: di_mega, di_z, di_dmax, di_tera (D_INVERSE)
         self.assertGreater(rows_by_symbol["SPECIES_PALKIA"][0], rows_by_symbol["SPECIES_PALKIA_ORIGIN"][0])
         self.assertGreater(rows_by_symbol["SPECIES_GARCHOMP"][0], rows_by_symbol["SPECIES_GARCHOMP_MEGA"][0])
+        self.assertGreater(rows_by_symbol["SPECIES_URSALUNA_BLOODMOON"][0], rows_by_symbol["SPECIES_URSALUNA"][0])
+        # Base forms do NOT inherit their Mega form's rank; Mega forms stand independently and
+        # non-Mega base forms are scored on regular held items inside a Mega metagame.
+        self.assertEqual(rows_by_symbol["SPECIES_MEWTWO"][3][4], -1)      # S_NORM g_mega (27->26)
+        self.assertEqual(rows_by_symbol["SPECIES_MEWTWO_MEGA_Y"][3][0], 35)
+        self.assertEqual(rows_by_symbol["SPECIES_MEWTWO_MEGA_Y"][3][4], 0)
         # Dynamax S/D & Normal/Inverse separation.
-        self.assertGreaterEqual(rows_by_symbol["SPECIES_KILOWATTREL"][3][6], 6)  # S_NORM g_dmax
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_KILOWATTREL"][3][6], 5)  # S_NORM g_dmax
+        self.assertGreater(rows_by_symbol["SPECIES_BLISSEY"][3][0], rows_by_symbol["SPECIES_BLISSEY"][3][1])  # S > D physical glass tax
+        self.assertGreater(rows_by_symbol["SPECIES_PACHIRISU"][3][1], rows_by_symbol["SPECIES_PACHIRISU"][3][0])  # D > S Follow Me
         self.assertEqual(rows_by_symbol["SPECIES_DRACOZOLT"][3][6], 4)  # S_NORM g_dmax (Hustle only)
-        self.assertEqual(rows_by_symbol["SPECIES_LILLIGANT_HISUI"][3][6], 5)  # S_NORM g_dmax
+        self.assertEqual(rows_by_symbol["SPECIES_LILLIGANT_HISUI"][3][6], 6)  # S_NORM g_dmax
         self.assertEqual(rows_by_symbol["SPECIES_GOTHITELLE"][3][6], 0)  # S_NORM g_dmax
-        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][6], 5)   # S_NORM g_dmax (11+5=16)
-        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][11], 11)  # D_NORM dg_dmax (10+11=21)
-        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][15], 4)   # S_INV si_dmax (11+4=15)
-        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][19], 7)   # D_INV di_dmax (11+7=18)
+        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][6], 5)   # S_NORM g_dmax (10+5=15)
+        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][11], 11)  # D_NORM dg_dmax (11+11=22)
+        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][15], 3)   # S_INV si_dmax (11+3=14)
+        self.assertEqual(rows_by_symbol["SPECIES_COALOSSAL"][3][19], 8)   # D_INV di_dmax (11+8=19)
+        # Doubles Neutralizing Gas partner-suppression split for Regigigas & Slaking (crippled Singles vs threat Doubles).
+        self.assertLessEqual(rows_by_symbol["SPECIES_REGIGIGAS"][3][0], 10)   # S_NORM base
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_REGIGIGAS"][3][1], 18)  # D_NORM base
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_REGIGIGAS"][3][11], 5)  # D_NORM dg_dmax
+        self.assertLessEqual(rows_by_symbol["SPECIES_SLAKING"][3][0], 11)     # S_NORM base
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_SLAKING"][3][1], 17)  # D_NORM base
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_SLAKING"][3][11], 5)  # D_NORM dg_dmax
         self.assertEqual(rows_by_symbol["SPECIES_COBALION"][3][6], 0)     # S_NORM g_dmax
         self.assertGreaterEqual(rows_by_symbol["SPECIES_COBALION"][3][11], 4)  # D_NORM Beat Up + Justified
         self.assertGreaterEqual(rows_by_symbol["SPECIES_TYRANITAR"][3][6], 3)
@@ -181,8 +283,10 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertEqual(rows_by_symbol["SPECIES_TING_LU"][3][11], 0)
         self.assertEqual(rows_by_symbol["SPECIES_BLISSEY"][3][6], -2)
         self.assertEqual(rows_by_symbol["SPECIES_BLISSEY"][3][11], -1)
+        self.assertEqual(rows_by_symbol["SPECIES_TOXAPEX"][3][6], -2)
+        self.assertEqual(rows_by_symbol["SPECIES_TOXAPEX"][3][11], -1)
         self.assertGreaterEqual(rows_by_symbol["SPECIES_DONDOZO"][3][6], 0)
-        # Z-Move S/D & Normal/Inverse separation.
+        # Z-Move S/D & Normal/Inverse separation (signed positive fit vs negative passive-wall pressure).
         self.assertEqual(rows_by_symbol["SPECIES_INCINEROAR"][3][5], 5)   # S_NORM Incinium Z (16+5=21)
         self.assertEqual(rows_by_symbol["SPECIES_INCINEROAR"][3][10], 1)  # D_NORM cap (25+1=26)
         self.assertEqual(rows_by_symbol["SPECIES_MIMIKYU_DISGUISED"][3][5], 4)  # S_NORM g_z
@@ -193,24 +297,35 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertEqual(rows_by_symbol["SPECIES_VICTINI"][3][5], 3)
         self.assertEqual(rows_by_symbol["SPECIES_KYUREM_BLACK"][3][5], 3)
         self.assertEqual(rows_by_symbol["SPECIES_PIKACHU"][3][5], 0)
+        self.assertEqual(rows_by_symbol["SPECIES_TOXAPEX"][3][5], -2)     # S_NORM Z-meta wall pressure
+        self.assertEqual(rows_by_symbol["SPECIES_TOXAPEX"][3][10], -1)    # D_NORM Z-meta wall pressure
+        self.assertEqual(rows_by_symbol["SPECIES_BLISSEY"][3][5], -2)
         self.assertGreater(rows_by_symbol["SPECIES_SNORLAX"][3][14], rows_by_symbol["SPECIES_SNORLAX"][3][5])  # S_INV > S_NORM
         self.assertEqual(rows_by_symbol["SPECIES_SABLEYE"][3][5], 0)      # S_NORM no Z-Destiny Bond redirect
         self.assertGreaterEqual(rows_by_symbol["SPECIES_SABLEYE"][3][10], 1)  # D_NORM Follow Me redirect
-        # Mega S/D & Normal/Inverse separation.
-        self.assertEqual(rows_by_symbol["SPECIES_ZYGARDE_50_POWER_CONSTRUCT"][3][4], 8)
-        self.assertEqual(rows_by_symbol["SPECIES_GENGAR"][3][4], 11)
-        self.assertEqual(rows_by_symbol["SPECIES_CHARIZARD"][3][4], 9)    # S_NORM Dual X/Y (14+9=23)
-        self.assertEqual(rows_by_symbol["SPECIES_CHARIZARD"][3][9], 11)   # D_NORM Mega Y (13+11=24)
-        self.assertEqual(rows_by_symbol["SPECIES_SABLEYE"][3][4], 9)      # S_NORM (11+9=20)
-        self.assertEqual(rows_by_symbol["SPECIES_SABLEYE"][3][9], 1)      # D_NORM (12+1=13)
-        self.assertEqual(rows_by_symbol["SPECIES_MAWILE"][3][4], 11)      # S_NORM (11+11=22)
-        self.assertEqual(rows_by_symbol["SPECIES_MAWILE"][3][13], 7)      # S_INV Steel/Fairy collapse (7+7=14)
-        self.assertEqual(rows_by_symbol["SPECIES_KANGASKHAN"][3][17], 14)  # D_INV (14+14=28)
-        self.assertEqual(rows_by_symbol["SPECIES_AUDINO"][3][4], 0)
-        self.assertEqual(rows_by_symbol["SPECIES_DITTO"][3][4], 1)        # S_NORM Scarf Imposter
-        self.assertEqual(rows_by_symbol["SPECIES_DITTO"][3][9], 0)        # D_NORM
+        # Meta-relative Mega S/D & Normal/Inverse separation (no Mega-form inheritance onto base).
+        self.assertEqual(rows_by_symbol["SPECIES_KANGASKHAN"][3][4], 0)
+        self.assertEqual(rows_by_symbol["SPECIES_KANGASKHAN_MEGA"][3][0], 24)
+        self.assertEqual(rows_by_symbol["SPECIES_KANGASKHAN_MEGA"][3][3], 28)  # D_INV Mega Kangaskhan
+        self.assertEqual(rows_by_symbol["SPECIES_MAWILE"][3][4], 0)
+        self.assertEqual(rows_by_symbol["SPECIES_MAWILE_MEGA"][3][0], 22)
+        self.assertEqual(rows_by_symbol["SPECIES_MAWILE_MEGA"][3][2], 17)      # S_INV Mega Mawile
+        self.assertEqual(rows_by_symbol["SPECIES_CHARIZARD"][3][4], -1)   # S_NORM non-Mega Charizard
+        self.assertEqual(rows_by_symbol["SPECIES_CHARIZARD_MEGA_Y"][3][1], 24)  # D_NORM Mega Charizard Y
+        self.assertEqual(rows_by_symbol["SPECIES_GENGAR"][3][4], 0)
+        self.assertEqual(rows_by_symbol["SPECIES_GENGAR_MEGA"][3][0], 26)
+        self.assertEqual(rows_by_symbol["SPECIES_SABLEYE"][3][4], 0)
+        self.assertEqual(rows_by_symbol["SPECIES_SABLEYE_MEGA"][3][0], 20)
+        self.assertEqual(rows_by_symbol["SPECIES_ZYGARDE_50_POWER_CONSTRUCT"][3][4], -1)
+        self.assertEqual(rows_by_symbol["SPECIES_ZYGARDE_MEGA"][3][0], 37)
+        self.assertEqual(rows_by_symbol["SPECIES_AUDINO"][3][4], -2)
+        self.assertEqual(rows_by_symbol["SPECIES_TOXAPEX"][3][4], -2)
+        self.assertEqual(rows_by_symbol["SPECIES_DITTO"][3][4], 2)        # S_NORM Scarf Imposter
+        self.assertEqual(rows_by_symbol["SPECIES_DITTO"][3][9], 1)        # D_NORM Scarf Imposter
+        self.assertEqual(rows_by_symbol["SPECIES_GARCHOMP"][3][4], 1)     # S_NORM Rocky Helmet check
         self.assertEqual(rows_by_symbol["SPECIES_PELIPPER"][3][4], 1)     # S_NORM Mega Swampert Rain
         self.assertEqual(rows_by_symbol["SPECIES_PELIPPER"][3][13], 0)    # S_INV
+        self.assertEqual(rows_by_symbol["SPECIES_TERAPAGOS_STELLAR"][3][4:8], [0, 0, 0, 0])
         # Tera S/D & Normal/Inverse separation.
         self.assertEqual(rows_by_symbol["SPECIES_SHEDINJA"][3][7], 15)    # S_NORM Tera
         self.assertEqual(rows_by_symbol["SPECIES_SHEDINJA"][3][16], 12)   # S_INV Tera
@@ -219,21 +334,24 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertEqual(rows_by_symbol["SPECIES_GOODRA_HISUI"][3][7], 3)
         self.assertEqual(rows_by_symbol["SPECIES_ORTHWORM"][3][7], 2)
         self.assertEqual(rows_by_symbol["SPECIES_COMFEY"][3][7], 2)
-        self.assertEqual(rows_by_symbol["SPECIES_COMFEY"][3][12], 3)      # D_NORM Triage Draining Kiss
+        self.assertEqual(rows_by_symbol["SPECIES_COMFEY"][3][12], 2)      # D_NORM Triage Draining Kiss
         self.assertEqual(rows_by_symbol["SPECIES_PAWMOT"][3][7], 3)
         self.assertEqual(rows_by_symbol["SPECIES_TORKOAL"][3][7], 1)      # S_NORM
-        self.assertEqual(rows_by_symbol["SPECIES_TORKOAL"][3][12], 2)     # D_NORM Sun Tera Fire Eruption
+        self.assertEqual(rows_by_symbol["SPECIES_TORKOAL"][3][12], 3)     # D_NORM Sun Tera Fire Eruption
         self.assertGreaterEqual(rows_by_symbol["SPECIES_FERROTHORN"][3][16], 2)  # S_INV Steel weakness rescue
         self.assertEqual(rows_by_symbol["SPECIES_WOBBUFFET"][3][7], -2)   # S_NORM Tera Ghost escape
         self.assertEqual(rows_by_symbol["SPECIES_WOBBUFFET"][3][12], -1)  # D_NORM
-        self.assertEqual(rows_by_symbol["SPECIES_WOBBUFFET"][3][16], 0)   # S_INV no Tera Ghost meta
+        self.assertEqual(rows_by_symbol["SPECIES_WOBBUFFET"][3][16], -1)  # S_INV passive wall Tera drag
+        self.assertEqual(rows_by_symbol["SPECIES_TOXAPEX"][3][7], -1)     # S_NORM rigid wall Tera drag
+        self.assertGreaterEqual(rows_by_symbol["SPECIES_TOXAPEX"][3][16], 1)  # S_INV defensive Tera rescue
+        self.assertEqual(rows_by_symbol["SPECIES_DARMANITAN_GALAR_STANDARD"][3][7], -1)
         self.assertEqual(rows_by_symbol["SPECIES_SMEARGLE"][3][7], -2)
         self.assertEqual(rows_by_symbol["SPECIES_GOTHITELLE"][3][7], -1)
         self.assertEqual(rows_by_symbol["SPECIES_GOTHITELLE"][3][16], 0)  # S_INV
         self.assertEqual(rows_by_symbol["SPECIES_AMBIPOM"][3][7], -1)
         self.assertEqual(rows_by_symbol["SPECIES_HITMONCHAN"][3][7], 0)   # S_NORM
         self.assertEqual(rows_by_symbol["SPECIES_HITMONCHAN"][3][12], -1)  # D_NORM Fake Out dodged by Tera Ghost
-        self.assertEqual(rows_by_symbol["SPECIES_SABLEYE"][3][7], -1)
+        self.assertEqual(rows_by_symbol["SPECIES_SABLEYE"][3][12], -1)    # D_NORM Tera Dark blanks Prankster
         self.assertEqual(rows_by_symbol["SPECIES_AMOONGUSS"][3][12], 0)   # D_NORM
         self.assertEqual(rows_by_symbol["SPECIES_AMOONGUSS"][3][20], -1)  # D_INV ubiquitous Tera Grass
         self.assertGreater(rows_by_symbol["SPECIES_REGICE"][3][2], rows_by_symbol["SPECIES_REGICE"][3][0])  # s_inv > s_base
@@ -1050,6 +1168,37 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertIn("if (btns & kXInputA)             mask |= (1u << GBA_KEY_B);", xinput_bridge)
         self.assertIn("if (btns & kXInputY)             mask |= (1u << 16);", xinput_bridge)
         self.assertIn("if (btns & kXInputX)             mask |= (1u << 17);", xinput_bridge)
+
+    def test_unown_letter_labels_and_spinda_official_spots(self) -> None:
+        """Verify Unown & Vivillon form labels and Spinda official spot compositing."""
+        dex_ja = {201: "アンノーン", 327: "パッチール", 666: "ビビヨン"}
+        self.assertEqual(ba.format_species_ja("SPECIES_UNOWN", 201, "Unown", dex_ja), "アンノーン(A)")
+        self.assertEqual(ba.format_species_ja("SPECIES_UNOWN_F", 201, "Unown", dex_ja), "アンノーン(F)")
+        self.assertEqual(ba.format_species_ja("SPECIES_UNOWN_Z", 201, "Unown", dex_ja), "アンノーン(Z)")
+        self.assertEqual(ba.format_species_ja("SPECIES_UNOWN_EXCLAMATION", 201, "Unown", dex_ja), "アンノーン(!)")
+        self.assertEqual(ba.format_species_ja("SPECIES_UNOWN_QUESTION", 201, "Unown", dex_ja), "アンノーン(?)")
+        self.assertEqual(ba.format_species_ja("SPECIES_VIVILLON_ICY_SNOW", 666, "Vivillon", dex_ja), "ビビヨン(ひょうせつ)")
+        self.assertEqual(ba.format_species_ja("SPECIES_VIVILLON_MEADOW", 666, "Vivillon", dex_ja), "ビビヨン(はなぞの)")
+        self.assertEqual(ba.format_species_ja("SPECIES_VIVILLON_POKEBALL", 666, "Vivillon", dex_ja), "ビビヨン(ボール)")
+
+        emerald_root = Path(__file__).resolve().parents[3] / "emerald-poketopia"
+        src_png = emerald_root / "graphics" / "pokemon" / "spinda" / "anim_front.png"
+        pal_path = emerald_root / "graphics" / "pokemon" / "spinda" / "normal.pal"
+        if not (src_png.is_file() and pal_path.is_file()):
+            self.skipTest("emerald-poketopia spinda sprite/pal not found")
+
+        pal = ba.parse_jasc_pal(pal_path)
+        assert pal is not None
+        spot_colors = {(*pal[i], 255) for i in (5, 6, 7)}
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "327.png"
+            ok = ba.export_spinda_official_front(emerald_root, src_png, dst, pal_colors=pal)
+            self.assertTrue(ok)
+            img = Image.open(dst).convert("RGBA")
+            self.assertEqual(img.size, (64, 64))
+            px = list(img.get_flattened_data() if hasattr(img, "get_flattened_data") else img.getdata())
+            spot_pixel_count = sum(1 for c in px if c in spot_colors)
+            self.assertGreater(spot_pixel_count, 100, "Spinda front sprite must contain composited red spot pixels")
 
 
 if __name__ == "__main__":

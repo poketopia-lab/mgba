@@ -162,7 +162,7 @@ static const struct mCoreMemoryBlock _GBAMemoryBlocksEEPROM512[] = {
 };
 
 static const struct mCoreScreenRegion _GBAScreenRegions[] = {
-	{ 0, "Screen", 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT }
+	{ 0, "Screen", 0, 0, POKE_EXT_OUT_WIDTH, POKE_EXT_OUT_HEIGHT }
 };
 
 static const struct mCoreRegisterInfo _GBARegisters[] = {
@@ -523,8 +523,8 @@ static void _GBACoreSetOverride(struct mCore* core, const void* override) {
 
 static void _GBACoreBaseVideoSize(const struct mCore* core, unsigned* width, unsigned* height) {
 	UNUSED(core);
-	*width = POKE_EXT_WIDTH;
-	*height = POKE_EXT_HEIGHT;
+	*width = POKE_EXT_OUT_WIDTH;
+	*height = POKE_EXT_OUT_HEIGHT;
 }
 
 static void _GBACoreCurrentVideoSize(const struct mCore* core, unsigned* width, unsigned* height) {
@@ -538,8 +538,8 @@ static void _GBACoreCurrentVideoSize(const struct mCore* core, unsigned* width, 
 	UNUSED(core);
 #endif
 
-	*width = POKE_EXT_WIDTH * scale;
-	*height = POKE_EXT_HEIGHT * scale;
+	*width = POKE_EXT_OUT_WIDTH * scale;
+	*height = POKE_EXT_OUT_HEIGHT * scale;
 }
 
 static unsigned _GBACoreVideoScale(const struct mCore* core) {

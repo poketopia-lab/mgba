@@ -406,6 +406,9 @@ int InputController::pollEvents() {
 			if (buttons.size() > SDL_CONTROLLER_BUTTON_LEFTSTICK && buttons[SDL_CONTROLLER_BUTTON_LEFTSTICK] && im.mapKey(SDL_CONTROLLER_BUTTON_LEFTSTICK) == -1) {
 				activeButtons |= 1 << 20;
 			}
+			if (buttons.size() > SDL_CONTROLLER_BUTTON_RIGHTSTICK && buttons[SDL_CONTROLLER_BUTTON_RIGHTSTICK] && im.mapKey(SDL_CONTROLLER_BUTTON_RIGHTSTICK) == -1) {
+				activeButtons |= 1 << 21;
+			}
 		}
 #endif
 	}

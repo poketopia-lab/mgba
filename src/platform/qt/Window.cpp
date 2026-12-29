@@ -678,6 +678,7 @@ void Window::keyPressEvent(QKeyEvent* event) {
 		else if (event->key() == Qt::Key_Q) key = 18;
 		else if (event->key() == Qt::Key_E) key = 19;
 		else if (event->key() == Qt::Key_F) key = 20;
+		else if (event->key() == Qt::Key_G) key = 21;
 	}
 	if (key == -1) {
 		QWidget::keyPressEvent(event);
@@ -701,6 +702,7 @@ void Window::keyReleaseEvent(QKeyEvent* event) {
 		else if (event->key() == Qt::Key_Q) key = 18;
 		else if (event->key() == Qt::Key_E) key = 19;
 		else if (event->key() == Qt::Key_F) key = 20;
+		else if (event->key() == Qt::Key_G) key = 21;
 	}
 	if (key == -1) {
 		QWidget::keyPressEvent(event);

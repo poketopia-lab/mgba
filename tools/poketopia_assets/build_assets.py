@@ -62,9 +62,21 @@ POKEAPI_FILES = (
 FORM_SUFFIX_RULES: list[tuple[str, str]] = [
     ("_MEGA_X", "(メガX)"),
     ("_MEGA_Y", "(メガY)"),
+    ("_MEGA_Z", "(メガZ)"),
     ("_MEGA", "(メガ)"),
     ("_PRIMAL", "(ゲンシ)"),
+    ("_ETERNAMAX", "(ムゲンダイ)"),
+    ("_RAPID_STRIKE_GMAX", "(連撃キョダイ)"),
+    ("_SINGLE_STRIKE_GMAX", "(一撃キョダイ)"),
+    ("_LOW_KEY_GMAX", "(ローキョダイ)"),
+    ("_GMAX", "(キョダイ)"),
+    ("_TEAL_TERA", "(みどりテラス)"),
+    ("_WELLSPRING_TERA", "(いどテラス)"),
+    ("_HEARTHFLAME_TERA", "(かまどテラス)"),
+    ("_CORNERSTONE_TERA", "(いしずえテラス)"),
     ("_ALOLA", "(アローラ)"),
+    ("_GALAR_STANDARD", "(ガラル)"),
+    ("_GALAR_ZEN", "(ガラルダルマ)"),
     ("_GALAR", "(ガラル)"),
     ("_HISUI", "(ヒスイ)"),
     ("_PALDEA_COMBAT", "(闘)"),
@@ -101,7 +113,11 @@ FORM_SUFFIX_RULES: list[tuple[str, str]] = [
     ("_ZEN", "(ダルマ)"),
     ("_UNBOUND", "(いましめ解放)"),
     ("_ASH", "(サトシ)"),
+    ("_BATTLE_BOND", "(キズナ)"),
     ("_COMPLETE", "(パーフェクト)"),
+    ("_10_POWER_CONSTRUCT", "(10%スワーム)"),
+    ("_10_AURA_BREAK", "(10%)"),
+    ("_50_POWER_CONSTRUCT", "(50%スワーム)"),
     ("_10", "(10%)"),
     ("_SCHOOL", "(むれた)"),
     ("_DUSK", "(たそがれ)"),
@@ -111,6 +127,28 @@ FORM_SUFFIX_RULES: list[tuple[str, str]] = [
     ("_HANGED", ""),
     ("_HERO", "(マイティ)"),
     ("_ROAMING", "(とほ)"),
+    ("_PIROUETTE", "(ステップ)"),
+    ("_BLADE", "(ブレード)"),
+    ("_ETERNAL", "(えいえん)"),
+    ("_SUNNY", "(たいよう)"),
+    ("_RAINY", "(あまみず)"),
+    ("_SNOWY", "(ゆきぐも)"),
+    ("_SANDY", "(すなち)"),
+    ("_TRASH", "(ゴミ)"),
+    ("_BLUE_STRIPED", "(あおすじ)"),
+    ("_WHITE_STRIPED", "(しろすじ)"),
+    ("_SMALL", "(小)"),
+    ("_LARGE", "(大)"),
+    ("_SUPER", "(特大)"),
+    ("_POM_POM", "(ぱちぱち)"),
+    ("_PAU", "(ふらふら)"),
+    ("_SENSU", "(まいまい)"),
+    ("_OWN_TEMPO", "(マイペース)"),
+    ("_CORE_RED", "(コア)"),
+    ("_YELLOW", "(イエロー)"),
+    ("_STARTER", "(相棒)"),
+    ("_SPIKY_EARED", "(ギザみみ)"),
+    ("_F", "(♀)"),
 ]
 
 CUSTOM_ITEM_JA_OVERRIDES: dict[str, str] = {
@@ -335,6 +373,85 @@ def export_gba_sprite(src_png: Path, dst_png: Path, crop_box: tuple[int, int, in
     return True
 
 
+# Curated PID whose Gen 3 Spinda spot coordinates closely match official Ken Sugimori artwork
+# (upper-left & upper-right ear tips, left-center forehead, and right-eye swirl).
+SPINDA_OFFICIAL_ART_PID = 0x63144935
+
+# Exact Gen 3 spot offsets & filenames from emerald-poketopia src/pokemon_spots.c (sSpindaSpots).
+_SPINDA_SPOTS_GEN3: tuple[tuple[int, int, str, int], ...] = (
+    (34, 26, "spot_3.png", 24),
+    (22, 27, "spot_2.png", 16),
+    (40,  8, "spot_1.png",  8),
+    (16,  7, "spot_0.png",  0),
+)
+
+
+def export_spinda_official_front(
+    emerald: Path,
+    src_png: Path,
+    dst_png: Path,
+    pal_colors: list[tuple[int, int, int]] | None,
+    pid: int = SPINDA_OFFICIAL_ART_PID,
+) -> bool:
+    """Export Spinda's 64x64 front sprite with Gen 3 spots composited from a curated official-like PID.
+
+    Args:
+      emerald: Path to the emerald-poketopia checkout containing graphics/pokemon/spinda/spots/.
+      src_png: Source indexed 64x128 anim_front.png for SPECIES_SPINDA.
+      dst_png: Destination 64x64 RGBA PNG path.
+      pal_colors: 16-color normal palette parsed from normal.pal.
+      pid: 32-bit personality value driving the 4 Gen 3 spot offsets.
+    Returns:
+      True on successful PNG export, False if source file is missing.
+    """
+    if not src_png.is_file():
+        return False
+
+    spots_dir = emerald / "graphics" / "pokemon" / "spinda" / "spots"
+    spot_paths = [spots_dir / fname for _, _, fname, _ in _SPINDA_SPOTS_GEN3]
+    if pal_colors is None or not all(p.is_file() for p in spot_paths):
+        return export_gba_sprite(src_png, dst_png, (0, 0, 64, 64), pal_colors=pal_colors)
+
+    base = Image.open(src_png).crop((0, 0, 64, 64))
+    if base.mode != "P":
+        return export_gba_sprite(src_png, dst_png, (0, 0, 64, 64), pal_colors=pal_colors)
+
+    w, h = base.size
+    px = list(base.get_flattened_data() if hasattr(base, "get_flattened_data") else base.getdata())
+
+    # Apply exact Gen 3 sSpindaSpotTemplate pixel recoloring (firstColor=1, lastColor=3, colorAdjust=+4).
+    for bx, by, fname, shift in _SPINDA_SPOTS_GEN3:
+        b = (pid >> shift) & 0xFF
+        x0 = bx + (b & 0xF) - 8
+        y0 = by + (b >> 4) - 8
+        spot = Image.open(spots_dir / fname)
+        sw, sh = spot.size
+        sdata = list(spot.get_flattened_data() if hasattr(spot, "get_flattened_data") else spot.getdata())
+        for sy in range(sh):
+            py = y0 + sy
+            if py < 0 or py >= h:
+                continue
+            for sx in range(sw):
+                if sdata[sy * sw + sx] == 0:
+                    continue
+                px_x = x0 + sx
+                if px_x < 0 or px_x >= w:
+                    continue
+                idx = px[py * w + px_x]
+                if 1 <= idx <= 3:
+                    px[py * w + px_x] = idx + 4
+
+    plen = len(pal_colors)
+    rgba = Image.new("RGBA", (w, h))
+    rgba.putdata([
+        (0, 0, 0, 0) if idx == 0 else (*pal_colors[idx % plen], 255)
+        for idx in px
+    ])
+    dst_png.parent.mkdir(parents=True, exist_ok=True)
+    rgba.save(dst_png, format="PNG", optimize=True)
+    return True
+
+
 def normalize_en_key(name: str) -> str:
     """Normalize English names for reliable PokeAPI CSV lookup."""
     s = name.strip().lower()
@@ -500,15 +617,67 @@ def format_species_ja(enum_name: str, nat_dex: int | None, en_name: str, dex_ja:
     if enum_name.startswith("SPECIES_ARCEUS_") or enum_name.startswith("SPECIES_SILVALLY_"):
         return base
 
+    # Unown forms carry explicit letter/symbol labels for multi-page Pokedex form browsing.
+    if enum_name == "SPECIES_UNOWN":
+        return f"{base}(A)"
+    if enum_name.startswith("SPECIES_UNOWN_"):
+        tok = enum_name.removeprefix("SPECIES_UNOWN_")
+        if tok == "EXCLAMATION":
+            return f"{base}(!)"
+        if tok == "QUESTION":
+            return f"{base}(?)"
+        if len(tok) == 1 and "B" <= tok <= "Z":
+            return f"{base}({tok})"
+
+    # Vivillon's 20 wing patterns carry concise official Japanese pattern names.
+    if enum_name.startswith("SPECIES_VIVILLON_"):
+        vivillon_ja = {
+            "ICY_SNOW": "ひょうせつ",
+            "POLAR": "ゆきぐに",
+            "TUNDRA": "せつげん",
+            "CONTINENTAL": "たいりく",
+            "GARDEN": "ていえん",
+            "ELEGANT": "みやび",
+            "MEADOW": "はなぞの",
+            "MODERN": "モダン",
+            "MARINE": "マリン",
+            "ARCHIPELAGO": "ぐんとう",
+            "HIGH_PLAINS": "こうや",
+            "SANDSTORM": "さじん",
+            "RIVER": "たいが",
+            "MONSOON": "スコール",
+            "SAVANNA": "サバンナ",
+            "SUN": "たいよう",
+            "OCEAN": "オーシャン",
+            "JUNGLE": "ジャングル",
+            "FANCY": "ファンシー",
+            "POKEBALL": "ボール",
+        }
+        tok = enum_name.removeprefix("SPECIES_VIVILLON_")
+        pat = vivillon_ja.get(tok)
+        if pat:
+            return f"{base}({pat})"
+
     # Check form suffix rules on enum_name.
     for suf, ja_suf in FORM_SUFFIX_RULES:
         if enum_name.endswith(suf) and ja_suf:
-            # Avoid false triggers like SPECIES_ICE... or base species ending in _ICE (Regice has no underscore).
+            # Avoid false triggers on unrelated species sharing suffix tokens.
             if suf == "_ICE" and not enum_name.startswith("SPECIES_CALYREX_"):
                 continue
             if suf == "_SHADOW" and not enum_name.startswith("SPECIES_CALYREX_"):
                 continue
             if suf == "_10" and not enum_name.startswith("SPECIES_ZYGARDE_"):
+                continue
+            if suf == "_HERO" and enum_name != "SPECIES_PALAFIN_HERO":
+                continue
+            if suf == "_F" and enum_name not in (
+                "SPECIES_INDEEDEE_F",
+                "SPECIES_MEOWSTIC_F",
+                "SPECIES_BASCULEGION_F",
+                "SPECIES_OINKOLOGNE_F",
+            ):
+                continue
+            if suf == "_YELLOW" and enum_name != "SPECIES_SQUAWKABILLY_YELLOW":
                 continue
             return f"{base}{ja_suf}"
     return base
@@ -854,7 +1023,11 @@ def main() -> int:
         if front_sym and front_sym in gfx_map:
             src = emerald / gfx_map[front_sym]
             pal = parse_jasc_pal(emerald / gfx_map[pal_sym]) if (pal_sym and pal_sym in gfx_map) else None
-            if export_gba_sprite(src, out_dir / "fronts" / f"{sid}.png", (0, 0, 64, 64), pal_colors=pal):
+            if enum_name == "SPECIES_SPINDA":
+                ok = export_spinda_official_front(emerald, src, out_dir / "fronts" / f"{sid}.png", pal_colors=pal)
+            else:
+                ok = export_gba_sprite(src, out_dir / "fronts" / f"{sid}.png", (0, 0, 64, 64), pal_colors=pal)
+            if ok:
                 fronts_ok += 1
 
     print(f"      species names={len(species_names_out)}, icons={icons_ok}, fronts={fronts_ok}", flush=True)

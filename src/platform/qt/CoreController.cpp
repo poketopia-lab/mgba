@@ -309,7 +309,11 @@ void CoreController::loadConfig(ConfigController* config) {
 	m_preload = config->getOption("preload", true).toInt();
 
 	QSize sizeBefore = screenDimensions();
-	m_activeBuffer.resize(256 * 224 * sizeof(mColor));
+	size_t minPixels = static_cast<size_t>(sizeBefore.width()) * static_cast<size_t>(sizeBefore.height());
+	if (minPixels < 256u * 224u) {
+		minPixels = 256u * 224u;
+	}
+	m_activeBuffer.resize(minPixels * sizeof(mColor));
 	m_threadContext.core->setVideoBuffer(m_threadContext.core, reinterpret_cast<mColor*>(m_activeBuffer.data()), sizeBefore.width());
 
 	mCoreLoadForeignConfig(m_threadContext.core, config->config());
