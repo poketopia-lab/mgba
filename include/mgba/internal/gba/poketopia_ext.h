@@ -15,6 +15,7 @@ CXX_GUARD_START
 struct GBA;
 struct PoketopiaAssetStore;
 struct PoketopiaAiDatabase;
+struct PoketopiaAiBattleWorker;
 
 /* Unused GBA I/O register offsets (0x04FFF800..0x04FFF80F), right after mGBA debug regs. */
 #define POKE_EXT_REG_BASE            0xFFF800u
@@ -26,7 +27,9 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_REG_MODE            0xFFF80Au
 #define POKE_EXT_REG_DIAG0           0xFFF80Cu
 #define POKE_EXT_REG_DIAG1           0xFFF80Eu
+#define POKE_EXT_REG_CAPS            POKE_EXT_REG_DIAG1 /* Read-only capability bits sharing 0xFFF80E */
 #define POKE_EXT_REG_END             0xFFF80Fu
+#define POKE_EXT_CAP_HEADLESS_SYNC   (1u << 0)
 
 #define POKE_EXT_PROBE_MAGIC         0x5054u     /* 'P','T' written by ROM */
 #define POKE_EXT_ACK_MAGIC           0x4844u     /* 'H','D' echoed by modified mGBA */
@@ -50,6 +53,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_SUMMARY_MAGIC       0x49545048u /* "HPTI" */
 #define POKE_EXT_PARTY_PICKER_MAGIC  0x4A545048u /* "HPTJ" */
 #define POKE_EXT_POKEDEX_MAGIC       0x4B545048u /* "HPTK" */
+#define POKE_EXT_AI_BATTLE_MAGIC     0x4C545048u /* "HPTL" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -74,6 +78,7 @@ struct PoketopiaAiDatabase;
 #define POKE_EXT_CMD_PARTY_PICKER_V1  0x0013u
 #define POKE_EXT_CMD_DIAG_EVENT_V1    0x0014u
 #define POKE_EXT_CMD_POKEDEX_V1       0x0015u
+#define POKE_EXT_CMD_AI_BATTLE_V1     0x0016u
 
 /* Diagnostic event IDs mirrored from emerald-poketopia enum CustomMgbaDiagEvent. */
 #define POKE_DIAG_EVENT_NONE                       0u
@@ -2428,6 +2433,192 @@ static_assert(offsetof(struct PoketopiaPartyPickerPacket, focusedTitleUtf8) == 0
 static_assert(offsetof(struct PoketopiaPartyPickerPacket, conceptUtf8) == 0x118, "HPTJ conceptUtf8 offset must match ROM (0x118)");
 static_assert(offsetof(struct PoketopiaPartyPickerPacket, statusUtf8) == 0x178, "HPTJ statusUtf8 offset must match ROM (0x178)");
 
+/* HPTL (0x0016) bidirectional host Battle AI RPC opcodes, modes, and statuses. */
+#define POKE_AIB_OP_INIT             0u
+#define POKE_AIB_OP_SYNC_SELF        1u
+#define POKE_AIB_OP_OBSERVE_EVENTS   2u
+#define POKE_AIB_OP_THINK_START      3u
+#define POKE_AIB_OP_THINK_POLL       4u
+
+#define POKE_AIB_REQ_ASYNC           0u
+#define POKE_AIB_REQ_SYNC_BLOCKING   1u
+
+#define POKE_AIB_STATUS_PENDING      0u
+#define POKE_AIB_STATUS_OK           1u
+#define POKE_AIB_STATUS_TIMEOUT_BEST 2u
+#define POKE_AIB_STATUS_ERR_INVALID  3u
+#define POKE_AIB_STATUS_ERR_NO_DB    4u
+
+#define POKE_AIB_INIT_FLAG_FAST_HEADLESS (1u << 0)
+
+struct PoketopiaAiBattleSelfMon {
+	uint16_t species;
+	uint16_t item;
+	uint16_t ability;
+	uint16_t passiveAbility;
+	uint16_t moves[4];
+	uint32_t status1;
+	uint16_t curHp;
+	uint16_t maxHp;
+	uint16_t stats[5];
+	uint8_t pp[4];
+	uint8_t level;
+	uint8_t teraType;
+	uint8_t nature;
+	uint8_t gimmickFlags;
+	uint8_t evPreset;
+	uint8_t pad;
+};
+
+struct PoketopiaAiBattleEvent {
+	uint32_t eventSeq;
+	uint8_t eventType;
+	uint8_t battler;
+	uint8_t partySlot;
+	uint8_t flags;
+	uint16_t arg0;
+	uint16_t arg1;
+	uint16_t arg2;
+	uint16_t arg3;
+};
+
+struct PoketopiaAiBattleActiveSlot {
+	uint16_t species;
+	uint16_t ability_or_0;
+	uint16_t item_or_0;
+	uint16_t passive_or_0;
+	uint16_t curHp;
+	uint16_t maxHp;
+	uint16_t substituteHp;
+	uint16_t choicedMove_or_0;
+	uint32_t status1;
+	uint32_t status2;
+	uint32_t status3;
+	int8_t statStages[7];
+	uint8_t partySlot;
+	uint8_t hpPct;
+	uint8_t activeGimmick;
+	uint8_t teraType;
+	uint8_t protectStreak;
+	uint8_t tauntTurns;
+	uint8_t encoreTurns;
+	uint8_t disableTurns;
+	uint8_t hpScaled;
+	uint8_t transformedFlag;
+	uint8_t typeOverride[2];
+	uint8_t pad;
+};
+
+struct PoketopiaAiBattleDecision {
+	uint8_t actionType;
+	uint8_t moveSlot;
+	uint8_t targetBattler;
+	uint8_t switchPartySlot;
+	uint8_t gimmickFlags;
+	uint8_t reasonCode;
+	uint8_t confidence;
+	uint8_t pad;
+};
+
+/*
+ * 464-byte HPTL (0x0016) bidirectional battle AI RPC packet mirrored
+ * byte-for-byte with emerald-poketopia include/custom/mgba_ext.h.
+ */
+struct PoketopiaAiBattlePacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t commandId;
+	uint32_t sequence;
+	uint8_t opCode;
+	uint8_t reqMode;
+	uint8_t outStatus;
+	uint8_t hdrFlags;
+
+	union {
+		struct {
+			uint32_t battleSeed;
+			uint8_t format;
+			uint8_t selfCount;
+			uint8_t oppCount;
+			uint8_t actingSide;
+			uint8_t balanceModeMask;
+			uint8_t allowedGimmickMask;
+			uint8_t difficultyTier;
+			uint8_t initFlags;
+			uint16_t trainerId;
+			uint16_t poolId;
+			uint16_t oppSpecies[6];
+			uint8_t oppLevel[6];
+			uint8_t oppType1[6];
+			uint8_t oppType2[6];
+			uint8_t oppRevealPolicy[6];
+			uint16_t oppPublicPassive[6];
+			uint8_t oppTrainerClass;
+			uint8_t padInit[335];
+		} init;
+
+		struct {
+			uint8_t slotOffset;
+			uint8_t monCount;
+			uint8_t padSelf[2];
+			struct PoketopiaAiBattleSelfMon mons[6];
+			uint8_t padSelfTail[132];
+		} syncSelf;
+
+		struct {
+			uint8_t eventCount;
+			uint8_t padObs[3];
+			struct PoketopiaAiBattleEvent events[24];
+			uint8_t padObsTail[12];
+		} observe;
+
+		struct {
+			uint16_t turnNumber;
+			uint16_t timeBudgetMs;
+			uint8_t promptType;
+			uint8_t activeMask;
+			uint8_t slotOrderNeeded;
+			uint8_t weather;
+			uint8_t weatherTurns;
+			uint8_t terrain;
+			uint8_t terrainTurns;
+			uint8_t trickRoomTurns;
+			uint8_t gravityTurns;
+			uint8_t sideScreens[2][4];
+			uint8_t sideHazards[2];
+			uint8_t padFld;
+			struct PoketopiaAiBattleActiveSlot active[4];
+			uint8_t oppPartyFaintedMask;
+			uint8_t oppPartySeenMask;
+			uint8_t oppGimmickUsedMask;
+			uint8_t selfGimmickUsedMask;
+			uint8_t selfPartyAliveMask;
+			uint8_t selfSwitchForbiddenMask;
+			uint16_t forcedSwitchSlotMask;
+			uint8_t padThink[176];
+		} think;
+
+		uint8_t raw[400];
+	} payload;
+
+	struct PoketopiaAiBattleDecision outDecisions[2];
+	int32_t outBestScore;
+	uint32_t outNodesEvaluated;
+	uint16_t outElapsedMs;
+	uint8_t outSearchDepth;
+	uint8_t outFallbackUsed;
+	uint8_t outResultReserved[20];
+};
+
+static_assert(sizeof(struct PoketopiaAiBattleSelfMon) == 44, "PoketopiaAiBattleSelfMon ABI size must be 44 B");
+static_assert(sizeof(struct PoketopiaAiBattleEvent) == 16, "PoketopiaAiBattleEvent ABI size must be 16 B");
+static_assert(sizeof(struct PoketopiaAiBattleActiveSlot) == 48, "PoketopiaAiBattleActiveSlot ABI size must be 48 B");
+static_assert(sizeof(struct PoketopiaAiBattleDecision) == 8, "PoketopiaAiBattleDecision ABI size must be 8 B");
+static_assert(sizeof(((struct PoketopiaAiBattlePacket*) 0)->payload) == 400, "PoketopiaAiBattlePacket payload size must be 400 B");
+static_assert(sizeof(struct PoketopiaAiBattlePacket) == 464, "PoketopiaAiBattlePacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload) == 0x010, "HPTL payload offset must match ROM (0x010)");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, outDecisions) == 0x1A0, "HPTL outDecisions offset must match ROM (0x1A0)");
+
 struct GBAPoketopiaExt {
 	bool probed;
 	bool overlayActive;
@@ -2486,6 +2677,9 @@ struct GBAPoketopiaExt {
 	struct mFont* fontBold;
 	struct PoketopiaAssetStore* assets;
 	struct PoketopiaAiDatabase* aiSelectDb;
+	/* HPTL battle AI host config and lazy async worker thread state. */
+	bool headlessSyncMode;
+	struct PoketopiaAiBattleWorker* aiBattleWorker;
 	float hudDispHp[4];
 	float hudTrailHp[4];
 	uint8_t hudTrailHold[4];
@@ -2520,6 +2714,12 @@ static inline bool GBAPoketopiaIsExtAddr(uint32_t address) {
 void GBAPoketopiaInit(struct GBAPoketopiaExt* ext);
 void GBAPoketopiaReset(struct GBAPoketopiaExt* ext);
 void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext);
+/*
+ * Enables or disables host headless synchronous battle AI mode, exposed to
+ * the ROM via POKE_EXT_CAP_HEADLESS_SYNC on POKE_EXT_REG_CAPS (0x04FFF80E).
+ * Safe to call with ext == NULL (no-op). Preserved across GBAPoketopiaReset.
+ */
+void GBAPoketopiaExtSetHeadlessSyncMode(struct GBAPoketopiaExt* ext, bool enabled);
 
 void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value);
 void GBAPoketopiaIOWrite32(struct GBA* gba, uint32_t address, uint32_t value);
