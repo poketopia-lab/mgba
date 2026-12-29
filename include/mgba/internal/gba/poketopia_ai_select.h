@@ -132,6 +132,8 @@ extern "C" {
 #define POKE_AI_MFLAG_STORED_POWER       (1ULL << 41)
 #define POKE_AI_MFLAG_BODY_PRESS         (1ULL << 42)
 #define POKE_AI_MFLAG_FOUL_PLAY          (1ULL << 43)
+#define POKE_AI_MFLAG_CONTACT            (1ULL << 44)
+#define POKE_AI_MFLAG_SOUND              (1ULL << 45)
 
 /* Ability flags (uint64_t) */
 #define POKE_AI_AFLAG_INTIMIDATE          (1ULL << 0)

@@ -269,10 +269,10 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 					st.party[u[0]][u[1]].statStages[s] = (int8_t) i[s];
 				}
 			}
-		} else if (strncmp(line, "MON_VOLATILE ", 13) == 0
-				&& sscanf(line + 13, "%u %u %u %u %u %u %u %u %u %u %u",
-					&u[0], &u[1], &u[2], &u[3], &u[4], &u[5], &u[6], &u[7], &u[8], &u[9], &u[10]) == 11) {
-			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+		} else if (strncmp(line, "MON_VOLATILE ", 13) == 0) {
+			int nv = sscanf(line + 13, "%u %u %u %u %u %u %u %u %u %u %u %u",
+				&u[0], &u[1], &u[2], &u[3], &u[4], &u[5], &u[6], &u[7], &u[8], &u[9], &u[10], &u[11]);
+			if (nv >= 11 && u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
 				struct PoketopiaSimMon* m = &st.party[u[0]][u[1]];
 				m->turnsOnField = (uint8_t) u[2];
 				m->tauntTurns = (uint8_t) u[3];
@@ -283,6 +283,7 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 				m->choicedMove = (uint16_t) u[8];
 				m->substituteHp = (uint16_t) u[9];
 				m->protectStreak = (uint8_t) u[10];
+				m->throatChopTurns = (nv >= 12) ? (uint8_t) u[11] : 0u;
 			}
 		} else if (strncmp(line, "MON_GIMMICK ", 12) == 0
 				&& sscanf(line + 12, "%u %u %u %u %u %u",

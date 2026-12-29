@@ -2637,6 +2637,10 @@ static void SimSyncFainted(struct PoketopiaSimMon* mon) {
 	}
 }
 
+static uint16_t SimRefMaxHp(const struct PoketopiaSimMon* mon) {
+	return (mon && mon->baseMaxHp != 0u) ? mon->baseMaxHp : (mon ? mon->maxHp : 0u);
+}
+
 static bool SimDealDirectDamage(struct PoketopiaSimMon* mon, uint16_t dmg) {
 	if (!mon || mon->fainted || dmg == 0u) {
 		return false;
@@ -2870,7 +2874,8 @@ static uint16_t SimCalcProtectScale256(
 				|| SimIsAbility(atk->ability, bdb->simAbilities.unseenFist)
 				|| SimIsAbility(atk->ability, bdb->simAbilities.piercingDrill);
 		}
-		if (hasUnseenOrDrill && mm && mm->category == POKE_AI_CAT_PHYSICAL) {
+		/* Champions rule: both Unseen Fist and Piercing Drill require contact moves (ROM battle_util.c:6785). */
+		if (hasUnseenOrDrill && mm && (mm->flags & POKE_AI_MFLAG_CONTACT) != 0ULL) {
 			return 64u; /* Champions rule: 0.25x bleed through single Protect. */
 		}
 		(void) moveId;
@@ -2972,6 +2977,7 @@ static void SimCalcDamageCore(
 	uint8_t gimmickReq,
 	bool forceCrit,
 	uint32_t sampleRollPct,
+	uint8_t spreadTargetCountOverride,
 	uint16_t* outRolledDmg,
 	struct PoketopiaSimDamageResult* out) {
 	memset(out, 0, sizeof(*out));
@@ -3153,7 +3159,10 @@ static void SimCalcDamageCore(
 		|| mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY
 		|| (mm->flags & POKE_AI_MFLAG_SPREAD_ATK) != 0ULL);
 	if (st->format == POKE_AI_FORMAT_DOUBLES && isSpread && !isZMove && !isDmax) {
-		if (SimCountLivingTargets(st, atkSide, atkFlank, mm->targetKind) >= 2u) {
+		uint8_t tgtCount = (spreadTargetCountOverride > 0u)
+			? spreadTargetCountOverride
+			: SimCountLivingTargets(st, atkSide, atkFlank, mm->targetKind);
+		if (tgtCount >= 2u) {
 			spreadQ12 = 3072u; /* Exact 0.75x spread modifier. */
 		}
 	}
@@ -3248,7 +3257,7 @@ void PoketopiaSimCalcDamage(
 	if (!out) {
 		return;
 	}
-	SimCalcDamageCore(bdb, st, atkSide, atkFlank, defSide, defFlank, moveId, gimmickReq, false, 0u, NULL, out);
+	SimCalcDamageCore(bdb, st, atkSide, atkFlank, defSide, defFlank, moveId, gimmickReq, false, 0u, 0u, NULL, out);
 }
 
 /* ---------- Form changes, Dynamax, Terastal, and switch-in lifecycle ---------- */
@@ -3586,6 +3595,7 @@ static bool SimPerformSwitch(
 		outgoing->disableTurns = 0u;
 		outgoing->disabledMove = 0u;
 		outgoing->tauntTurns = 0u;
+		outgoing->throatChopTurns = 0u;
 		outgoing->protectStreak = 0u;
 		outgoing->protectedMove = 0u;
 		outgoing->flinched = 0u;
@@ -3724,8 +3734,10 @@ static void SimTrySitrusBerry(struct PoketopiaSimMon* mon) {
 	if (!mon || mon->fainted || mon->item != SIM_ITEM_SITRUS_BERRY) {
 		return;
 	}
+	/* Gen 8 / ROM parity: <=50% threshold checks current maxHp, heal uses non-Dynamax baseMaxHp. */
 	if ((uint32_t) mon->curHp * 2u <= (uint32_t) mon->maxHp) {
-		uint16_t heal = (uint16_t) (mon->maxHp / 4u);
+		uint16_t refHp = SimRefMaxHp(mon);
+		uint16_t heal = (uint16_t) (refHp / 4u);
 		if (heal == 0u) heal = 1u;
 		SimHealHp(mon, heal);
 		mon->item = 0u;
@@ -3890,7 +3902,8 @@ static void SimExecuteStatusMove(
 	}
 }
 
-static void SimExecuteHitOnTarget(
+/* Returns true when the attack connected (hit defender or Substitute), false if missed/immune/0x-blocked. */
+static bool SimExecuteHitOnTarget(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	struct PoketopiaSimState* st,
 	uint8_t atkSide,
@@ -3902,12 +3915,13 @@ static void SimExecuteHitOnTarget(
 	const struct PoketopiaAiMoveMeta* mm,
 	bool isZMove,
 	bool isMaxMove,
+	uint8_t spreadTargetCount,
 	uint32_t* rng,
 	struct PoketopiaSimStepTrace* trace) {
 	struct PoketopiaSimMon* atk = SimGetActiveMonMut(st, atkSide, atkFlank);
 	struct PoketopiaSimMon* def = SimGetActiveMonMut(st, defSide, defFlank);
 	if (!atk || !def || !mm) {
-		return;
+		return false;
 	}
 
 	uint8_t gimmickArg = isZMove ? POKE_AIB_ROM_GIMMICK_Z_MOVE
@@ -3915,12 +3929,13 @@ static void SimExecuteHitOnTarget(
 	uint32_t rollPct = 85u + (NextXorshift32(rng) % 16u);
 	uint16_t dmg = 0u;
 	struct PoketopiaSimDamageResult calc;
-	SimCalcDamageCore(bdb, st, atkSide, atkFlank, defSide, defFlank, moveId, gimmickArg, false, rollPct, &dmg, &calc);
+	SimCalcDamageCore(bdb, st, atkSide, atkFlank, defSide, defFlank, moveId, gimmickArg, false,
+		rollPct, spreadTargetCount, &dmg, &calc);
 
 	if (calc.typeEffX4 == 0u || calc.protectScale256 == 0u) {
 		SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
 			0u, calc.typeEffX4, calc.protectScale256, calc.effectivePower, true);
-		return;
+		return false;
 	}
 
 	/* Accuracy check skipped for Z-Moves and Max Moves (both always hit). */
@@ -3928,7 +3943,7 @@ static void SimExecuteHitOnTarget(
 		if ((NextXorshift32(rng) % 100u) >= mm->accuracy) {
 			SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
 				0u, calc.typeEffX4, calc.protectScale256, calc.effectivePower, true);
-			return;
+			return false;
 		}
 	}
 
@@ -3960,14 +3975,6 @@ static void SimExecuteHitOnTarget(
 	SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
 		dmg, calc.typeEffX4, calc.protectScale256, calc.effectivePower, false);
 
-	/* Life Orb 10% recoil on damaging attack. */
-	if ((SimGetItemFlags(bdb, atk->item) & POKE_AI_IFLAG_LIFE_ORB) != 0u
-			&& !(bdb && SimIsAbility(atk->ability, bdb->simAbilities.magicGuard))) {
-		uint16_t recoil = (uint16_t) (atk->maxHp / 10u);
-		if (recoil == 0u) recoil = 1u;
-		SimDealDirectDamage(atk, recoil);
-	}
-
 	/* Secondary effects on non-substitute hit against living defender. */
 	if (!hitSub && !def->fainted) {
 		/* Weakness Policy: +2 Atk / +2 SpA and consumed on SE hit (works on ally!). */
@@ -3978,8 +3985,9 @@ static void SimExecuteHitOnTarget(
 		}
 		SimTrySitrusBerry(def);
 
-		/* Fake Out flinches on turn 0 unless target is anti-flinch. */
-		if (!isZMove && !isMaxMove && ((mm->flags & POKE_AI_MFLAG_FAKE_OUT) != 0ULL || moveId == SIM_MOVE_FAKE_OUT)) {
+		/* Fake Out flinches on turn 0 unless target is Dynamaxed or anti-flinch. */
+		if (!isZMove && !isMaxMove && def->activeGimmick != POKE_AIB_ROM_GIMMICK_DYNAMAX
+				&& ((mm->flags & POKE_AI_MFLAG_FAKE_OUT) != 0ULL || moveId == SIM_MOVE_FAKE_OUT)) {
 			uint64_t defAbFlags = SimGetAbilityFlags(bdb, def->ability);
 			bool antiFlinch = ((defAbFlags & POKE_AI_AFLAG_ANTI_FLINCH) != 0ULL)
 				|| (bdb && SimIsAbility(def->ability, bdb->simAbilities.innerFocus));
@@ -4021,6 +4029,7 @@ static void SimExecuteHitOnTarget(
 	if (isMaxMove) {
 		SimApplyMaxMoveSecondary(bdb, st, atkSide, moveType);
 	}
+	return true;
 }
 
 struct SimOrderSlot {
@@ -4065,11 +4074,12 @@ static void SimApplyEndOfTurn(
 			struct PoketopiaSimMon* mon = SimGetActiveMonMut(st, s, f);
 			if (!mon) continue;
 
+			uint16_t refHp = SimRefMaxHp(mon);
 			if (mon->item == SIM_ITEM_LEFTOVERS) {
-				uint16_t h = (uint16_t) (mon->maxHp / 16u);
+				uint16_t h = (uint16_t) (refHp / 16u);
 				SimHealHp(mon, h ? h : 1u);
 			} else if (mon->item == SIM_ITEM_BLACK_SLUDGE) {
-				uint16_t amt = (uint16_t) (mon->maxHp / (SimMonHasType(mon, SIM_T_POISON) ? 16u : 8u));
+				uint16_t amt = (uint16_t) (refHp / (SimMonHasType(mon, SIM_T_POISON) ? 16u : 8u));
 				if (amt == 0u) amt = 1u;
 				if (SimMonHasType(mon, SIM_T_POISON)) SimHealHp(mon, amt);
 				else SimDealDirectDamage(mon, amt);
@@ -4078,14 +4088,14 @@ static void SimApplyEndOfTurn(
 			bool magicGuard = bdb && SimIsAbility(mon->ability, bdb->simAbilities.magicGuard);
 			if (!mon->fainted && !magicGuard) {
 				if (mon->status1 & POKE_SIM_STATUS1_BURN) {
-					uint16_t chip = (uint16_t) (mon->maxHp / 16u);
+					uint16_t chip = (uint16_t) (refHp / 16u);
 					SimDealDirectDamage(mon, chip ? chip : 1u);
 				} else if (mon->status1 & POKE_SIM_STATUS1_POISON) {
-					uint16_t chip = (uint16_t) (mon->maxHp / 8u);
+					uint16_t chip = (uint16_t) (refHp / 8u);
 					SimDealDirectDamage(mon, chip ? chip : 1u);
 				} else if (mon->status1 & POKE_SIM_STATUS1_TOXIC_POISON) {
 					uint8_t c = mon->toxicCounter ? mon->toxicCounter : 1u;
-					uint16_t chip = (uint16_t) (((uint32_t) mon->maxHp * c) / 16u);
+					uint16_t chip = (uint16_t) (((uint32_t) refHp * c) / 16u);
 					SimDealDirectDamage(mon, chip ? chip : 1u);
 					if (mon->toxicCounter < 15u) mon->toxicCounter++;
 				}
@@ -4093,13 +4103,14 @@ static void SimApplyEndOfTurn(
 						&& !SimMonHasType(mon, SIM_T_ROCK)
 						&& !SimMonHasType(mon, SIM_T_GROUND)
 						&& !SimMonHasType(mon, SIM_T_STEEL)) {
-					uint16_t chip = (uint16_t) (mon->maxHp / 16u);
+					uint16_t chip = (uint16_t) (refHp / 16u);
 					SimDealDirectDamage(mon, chip ? chip : 1u);
 				}
 			}
 
 			if (!mon->fainted) {
 				if (mon->tauntTurns > 0u) mon->tauntTurns--;
+				if (mon->throatChopTurns > 0u) mon->throatChopTurns--;
 				if (mon->encoreTurns > 0u && --mon->encoreTurns == 0u) mon->encoredMove = 0u;
 				if (mon->disableTurns > 0u && --mon->disableTurns == 0u) mon->disabledMove = 0u;
 				if (mon->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX && mon->dynamaxTurns > 0u) {
@@ -4190,11 +4201,8 @@ bool PoketopiaSimStepTurnTrace(
 			} else if (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_TERA) {
 				SimTryActivateTera(bdb, st, s, mon);
 			} else if (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_Z_MOVE) {
-				if (SimCanUseZMove(bdb, st, s, mon)) {
-					useZ = true;
-					st->gimmickUsedMask[s] |= POKE_AIB_GIMMICK_ZMOVE;
-					mon->hasUsedGimmick |= POKE_AIB_GIMMICK_ZMOVE;
-				}
+				/* Defer Z-Move consumption to Phase 2 after flinch/sleep/KO/AV checks. */
+				useZ = SimCanUseZMove(bdb, st, s, mon);
 			}
 
 			uint16_t mvId = (sa->moveSlot < POKE_AIB_MAX_MOVES) ? mon->moves[sa->moveSlot] : 0u;
@@ -4270,11 +4278,39 @@ bool PoketopiaSimStepTurnTrace(
 		/* Executing a move resets the voluntary switch streak. */
 		st->consecutiveSwitches[s] = 0u;
 
-		/* Enforce Taunt, Disable, Choice Lock, and Assault Vest (Z-Move bypasses all except AV). */
+		/* Assault Vest blocks status moves unconditionally (including Z-Status) per ROM battle_util.c:1492. */
 		uint32_t atkItFlags = SimGetItemFlags(bdb, atk->item);
 		bool isStatus = (mm->category == POKE_AI_CAT_STATUS);
+		if (isStatus && (atkItFlags & POKE_AI_IFLAG_ASSAULT_VEST) != 0u) {
+			continue;
+		}
+		/* Re-verify and consume Z-Move only when the move actually executes (post-flinch/sleep/KO/AV). */
+		if (useZ) {
+			if (SimCanUseZMove(bdb, st, s, atk)) {
+				st->gimmickUsedMask[s] |= POKE_AIB_GIMMICK_ZMOVE;
+				atk->hasUsedGimmick |= POKE_AIB_GIMMICK_ZMOVE;
+			} else {
+				useZ = false;
+				if (!isDmax && atk->encoreTurns > 0u && atk->encoredMove != 0u) {
+					mvId = atk->encoredMove;
+					mm = SimGetMoveMeta(bdb, mvId);
+					if (!mm) {
+						continue;
+					}
+					isStatus = (mm->category == POKE_AI_CAT_STATUS);
+					if (isStatus && (atkItFlags & POKE_AI_IFLAG_ASSAULT_VEST) != 0u) {
+						continue;
+					}
+				}
+			}
+		}
+
+		/* Enforce Taunt, Disable, Throat Chop, and Choice Lock (Z-Move bypasses all; Dynamax bypasses Disable/Choice/Throat Chop). */
 		if (!useZ) {
-			if (atk->disableTurns > 0u && atk->disabledMove == mvId) {
+			if (!isDmax && atk->disableTurns > 0u && atk->disabledMove == mvId) {
+				continue;
+			}
+			if (!isDmax && atk->throatChopTurns > 0u && (mm->flags & POKE_AI_MFLAG_SOUND) != 0ULL) {
 				continue;
 			}
 			if (!isDmax && atk->choicedMove != 0u && mvId != atk->choicedMove
@@ -4282,8 +4318,8 @@ bool PoketopiaSimStepTurnTrace(
 						|| (bdb && SimIsAbility(atk->ability, bdb->simAbilities.gorillaTactics)))) {
 				continue;
 			}
-			/* Taunt or Assault Vest blocks status moves including MOVE_MAX_GUARD. */
-			if (isStatus && (atk->tauntTurns > 0u || (atkItFlags & POKE_AI_IFLAG_ASSAULT_VEST) != 0u)) {
+			/* Taunt blocks status moves including MOVE_MAX_GUARD. */
+			if (isStatus && atk->tauntTurns > 0u) {
 				continue;
 			}
 		}
@@ -4318,13 +4354,19 @@ bool PoketopiaSimStepTurnTrace(
 				|| mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY
 				|| (mm->flags & POKE_AI_MFLAG_SPREAD_ATK) != 0ULL);
 
+		bool anyHitLanded = false;
 		if (isSpread) {
+			/* Snapshot living target count once so KOing target 1 preserves 0.75x on target 2. */
+			uint8_t spreadTargetCount = SimCountLivingTargets(st, s, f, mm->targetKind);
 			if (mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY) {
 				for (uint8_t ts = 0; ts < 2u; ++ts) {
 					for (uint8_t tf = 0; tf < maxFlanks; ++tf) {
 						if (ts == s && tf == f) continue;
 						if (SimGetActiveMon(st, ts, tf)) {
-							SimExecuteHitOnTarget(bdb, st, s, f, ts, tf, mvId, moveType, mm, false, false, rng, trace);
+							if (SimExecuteHitOnTarget(bdb, st, s, f, ts, tf, mvId, moveType, mm,
+									false, false, spreadTargetCount, rng, trace)) {
+								anyHitLanded = true;
+							}
 						}
 					}
 				}
@@ -4332,7 +4374,10 @@ bool PoketopiaSimStepTurnTrace(
 				uint8_t foeSide = (uint8_t) (s ^ 1u);
 				for (uint8_t tf = 0; tf < maxFlanks; ++tf) {
 					if (SimGetActiveMon(st, foeSide, tf)) {
-						SimExecuteHitOnTarget(bdb, st, s, f, foeSide, tf, mvId, moveType, mm, false, false, rng, trace);
+						if (SimExecuteHitOnTarget(bdb, st, s, f, foeSide, tf, mvId, moveType, mm,
+								false, false, spreadTargetCount, rng, trace)) {
+							anyHitLanded = true;
+						}
 					}
 				}
 			}
@@ -4340,7 +4385,11 @@ bool PoketopiaSimStepTurnTrace(
 			uint8_t ts = (sa->targetSide < 2u) ? sa->targetSide : (uint8_t) (s ^ 1u);
 			uint8_t tf = (sa->targetFlank < maxFlanks) ? sa->targetFlank : 0u;
 			if (!SimGetActiveMon(st, ts, tf)) {
-				/* Retarget to surviving foe flank if original target already fainted. */
+				if (ts == s) {
+					/* Explicit ally target fainted/absent: fail cleanly instead of retargeting foe. */
+					continue;
+				}
+				/* Retarget to surviving foe flank if original foe already fainted. */
 				uint8_t foeSide = (uint8_t) (s ^ 1u);
 				for (uint8_t alt = 0; alt < maxFlanks; ++alt) {
 					if (SimGetActiveMon(st, foeSide, alt)) {
@@ -4350,11 +4399,21 @@ bool PoketopiaSimStepTurnTrace(
 					}
 				}
 			}
-			SimExecuteHitOnTarget(bdb, st, s, f, ts, tf, mvId, moveType, mm, useZ, isDmax, rng, trace);
+			anyHitLanded = SimExecuteHitOnTarget(bdb, st, s, f, ts, tf, mvId, moveType, mm,
+				useZ, isDmax, 1u, rng, trace);
 		}
 
-		/* Consume Stellar Tera type boost AFTER damage (Terapagos Stellar excluded). */
-		if (isTera && atk->teraType == SIM_T_STELLAR
+		/* Life Orb 10% recoil (based on non-Dynamax baseMaxHp) applied ONCE per move if any hit landed. */
+		if (anyHitLanded && !atk->fainted
+				&& (SimGetItemFlags(bdb, atk->item) & POKE_AI_IFLAG_LIFE_ORB) != 0u
+				&& !(bdb && SimIsAbility(atk->ability, bdb->simAbilities.magicGuard))) {
+			uint16_t recoil = (uint16_t) (SimRefMaxHp(atk) / 10u);
+			if (recoil == 0u) recoil = 1u;
+			SimDealDirectDamage(atk, recoil);
+		}
+
+		/* Consume Stellar Tera type boost ONLY when at least one hit landed (Terapagos Stellar excluded). */
+		if (anyHitLanded && isTera && atk->teraType == SIM_T_STELLAR
 				&& atk->species != SIM_SPECIES_TERAPAGOS_STELLAR
 				&& moveType < 32u) {
 			st->stellarUsedTypeMask[s] |= (1u << moveType);

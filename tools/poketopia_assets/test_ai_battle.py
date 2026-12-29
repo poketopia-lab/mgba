@@ -1673,6 +1673,8 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
             f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
             "STEPS 1",
         ])
+        # Have Gengar attack both Taunted Charizard and AV Machamp with spread Heat Wave
+        # to prove MOVE_MAX_GUARD actually failed (not merely cleared at end-of-turn).
         res_taunt_av = _run_sim_step(cli_bin, assets_dir, [
             "FORMAT 1",
             "SEED 23",
@@ -1683,7 +1685,7 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
                          (mv["MOVE_PROTECT"], 0, 0, 0), 50, 300, 300,
                          (150, 100, 85, 105, 130), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], 10),
             _sim_mon_cmd(1, 0, sp["SPECIES_GENGAR"], ab["ABILITY_LEVITATE"], 0,
-                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (mv["MOVE_HEAT_WAVE"], 0, 0, 0), 50, 300, 300,
                          (85, 80, 150, 95, 100), ty["TYPE_GHOST"], ty["TYPE_POISON"], ty["TYPE_GHOST"], 10),
             "MON_GIMMICK 0 0 4 3 150 4",
             "MON_GIMMICK 0 1 4 3 150 4",
@@ -1702,15 +1704,17 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
             res_scarf["turnOrder"][0]["side"] == 1
             and res_scarf["turnOrder"][1]["speed"] == 100
         )
+        taunt_hit = [d for d in res_taunt_av["damageLog"] if d["defSide"] == 0 and d["defFlank"] == 0]
+        av_hit = [d for d in res_taunt_av["damageLog"] if d["defSide"] == 0 and d["defFlank"] == 1]
         mg_block_ok = (
-            zard_taunt["protectedMove"] == 0
-            and mach_av["protectedMove"] == 0
+            len(taunt_hit) == 1 and not taunt_hit[0]["blocked"] and zard_taunt["curHp"] < 300
+            and len(av_hit) == 1 and not av_hit[0]["blocked"] and mach_av["curHp"] < 300
         )
         check(
-            "4. Dynamax disables Choice Scarf; Taunt & Assault Vest block Max Guard",
+            "4. Dynamax disables Choice Scarf; Taunt & Assault Vest block Max Guard (real hits land)",
             scarf_ok and mg_block_ok,
             f"dmaxSpe={res_scarf['turnOrder'][1]['speed']} first={res_scarf['turnOrder'][0]['side']} "
-            f"tauntProt={zard_taunt['protectedMove']} avProt={mach_av['protectedMove']}",
+            f"tauntHp={zard_taunt['curHp']} avHp={mach_av['curHp']}",
         )
     except Exception as exc:
         check("4. Dynamax Choice Scarf & Max Guard blocks", False, str(exc))
@@ -1727,6 +1731,10 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
             _sim_mon_cmd(0, 1, sp["SPECIES_RILLABOOM"], ab["ABILITY_GRASSY_SURGE"], 0,
                          (mv["MOVE_GRASSY_GLIDE"], 0, 0, 0), 50, 350, 350,
                          (160, 110, 80, 90, 85), ty["TYPE_GRASS"], ty["TYPE_GRASS"], ty["TYPE_GRASS"], 10),
+            # Living bench mon so Roar immunity is genuinely tested (not vacuous due to empty bench).
+            _sim_mon_cmd(0, 2, sp["SPECIES_CORVIKNIGHT"], ab["ABILITY_STATIC"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 180, 180,
+                         (107, 125, 73, 105, 87), ty["TYPE_FLYING"], ty["TYPE_STEEL"], ty["TYPE_FLYING"], 10),
             _sim_mon_cmd(1, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], 0,
                          (mv["MOVE_ROAR"], 0, 0, 0), 50, 300, 300,
                          (104, 98, 129, 105, 130), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"], 10),
@@ -1801,6 +1809,30 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
             f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",
             "STEPS 1",
         ])
+        # Non-Dynamax control proving Roar forces switch to bench slot 2.
+        res_roar_ctrl = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "SEED 31",
+            _sim_mon_cmd(0, 0, sp["SPECIES_WHIMSICOTT"], ab["ABILITY_PRANKSTER"], 0,
+                         (mv["MOVE_WILL_O_WISP"], 0, 0, 0), 50, 150, 150,
+                         (80, 105, 97, 95, 90), ty["TYPE_GRASS"], ty["TYPE_FAIRY"], ty["TYPE_GRASS"], 10),
+            _sim_mon_cmd(0, 1, sp["SPECIES_RILLABOOM"], ab["ABILITY_GRASSY_SURGE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 175, 175,
+                         (160, 110, 80, 90, 85), ty["TYPE_GRASS"], ty["TYPE_GRASS"], ty["TYPE_GRASS"], 10),
+            _sim_mon_cmd(0, 2, sp["SPECIES_CORVIKNIGHT"], ab["ABILITY_STATIC"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 180, 180,
+                         (107, 125, 73, 105, 87), ty["TYPE_FLYING"], ty["TYPE_STEEL"], ty["TYPE_FLYING"], 10),
+            _sim_mon_cmd(1, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], 0,
+                         (mv["MOVE_ROAR"], 0, 0, 0), 50, 300, 300,
+                         (104, 98, 129, 105, 130), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"], 10),
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 0 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 1 0 {G_NONE}",
+            "STEPS 1",
+        ])
         wb_ent = [e for e in res_prio_base["turnOrder"] if e["side"] == 0 and e["flank"] == 0][0]
         rb_ent = [e for e in res_prio_base["turnOrder"] if e["side"] == 0 and e["flank"] == 1][0]
         # Verify Dynamaxed Whimsicott status becomes Max Guard (+4, NOT +5 with Prankster) and Rillaboom Glide drops to 0.
@@ -1808,23 +1840,24 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
         rilla_ent = [e for e in res_prio_phaze["turnOrder"] if e["side"] == 0 and e["flank"] == 1][0]
         mp_dmg = [d for d in res_max_prot["damageLog"] if d["defSide"] == 1]
         mmg_opp = _find_party_mon(res_max_mg, 1, 0)
-        # Note: Roar has prio -6 and fails vs Dynamaxed slot 1; activeIdx[0][1] stays 1.
+        # Roar fails vs Dynamaxed slot 1 (stays 1), succeeds vs non-Dynamax control (becomes 2).
         dmax_rules_ok = (
             wb_ent["priority"] == 1
             and rb_ent["priority"] == 1
             and whim_ent["priority"] == 4
             and rilla_ent["priority"] == 0
             and res_prio_phaze["activeIdx"][0][1] == 1
+            and res_roar_ctrl["activeIdx"][0][1] == 2
             and len(mp_dmg) == 1
             and mp_dmg[0]["protectScale256"] == 64
             and mp_dmg[0]["damage"] > 0
             and mmg_opp["curHp"] == 400
         )
         check(
-            "5. Dynamax disables Prankster/Grassy Glide +1, blocks Roar, 0.25x Protect / 0x Max Guard",
+            "5. Dynamax disables Prankster/Grassy Glide +1, blocks Roar (w/ bench control), 0.25x Protect / 0x Max Guard",
             dmax_rules_ok,
             f"base=({wb_ent['priority']},{rb_ent['priority']}) dmax=({whim_ent['priority']},{rilla_ent['priority']}) "
-            f"activeRilla={res_prio_phaze['activeIdx'][0][1]} "
+            f"activeRilla={res_prio_phaze['activeIdx'][0][1]} roarCtrl={res_roar_ctrl['activeIdx'][0][1]} "
             f"protScale={mp_dmg[0]['protectScale256'] if mp_dmg else -1} mgHp={mmg_opp['curHp']}",
         )
     except Exception as exc:
@@ -2161,7 +2194,7 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
 
     # 11. Switch streak tracking + Entry hazards (Stealth Rock, Spikes) + Doubles spread 0.75x
     try:
-        res_sw = _run_sim_step(cli_bin, assets_dir, [
+        sw_base_lines = [
             "FORMAT 0",
             "SEED 17",
             "SIDE_HAZARD 0 1 1 0 0",
@@ -2187,8 +2220,10 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
             "NEXT_STEP",
             f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
             f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",
-            "STEPS 3",
-        ])
+        ]
+        res_sw1 = _run_sim_step(cli_bin, assets_dir, sw_base_lines + ["STEPS 1"])
+        res_sw2 = _run_sim_step(cli_bin, assets_dir, sw_base_lines + ["STEPS 2"])
+        res_sw = _run_sim_step(cli_bin, assets_dir, sw_base_lines + ["STEPS 3"])
         res_spread = _run_sim_step(cli_bin, assets_dir, [
             "FORMAT 1",
             "SEED 29",
@@ -2228,7 +2263,9 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
         dmg2 = res_spread["calcDamage"][0]["maxDamage"]
         dmg1 = res_spread_one["calcDamage"][0]["maxDamage"]
         sw_ok = (
-            res_sw["consecutiveSwitches"][0] == 0
+            res_sw1["consecutiveSwitches"][0] == 1
+            and res_sw2["consecutiveSwitches"][0] == 2
+            and res_sw["consecutiveSwitches"][0] == 0
             and res_sw["totalSwitches"][0] == 2
             and mach_hz["curHp"] == 130
             and corv_hz["curHp"] == 140
@@ -2236,10 +2273,10 @@ def verify_sim(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
             and abs((dmg2 / dmg1) - 0.75) <= 0.04
         )
         check(
-            "11. Switch streak reset, SR+Spikes hazards, Doubles spread 0.75x modifier",
+            "11. Switch streak (1->2->0), SR+Spikes hazards, Doubles spread 0.75x modifier",
             sw_ok,
-            f"consec={res_sw['consecutiveSwitches'][0]} total={res_sw['totalSwitches'][0]} "
-            f"machHp={mach_hz['curHp']} corvHp={corv_hz['curHp']} spread={dmg2}/{dmg1}",
+            f"seq=({res_sw1['consecutiveSwitches'][0]},{res_sw2['consecutiveSwitches'][0]},{res_sw['consecutiveSwitches'][0]}) "
+            f"total={res_sw['totalSwitches'][0]} machHp={mach_hz['curHp']} corvHp={corv_hz['curHp']} spread={dmg2}/{dmg1}",
         )
     except Exception as exc:
         check("11. Switch streak, hazards, and spread modifier", False, str(exc))
@@ -2501,6 +2538,334 @@ int main(int argc, char** argv) {{
                 )
     except Exception as exc:
         check("13. C API Z/Max tables, Speed Swap, Leftovers/Burn, zero-heap", False, str(exc))
+
+    # 14. Critical #1: Dynamax residual Burn/Leftovers/Life Orb/Sitrus use baseMaxHp (not inflated maxHp)
+    try:
+        res_dmax_res = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "SEED 71",
+            # Slot 0: Dynamaxed (160 baseMaxHp -> 320 maxHp) w/ Burn + Life Orb attacking slot 0 of side 1.
+            # Expect: LO recoil = 16 (not 32), Burn chip = 10 (not 20) -> 320 - 16 - 10 = 294.
+            _sim_mon_cmd(0, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], it["ITEM_LIFE_ORB"],
+                         (mv["MOVE_FLAMETHROWER"], 0, 0, 0), 50, 320, 320,
+                         (104, 98, 129, 105, 130), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"], 10),
+            # Slot 1: Dynamaxed (160 baseMaxHp -> 320 maxHp) w/ Leftovers at 200/320.
+            # Expect: Leftovers heal = +10 (not +20) -> 210.
+            _sim_mon_cmd(0, 1, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], it["ITEM_LEFTOVERS"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 320,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], 10),
+            # Side 1 slot 1: Dynamaxed (160 baseMaxHp -> 320 maxHp) w/ Sitrus Berry at 160/320 (50% threshold)
+            # Hit by non-KO tackle? Better: test Sitrus directly via Charizard hitting 170/320 down below 160/320.
+            _sim_mon_cmd(1, 0, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], it["ITEM_SITRUS_BERRY"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 240, 320,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], 10),
+            "MON_GIMMICK 0 0 4 3 160 4",
+            "MON_GIMMICK 0 1 4 3 160 4",
+            "MON_GIMMICK 1 0 4 3 160 4",
+            f"MON_STATUS 0 0 {STATUS_BURN}",
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 0 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        z_r = _find_party_mon(res_dmax_res, 0, 0)
+        m_left = _find_party_mon(res_dmax_res, 0, 1)
+        m_sit = _find_party_mon(res_dmax_res, 1, 0)
+        hit_sit = [d for d in res_dmax_res["damageLog"] if d["defSide"] == 1][0]["damage"]
+        expected_sit_hp = 240 - hit_sit + 40  # baseMaxHp=160 -> heal 40 (not 80)
+        c1_ok = (
+            z_r["curHp"] == 294
+            and m_left["curHp"] == 210
+            and m_sit["item"] == 0
+            and m_sit["curHp"] == expected_sit_hp
+        )
+        check(
+            "14. Dynamax LO/Burn/Leftovers/Sitrus use baseMaxHp (16/10/10/40, not doubled)",
+            c1_ok,
+            f"zardHp={z_r['curHp']}(exp=294) leftHp={m_left['curHp']}(exp=210) "
+            f"sitrusHp={m_sit['curHp']}(exp={expected_sit_hp},hit={hit_sit},item={m_sit['item']})",
+        )
+    except Exception as exc:
+        check("14. Dynamax baseMaxHp residual math", False, str(exc))
+
+    # 15. Critical #2: Unseen Fist & Piercing Drill require CONTACT (not just POKE_AI_CAT_PHYSICAL)
+    try:
+        res_contact = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "SEED 55",
+            _sim_mon_cmd(0, 0, sp["SPECIES_URSHIFU"], ab["ABILITY_UNSEEN_FIST"], 0,
+                         (mv["MOVE_CLOSE_COMBAT"], mv["MOVE_ROCK_SLIDE"], 0, 0), 50, 180, 180,
+                         (160, 120, 80, 80, 140), ty["TYPE_FIGHTING"], ty["TYPE_DARK"], ty["TYPE_FIGHTING"]),
+            _sim_mon_cmd(0, 1, sp["SPECIES_URSHIFU"], ab["ABILITY_PIERCING_DRILL"], 0,
+                         (mv["MOVE_CLOSE_COMBAT"], mv["MOVE_EARTHQUAKE"], 0, 0), 50, 180, 180,
+                         (160, 120, 80, 80, 130), ty["TYPE_FIGHTING"], ty["TYPE_DARK"], ty["TYPE_FIGHTING"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_PROTECT"], 0, 0, 0), 50, 400, 400,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"]),
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 1 1 0 0 {G_NONE}",  # Rock Slide (non-contact physical) -> 0x!
+            f"ACTION 0 1 {A_MOVE} 1 1 0 0 {G_NONE}",  # Earthquake (non-contact physical) -> 0x!
+            f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        nc_hits = [d for d in res_contact["damageLog"] if d["defSide"] == 1]
+        # Verify cpp-folded contact/sound flags in moves_ai_meta.tsv (e.g. Fake Out "8 >= 3", Howl "8 >= 7").
+        mflags_map = {}
+        for ln in (assets_dir / "moves_ai_meta.tsv").read_text(encoding="utf-8").splitlines():
+            ps = ln.strip().split("\t")
+            if len(ps) >= 8 and ps[0].isdigit():
+                mflags_map[int(ps[0])] = int(ps[7], 16)
+        folded_ok = (
+            bool(mflags_map.get(mv["MOVE_FAKE_OUT"], 0) & (1 << 44))
+            and not bool(mflags_map.get(mv["MOVE_ROCK_SLIDE"], 0) & (1 << 44))
+            and not bool(mflags_map.get(mv["MOVE_EARTHQUAKE"], 0) & (1 << 44))
+            and bool(mflags_map.get(mv["MOVE_CLOSE_COMBAT"], 0) & (1 << 44))
+            and bool(mflags_map.get(mv["MOVE_HYPER_VOICE"], 0) & (1 << 45))
+        )
+        c2_ok = (
+            _find_party_mon(res_contact, 1, 0)["curHp"] == 400
+            and len(nc_hits) == 2
+            and all(h["protectScale256"] == 0 and h["damage"] == 0 and h["blocked"] for h in nc_hits)
+            and folded_ok
+        )
+        check(
+            "15. Unseen Fist & Piercing Drill block non-contact physical moves (Rock Slide/EQ -> 0x)",
+            c2_ok,
+            f"machHp={_find_party_mon(res_contact, 1, 0)['curHp']} hits={[(h['moveId'], h['protectScale256'], h['damage']) for h in nc_hits]} folded={folded_ok}",
+        )
+    except Exception as exc:
+        check("15. Unseen Fist & Piercing Drill contact gating", False, str(exc))
+
+    # 16. Critical #3: Doubles spread snapshots target count on KO & applies Life Orb recoil once
+    try:
+        # Target 0 has 1 HP (KOs on hit 1); target 1 has 300 HP and must STILL take 0.75x spread dmg.
+        res_sp_lo = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "SEED 29",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], it["ITEM_LIFE_ORB"],
+                         (mv["MOVE_HEAT_WAVE"], 0, 0, 0), 50, 200, 200,
+                         (104, 98, 130, 105, 130), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 1, 300,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"]),
+            _sim_mon_cmd(1, 1, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"]),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+            f"CALC_DMG 0 0 1 1 {mv['MOVE_HEAT_WAVE']} {G_NONE}",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        z_sp = _find_party_mon(res_sp_lo, 0, 0)
+        calc_t1 = res_sp_lo["calcDamage"][0]
+        t1_log = [d for d in res_sp_lo["damageLog"] if d["defSide"] == 1 and d["defFlank"] == 1]
+        c3_ok = (
+            z_sp["curHp"] == 180  # LO recoil = 200/10 = 20 ONCE (not 40 -> 160)!
+            and len(t1_log) == 1
+            and calc_t1["minDamage"] <= t1_log[0]["damage"] <= calc_t1["maxDamage"]
+        )
+        check(
+            "16. Doubles spread snapshots 0.75x after 1st KO & applies Life Orb recoil once",
+            c3_ok,
+            f"zardHp={z_sp['curHp']}(exp=180) t1Dmg={t1_log[0]['damage'] if t1_log else -1} "
+            f"range=[{calc_t1['minDamage']},{calc_t1['maxDamage']}]",
+        )
+    except Exception as exc:
+        check("16. Spread target snapshot and single Life Orb recoil", False, str(exc))
+
+    # 17. Important #4: Flinched mon keeps Z-Move; Throat Chop sound block vs Z bypass; AV blocks status Z-Move
+    try:
+        res_z_flinch = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "SEED 77",
+            _sim_mon_cmd(0, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_FAKE_OUT"], 0, 0, 0), 50, 200, 200,
+                         (135, 110, 90, 110, 90), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_PIKACHU"], ab["ABILITY_STATIC"], it["ITEM_ELECTRIUM_Z"],
+                         (mv["MOVE_THUNDERBOLT"], 0, 0, 0), 50, 200, 200,
+                         (75, 60, 102, 70, 142), ty["TYPE_ELECTRIC"], ty["TYPE_ELECTRIC"], ty["TYPE_ELECTRIC"]),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_ZMOVE}",
+            "STEPS 1",
+        ])
+        res_tc_av = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "SEED 77",
+            # Side 0 slot 0: Throat Chop active, normal Hyper Voice (sound) must be blocked.
+            _sim_mon_cmd(0, 0, sp["SPECIES_PIKACHU"], ab["ABILITY_STATIC"], 0,
+                         (mv["MOVE_HYPER_VOICE"], 0, 0, 0), 50, 150, 150,
+                         (75, 60, 102, 70, 142), ty["TYPE_ELECTRIC"], ty["TYPE_ELECTRIC"], ty["TYPE_ELECTRIC"]),
+            # Side 0 slot 1: Throat Chop active, Z-Move Hyper Voice MUST bypass Throat Chop.
+            _sim_mon_cmd(0, 1, sp["SPECIES_PIKACHU"], ab["ABILITY_STATIC"], it["ITEM_NORMALIUM_Z"],
+                         (mv["MOVE_HYPER_VOICE"], 0, 0, 0), 50, 150, 150,
+                         (75, 60, 102, 70, 130), ty["TYPE_ELECTRIC"], ty["TYPE_ELECTRIC"], ty["TYPE_ELECTRIC"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 400, 400,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"]),
+            f"MON_VOLATILE 0 0 1 0 0 0 0 0 0 0 0 2",
+            f"MON_VOLATILE 0 1 1 0 0 0 0 0 0 0 0 2",
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 0 1 {A_MOVE} 0 1 0 0 {G_ZMOVE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        res_av_z = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "SEED 77",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], it["ITEM_ASSAULT_VEST"],
+                         (mv["MOVE_WILL_O_WISP"], 0, 0, 0), 50, 160, 160,
+                         (104, 98, 129, 105, 130), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"]),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_ZMOVE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        pika_fl = _find_party_mon(res_z_flinch, 1, 0)
+        tc_hits = [d for d in res_tc_av["damageLog"] if d["defSide"] == 1]
+        av_opp = _find_party_mon(res_av_z, 1, 0)
+        i4_ok = (
+            (res_z_flinch["gimmickUsedMask"][1] & 2) == 0
+            and (pika_fl["hasUsedGimmick"] & 2) == 0
+            and len(tc_hits) == 1 and tc_hits[0]["atkFlank"] == 1 and tc_hits[0]["damage"] > 0
+            and av_opp["status1"] == 0
+        )
+        check(
+            "17. Flinched mon retains Z-Move; Throat Chop blocks sound / Z bypasses; AV blocks status Z-Move",
+            i4_ok,
+            f"flinchZMask={res_z_flinch['gimmickUsedMask'][1]} tcHits={[(h['atkFlank'], h['damage']) for h in tc_hits]} avOppStatus={av_opp['status1']}",
+        )
+    except Exception as exc:
+        check("17. Z-Move deferral, Throat Chop, and AV status Z-Move", False, str(exc))
+
+    # 18. Important #5: Stellar boost NOT consumed on Protect block or Ghost immunity
+    try:
+        res_st_blk = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "SEED 9",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], 0,
+                         (mv["MOVE_FLAMETHROWER"], 0, 0, 0),
+                         50, 200, 200, (104, 98, 130, 105, 130),
+                         ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_STELLAR"]),
+            _sim_mon_cmd(0, 1, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_CLOSE_COMBAT"], 0, 0, 0),
+                         50, 200, 200, (150, 100, 85, 105, 120),
+                         ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_STELLAR"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_PROTECT"], 0, 0, 0), 50, 400, 400,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"]),
+            _sim_mon_cmd(1, 1, sp["SPECIES_GENGAR"], ab["ABILITY_LEVITATE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (85, 80, 150, 95, 70), ty["TYPE_GHOST"], ty["TYPE_POISON"], ty["TYPE_GHOST"]),
+            "MON_GIMMICK 0 0 5 0 200 8",
+            "MON_GIMMICK 0 1 5 0 200 8",
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",  # Blocked by Protect -> no Stellar consume
+            f"ACTION 0 1 {A_MOVE} 0 1 1 0 {G_NONE}",  # Ghost immunity -> no Stellar consume
+            f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        check(
+            "18. Stellar Tera boost NOT consumed on Protect block or Ghost immunity",
+            res_st_blk["stellarUsedTypeMask"][0] == 0,
+            f"stellarMask={res_st_blk['stellarUsedTypeMask'][0]}",
+        )
+    except Exception as exc:
+        check("18. Stellar boost non-consumption on block/immunity", False, str(exc))
+
+    # 19. Important #8 & #9: Fainted ally does not retarget foe; Dynamax flinch immunity & Disable bypass
+    try:
+        res_ally_dead = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "SEED 13",
+            _sim_mon_cmd(0, 0, sp["SPECIES_HITMONCHAN"], ab["ABILITY_STATIC"], 0,
+                         (mv["MOVE_VACUUM_WAVE"], 0, 0, 0), 50, 140, 140,
+                         (125, 99, 55, 130, 120), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"]),
+            _sim_mon_cmd(0, 1, sp["SPECIES_TERAPAGOS_NORMAL"], ab["ABILITY_STATIC"], it["ITEM_WEAKNESS_POLICY"],
+                         (mv["MOVE_TERA_BLAST"], 0, 0, 0), 50, 0, 200,
+                         (85, 105, 120, 105, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_STELLAR"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (150, 100, 85, 105, 75), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"]),
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 0 1 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        res_dmax_flinch_dis = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "SEED 19",
+            _sim_mon_cmd(0, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_FAKE_OUT"], 0, 0, 0), 50, 300, 300,
+                         (135, 110, 90, 110, 120), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], 0,
+                         (mv["MOVE_FLAMETHROWER"], 0, 0, 0), 50, 320, 320,
+                         (104, 98, 129, 105, 100), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"], 10),
+            "MON_GIMMICK 1 0 4 3 160 4",
+            f"MON_VOLATILE 1 0 1 0 0 0 3 {mv['MOVE_FLAMETHROWER']} 0 0 0",
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        opp_ally = _find_party_mon(res_ally_dead, 1, 0)
+        incin_df = _find_party_mon(res_dmax_flinch_dis, 0, 0)
+        i89_ok = opp_ally["curHp"] == 300 and incin_df["curHp"] < 300
+        check(
+            "19. Fainted ally does not retarget foe; Dynamax resists Fake Out flinch & bypasses Disable",
+            i89_ok,
+            f"oppAllyHp={opp_ally['curHp']}(exp=300) incinAfterDmaxHp={incin_df['curHp']}(<300)",
+        )
+    except Exception as exc:
+        check("19. Fainted ally target & Dynamax flinch/Disable", False, str(exc))
+
+    # 20. Important #7: Automated parity check for every SIM_MOVE_*/SIM_ITEM_*/SIM_SPECIES_* ID vs ROM headers
+    try:
+        src_text = (mgba_root / "src" / "gba" / "poketopia_ai_battle.c").read_text(encoding="utf-8")
+        mismatches: list[str] = []
+        checked_ids = 0
+        for kind, prefix, table in (
+            ("MOVE", "MOVE_", mv),
+            ("ITEM", "ITEM_", it),
+            ("SPECIES", "SPECIES_", sp),
+        ):
+            for match in re.finditer(rf"^#define\s+SIM_({kind}_[A-Z0-9_]+)\s+(\d+)u\b", src_text, re.MULTILINE):
+                sym, val = match.group(1), int(match.group(2))
+                checked_ids += 1
+                exp = table.get(sym)
+                if exp != val:
+                    mismatches.append(f"{sym}: c={val} rom={exp}")
+        check(
+            "20. All SIM_MOVE_*/SIM_ITEM_*/SIM_SPECIES_* macros match emerald-poketopia headers",
+            checked_ids >= 50 and not mismatches,
+            f"checked={checked_ids} mismatches={mismatches[:5]}",
+        )
+    except Exception as exc:
+        check("20. SIM_* ID parity vs ROM headers", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

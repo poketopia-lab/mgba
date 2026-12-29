@@ -593,6 +593,7 @@ struct PoketopiaSimMon {
 	uint16_t disabledMove;
 	uint16_t lastMove;
 	uint8_t toxicCounter;
+	uint8_t throatChopTurns;
 	uint8_t speedSwapped;
 };
 
