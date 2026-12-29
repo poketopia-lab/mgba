@@ -11749,26 +11749,41 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 	uint8_t shopIdx = (pkt->shopCursor < POKE_COLOSSEUM_SHOP_COUNT) ? pkt->shopCursor : 0u;
 	const struct ColosseumCupUiMeta* cupMeta = &sColosseumCupMeta[cupIdx];
 	const struct PoketopiaColosseumCupView* cupView = GetColosseumCupView(pkt, cupIdx);
+	bool standaloneTab = (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY)
+		&& ((pkt->phaseCFlags & POKE_COLOSSEUM_PFLAG_STANDALONE_TAB) != 0)
+		&& (activeTab == POKE_COLOSSEUM_TAB_SHOP || activeTab == POKE_COLOSSEUM_TAB_RECORDS);
+	bool returnToPicker = standaloneTab
+		&& ((pkt->phaseCFlags & POKE_COLOSSEUM_PFLAG_RETURN_TO_PICKER) != 0);
 
 	/* Scheme C Stadium Backdrop + Obsidian Top Bar + Pokeball Watermark */
 	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
-	DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu, "ポケトピア・コロシアム", 14, 21, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu,
+		standaloneTab ? "ポケトピア" : "ポケトピア・コロシアム",
+		14, 21, mALIGN_LEFT | mALIGN_VCENTER);
 
 	if (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY) {
-		static const char* const sTabLabels[POKE_COLOSSEUM_TAB_COUNT] = {
-			"コロシアム", "挑戦設定", "BP交換", "戦績"
-		};
-		for (unsigned t = 0; t < POKE_COLOSSEUM_TAB_COUNT; ++t) {
-			int tx = 194 + (int) t * 76;
-			bool sel = (t == activeTab);
-			DrawRoundedRectFill(&painter, tx, 8, 72, 26, 4,
-				sel ? 0xFFF6C038u : 0xFF232B3Au);
-			DrawRoundedRectBorder(&painter, tx, 8, 72, 26, 4,
-				sel ? 0xFFC57B00u : 0xFF475569u, 1);
-			if (sel) {
-				DrawLabelBold(ext, &painter, 8, 0xFF161A22u, sTabLabels[t], tx + 36, 21, mALIGN_HCENTER | mALIGN_VCENTER);
-			} else {
-				DrawLabel(&painter, 8, 0xFFE2E8F0u, sTabLabels[t], tx + 36, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+		if (standaloneTab) {
+			/* Standalone BP Shop / Records header hides Colosseum tabs to match locked L/R navigation. */
+			const char* standaloneTitle = (activeTab == POKE_COLOSSEUM_TAB_SHOP) ? "BP交換" : "戦績";
+			DrawSlantedSlab(&painter, 210, 8, 250, 26, -6, -6,
+				0xFFF6C038u, 0xFFC57B00u, 0xFFFFE590u);
+			DrawLabelBold(ext, &painter, 9, 0xFF161A22u, standaloneTitle, 335, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			static const char* const sTabLabels[POKE_COLOSSEUM_TAB_COUNT] = {
+				"コロシアム", "挑戦設定", "BP交換", "戦績"
+			};
+			for (unsigned t = 0; t < POKE_COLOSSEUM_TAB_COUNT; ++t) {
+				int tx = 194 + (int) t * 76;
+				bool sel = (t == activeTab);
+				DrawRoundedRectFill(&painter, tx, 8, 72, 26, 4,
+					sel ? 0xFFF6C038u : 0xFF232B3Au);
+				DrawRoundedRectBorder(&painter, tx, 8, 72, 26, 4,
+					sel ? 0xFFC57B00u : 0xFF475569u, 1);
+				if (sel) {
+					DrawLabelBold(ext, &painter, 8, 0xFF161A22u, sTabLabels[t], tx + 36, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+				} else {
+					DrawLabel(&painter, 8, 0xFFE2E8F0u, sTabLabels[t], tx + 36, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
 			}
 		}
 	} else if (pkt->screenMode == POKE_COLOSSEUM_MODE_INTERMISSION) {
@@ -12276,7 +12291,13 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabelBold(ext, &painter, 9, owned ? 0xFFFFFFFFu : 0xFF475569u,
 				btnLabel, 580, 367, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
-		footerText = "[L/R]タブ [上下]景品選択 [A]BP交換 [B]一覧へ戻る";
+		if (returnToPicker) {
+			footerText = "[上下]景品選択 [A]BP交換 [B]パーティ一覧へ戻る";
+		} else if (standaloneTab) {
+			footerText = "[上下]景品選択 [A]BP交換 [B]もどる";
+		} else {
+			footerText = "[L/R]タブ [上下]景品選択 [A]BP交換 [B]一覧へ戻る";
+		}
 
 	} else if (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY) {
 		/* Tab 3: Records & 8-Colosseum Clear Matrix */
@@ -12348,7 +12369,11 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabel(&painter, 8, 0xFF334155u, bestBuf, 560, ry + 14, mALIGN_HCENTER | mALIGN_VCENTER);
 			DrawLabelBold(ext, &painter, 8, 0xFF165B45u, clrBuf, 654, ry + 14, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
-		footerText = "[L/R]タブ [上下]強調切替 [B]一覧へ戻る";
+		if (standaloneTab) {
+			footerText = "[上下]強調切替 [B]もどる";
+		} else {
+			footerText = "[L/R]タブ [上下]強調切替 [B]一覧へ戻る";
+		}
 
 	} else if (pkt->screenMode == POKE_COLOSSEUM_MODE_INTERMISSION) {
 		bool isOpening = (pkt->specialBattleKind == POKE_COLOSSEUM_SPECIAL_OPENING);
@@ -21510,7 +21535,7 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 			} else if (cat == 1u && (pkt->flags & POKE_PICKER_FLAG_CAN_EDIT) != 0) {
 				ctxPrompt = "[X] 技・特性詳細   [Y] このチームを編成";
 			} else if (cat == 2u && (pkt->flags & POKE_PICKER_FLAG_CAN_SHOP) != 0) {
-				ctxPrompt = "[X] 技・特性詳細   [Y] BP交換タブへ移動";
+				ctxPrompt = "[X] 技・特性詳細   [Y] BP交換を開く";
 			}
 			DrawUiChipGuide(&painter, ctxPrompt, 366, 395, 696, 0xFFFFE57Au, 7, mALIGN_HCENTER, NULL, NULL);
 		}
