@@ -9069,62 +9069,90 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 				}
 			}
 		} else {
-			/* Tab 3: GIMMICK (Tera Type, Dynamax Lv 0/10, Gigantamax, Friendship) */
-			for (unsigned r = 0; r < 4; ++r) {
-				int ry = 118 + (int) r * 68;
+			/* Tab 3: GIMMICK (Tera Type, Dynamax Lv 0/10, Gigantamax, Friendship + Cap Form for Ash Cap Pikachu) */
+			static const char* const sCapPikachuNames[8] = {
+				"オリジナルキャップ",
+				"ホウエンキャップ",
+				"シンオウキャップ",
+				"イッシュキャップ",
+				"カロスキャップ",
+				"アローラキャップ",
+				"キミにきめたキャップ",
+				"ワールドキャップ",
+			};
+			bool isCapPikachu = (pkt->species >= 1015u && pkt->species <= 1022u);
+			unsigned rowCount = isCapPikachu ? 5u : 4u;
+			int rowPitch = isCapPikachu ? 56 : 68;
+			int rowStartY = isCapPikachu ? 117 : 118;
+			int cardH = isCapPikachu ? 51 : 60;
+			int titleY = isCapPikachu ? 16 : 20;
+			int pillY = isCapPikachu ? 6 : 9;
+			int subY = isCapPikachu ? 38 : 45;
+			int iconY = isCapPikachu ? 5 : 8;
+
+			for (unsigned r = 0; r < rowCount; ++r) {
+				int ry = rowStartY + (int) r * rowPitch;
 				bool focused = (pkt->cursorRow == r);
 
-				DrawRoundedRectFill(&painter, 320, ry, 382, 60, 5, focused ? 0xFFFFFFFFu : 0xFFF3F6FAu);
-				DrawRoundedRectBorder(&painter, 320, ry, 382, 60, 5, focused ? 0xFFF06824u : 0xFFCBD5E1u, focused ? 2 : 1);
+				DrawRoundedRectFill(&painter, 320, ry, 382, cardH, 5, focused ? 0xFFFFFFFFu : 0xFFF3F6FAu);
+				DrawRoundedRectBorder(&painter, 320, ry, 382, cardH, 5, focused ? 0xFFF06824u : 0xFFCBD5E1u, focused ? 2 : 1);
 				if (focused) {
-					DrawBox(&painter, 320, ry + 2, 5, 56, 0xFFF06824u, 0, 0);
+					DrawBox(&painter, 320, ry + 2, 5, cardH - 4, 0xFFF06824u, 0, 0);
 				}
 
 				if (r == 0) {
 					uint8_t teraIdx = (pkt->teraType >= 1u && pkt->teraType <= 20u) ? pkt->teraType : 10u;
-					DrawGimmickIconSprite(ext, &painter, ext->canvas, 5u, 332, ry + 8);
-					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "テラスタイプ", 362, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawGimmickIconSprite(ext, &painter, ext->canvas, 5u, 332, ry + iconY);
+					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "テラスタイプ", 362, ry + titleY, mALIGN_LEFT | mALIGN_VCENTER);
 					if (pkt->teraLocked) {
-						DrawEditorTypeCapsule(ext, &painter, ext->canvas, 530, ry + 10, 76, teraIdx);
-						DrawEditorLockedPill(ext, &painter, ext->canvas, 614, ry + 10, 76, 20);
-						DrawLabel(&painter, 7, 0xFF64748Bu, "種族固有の強制テラスタイプのため変更不可", 334, ry + 45, mALIGN_LEFT | mALIGN_VCENTER);
+						DrawEditorTypeCapsule(ext, &painter, ext->canvas, 530, ry + pillY, 76, teraIdx);
+						DrawEditorLockedPill(ext, &painter, ext->canvas, 614, ry + pillY, 76, 20);
+						DrawLabel(&painter, 7, 0xFF64748Bu, "種族固有の強制テラスタイプのため変更不可", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
 					} else {
-						DrawLabelBold(ext, &painter, 9, focused ? 0xFFF06824u : 0xFF64748Bu, "◀", 574, ry + 20, mALIGN_RIGHT | mALIGN_VCENTER);
-						DrawEditorTypeCapsule(ext, &painter, ext->canvas, 582, ry + 10, 86, teraIdx);
-						DrawLabelBold(ext, &painter, 9, focused ? 0xFFF06824u : 0xFF64748Bu, "▶", 674, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
-						DrawLabel(&painter, 7, 0xFF64748Bu, "標準18タイプから選択（Xで基本タイプへ戻す）", 334, ry + 45, mALIGN_LEFT | mALIGN_VCENTER);
+						DrawLabelBold(ext, &painter, 9, focused ? 0xFFF06824u : 0xFF64748Bu, "◀", 574, ry + titleY, mALIGN_RIGHT | mALIGN_VCENTER);
+						DrawEditorTypeCapsule(ext, &painter, ext->canvas, 582, ry + pillY, 86, teraIdx);
+						DrawLabelBold(ext, &painter, 9, focused ? 0xFFF06824u : 0xFF64748Bu, "▶", 674, ry + titleY, mALIGN_LEFT | mALIGN_VCENTER);
+						DrawLabel(&painter, 7, 0xFF64748Bu, "標準18タイプから選択（Xで基本タイプへ戻す）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
 					}
 				} else if (r == 1) {
 					bool dMax = (pkt->dynamaxLevel >= 10u);
-					DrawGimmickIconSprite(ext, &painter, ext->canvas, 4u, 332, ry + 8);
-					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "ダイマックスLv", 362, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
-					DrawRoundedRectFill(&painter, 526, ry + 9, 76, 22, 4, !dMax ? 0xFF1E9E76u : 0xFFE2E8F0u);
-					DrawRoundedRectBorder(&painter, 526, ry + 9, 76, 22, 4, !dMax ? 0xFF116349u : 0xFF94A3B8u, 1);
-					DrawLabelBold(ext, &painter, 7, !dMax ? 0xFFFFFFFFu : 0xFF64748Bu, "0 (OFF)", 564, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
-					DrawRoundedRectFill(&painter, 610, ry + 9, 80, 22, 4, dMax ? 0xFFF6C038u : 0xFFE2E8F0u);
-					DrawRoundedRectBorder(&painter, 610, ry + 9, 80, 22, 4, dMax ? 0xFFC57B00u : 0xFF94A3B8u, 1);
-					DrawLabelBold(ext, &painter, 7, dMax ? 0xFF161A22u : 0xFF64748Bu, "10 (MAX)", 650, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
-					DrawLabel(&painter, 7, 0xFF64748Bu, "0 または 10 の2値切替（X/START でも即切替）", 334, ry + 45, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawGimmickIconSprite(ext, &painter, ext->canvas, 4u, 332, ry + iconY);
+					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "ダイマックスLv", 362, ry + titleY, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawRoundedRectFill(&painter, 526, ry + pillY, 76, 22, 4, !dMax ? 0xFF1E9E76u : 0xFFE2E8F0u);
+					DrawRoundedRectBorder(&painter, 526, ry + pillY, 76, 22, 4, !dMax ? 0xFF116349u : 0xFF94A3B8u, 1);
+					DrawLabelBold(ext, &painter, 7, !dMax ? 0xFFFFFFFFu : 0xFF64748Bu, "0 (OFF)", 564, ry + pillY + 11, mALIGN_HCENTER | mALIGN_VCENTER);
+					DrawRoundedRectFill(&painter, 610, ry + pillY, 80, 22, 4, dMax ? 0xFFF6C038u : 0xFFE2E8F0u);
+					DrawRoundedRectBorder(&painter, 610, ry + pillY, 80, 22, 4, dMax ? 0xFFC57B00u : 0xFF94A3B8u, 1);
+					DrawLabelBold(ext, &painter, 7, dMax ? 0xFF161A22u : 0xFF64748Bu, "10 (MAX)", 650, ry + pillY + 11, mALIGN_HCENTER | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF64748Bu, "0 または 10 の2値切替（X/START でも即切替）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
 				} else if (r == 2) {
 					bool gMax = (pkt->gmaxFactor != 0);
-					DrawGimmickIconSprite(ext, &painter, ext->canvas, 4u, 332, ry + 8);
-					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "キョダイマックス", 362, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
-					DrawRoundedRectFill(&painter, 526, ry + 9, 76, 22, 4, !gMax ? 0xFF1E9E76u : 0xFFE2E8F0u);
-					DrawRoundedRectBorder(&painter, 526, ry + 9, 76, 22, 4, !gMax ? 0xFF116349u : 0xFF94A3B8u, 1);
-					DrawLabelBold(ext, &painter, 7, !gMax ? 0xFFFFFFFFu : 0xFF64748Bu, "OFF", 564, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
-					DrawRoundedRectFill(&painter, 610, ry + 9, 80, 22, 4, gMax ? 0xFFF6C038u : 0xFFE2E8F0u);
-					DrawRoundedRectBorder(&painter, 610, ry + 9, 80, 22, 4, gMax ? 0xFFC57B00u : 0xFF94A3B8u, 1);
-					DrawLabelBold(ext, &painter, 7, gMax ? 0xFF161A22u : 0xFF64748Bu, "ON", 650, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
-					DrawLabel(&painter, 7, 0xFF64748Bu, "キョダイマックス個体の有効 / 無効を切替", 334, ry + 45, mALIGN_LEFT | mALIGN_VCENTER);
-				} else {
-					DrawEditorMicroIcon(ext, &painter, ext->canvas, POKE_UI_ICON_HEART, 336, ry + 13, 0xFFE84C78u, "H");
-					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "なつき度", 358, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
-					DrawEditorMeterBar(ext, &painter, ext->canvas, POKE_UI_STAT_BAR_FRAME, 438, ry + 13, 136, 14,
+					DrawGimmickIconSprite(ext, &painter, ext->canvas, 4u, 332, ry + iconY);
+					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "キョダイマックス", 362, ry + titleY, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawRoundedRectFill(&painter, 526, ry + pillY, 76, 22, 4, !gMax ? 0xFF1E9E76u : 0xFFE2E8F0u);
+					DrawRoundedRectBorder(&painter, 526, ry + pillY, 76, 22, 4, !gMax ? 0xFF116349u : 0xFF94A3B8u, 1);
+					DrawLabelBold(ext, &painter, 7, !gMax ? 0xFFFFFFFFu : 0xFF64748Bu, "OFF", 564, ry + pillY + 11, mALIGN_HCENTER | mALIGN_VCENTER);
+					DrawRoundedRectFill(&painter, 610, ry + pillY, 80, 22, 4, gMax ? 0xFFF6C038u : 0xFFE2E8F0u);
+					DrawRoundedRectBorder(&painter, 610, ry + pillY, 80, 22, 4, gMax ? 0xFFC57B00u : 0xFF94A3B8u, 1);
+					DrawLabelBold(ext, &painter, 7, gMax ? 0xFF161A22u : 0xFF64748Bu, "ON", 650, ry + pillY + 11, mALIGN_HCENTER | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF64748Bu, "キョダイマックス個体の有効 / 無効を切替", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
+				} else if (r == 3) {
+					DrawEditorMicroIcon(ext, &painter, ext->canvas, POKE_UI_ICON_HEART, 336, ry + (isCapPikachu ? 9 : 13), 0xFFE84C78u, "H");
+					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "なつき度", 358, ry + titleY, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawEditorMeterBar(ext, &painter, ext->canvas, POKE_UI_STAT_BAR_FRAME, 438, ry + (isCapPikachu ? 9 : 13), 136, 14,
 						pkt->friendship, 255u, (pkt->friendship == 255u) ? 0xFFF6C038u : 0xFFE84C78u);
 					char frBuf[24];
 					snprintf(frBuf, sizeof(frBuf), "◀ %u / 255 ▶", (unsigned) pkt->friendship);
-					DrawLabelBold(ext, &painter, 8, focused ? 0xFFF06824u : 0xFF161A22u, frBuf, 692, ry + 20, mALIGN_RIGHT | mALIGN_VCENTER);
-					DrawLabel(&painter, 7, 0xFF64748Bu, "おんがえし(255) / やつあたり(0) 対応（Xで 0↔255）", 334, ry + 45, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabelBold(ext, &painter, 8, focused ? 0xFFF06824u : 0xFF161A22u, frBuf, 692, ry + titleY, mALIGN_RIGHT | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF64748Bu, "おんがえし(255) / やつあたり(0) 対応（Xで 0↔255）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
+				} else {
+					unsigned capIdx = (unsigned) (pkt->species - 1015u);
+					const char* capName = (capIdx < 8u) ? sCapPikachuNames[capIdx] : sCapPikachuNames[0];
+					char capBuf[64];
+					snprintf(capBuf, sizeof(capBuf), "◀ %s ▶", capName);
+					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "キャップ変更", 334, ry + titleY, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabelBoldFit(ext, &painter, 9, 7, 236, focused ? 0xFFF06824u : 0xFF161A22u, capBuf, 692, ry + titleY, mALIGN_RIGHT | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF64748Bu, "サトシのキャップ8種をいつでも無料切替（Xでオリジナルへ）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
 				}
 			}
 		}
