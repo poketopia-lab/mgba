@@ -3218,6 +3218,8 @@ static bool SnapshotHomePacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt*
 	pkt->questFeaturedState = raw[0x0D2u];
 	pkt->pageMode = raw[0x0D3u];
 	pkt->subCursor = raw[0x0D4u];
+	pkt->trainingPickActive = raw[0x0D5u];
+	pkt->trainingPickCursor = raw[0x0D6u];
 
 	if (pkt->animHintFlags != 0) {
 		ext->uiPopFrames = 8u;
@@ -18135,21 +18137,24 @@ static void RenderHomePrepPage(
 		{ POKE_HOME_ITEM_POKEDEX,  "ポケモン図鑑", POKE_UI_EMBLEM_POKEMON },
 	};
 
+	bool pickingMon = (pkt->trainingPickActive != 0);
+
 	for (unsigned r = 0; r < POKE_HOME_PREP_COUNT; ++r) {
 		int ry = 46 + (int) r * 60;
-		bool sel = (subCursor == r);
+		bool sel = (!pickingMon && subCursor == r);
+		bool pickOrigin = (pickingMon && subCursor == r);
 		bool unlocked = ((unlockedMask & (1u << sPrepRows[r].itemId)) != 0);
 		uint32_t bg = unlocked
-			? (sel ? HOME_COL_COBALT : 0xFFFFFFFFu)
+			? (sel ? HOME_COL_COBALT : (pickOrigin ? 0xFFE0F2FEu : 0xFFFFFFFFu))
 			: (sel ? 0xFF475569u : 0xFFEDF2F7u);
 		uint32_t bd = sel
 			? (unlocked ? 0xFF0369A1u : 0xFF64748Bu)
-			: HOME_COL_BORDER_SUBTLE;
+			: (pickOrigin ? HOME_COL_COBALT : HOME_COL_BORDER_SUBTLE);
 		uint32_t titleFg = sel ? 0xFFFFFFFFu : (unlocked ? HOME_COL_INK : 0xFF64748Bu);
 
 		DrawCardDropShadow(painter, 16, ry, 326, 54, 4, sel);
 		DrawRoundedRectFill(painter, 16, ry, 326, 54, 4, bg);
-		DrawRoundedRectBorder(painter, 16, ry, 326, 54, 4, bd, sel ? 3 : 1);
+		DrawRoundedRectBorder(painter, 16, ry, 326, 54, 4, bd, sel ? 3 : (pickOrigin ? 2 : 1));
 		if (sel) {
 			DrawRoundedRectBorder(painter, 19, ry + 3, 320, 48, 2, 0xAAFFFFFFu, 1);
 			DrawBox(painter, 18, ry + 3, 4, 48, unlocked ? 0xFF7DD3FCu : 0xFFCBD5E1u, 0, 0);
@@ -18212,25 +18217,31 @@ static void RenderHomePrepPage(
 			badge, 278, ry + 27, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
-	/* Right Pane: Crisp White Card + Bright Cobalt Header for 6-Mon Preview */
-	DrawCardDropShadow(painter, 358, 48, 346, 356, 4, false);
+	/* Right Pane: Crisp White Card + Bright Cobalt (or Amber when picking Training target) Header for 6-Mon Preview */
+	DrawCardDropShadow(painter, 358, 48, 346, 356, 4, pickingMon);
 	DrawRoundedRectFill(painter, 358, 48, 346, 356, 4, 0xFFFFFFFFu);
-	DrawRoundedRectBorder(painter, 358, 48, 346, 356, 4, HOME_COL_BORDER_SUBTLE, 1);
-	DrawBox(painter, 359, 49, 344, 34, HOME_COL_COBALT, 0, 0);
-	DrawBox(painter, 359, 49, 4, 34, 0xFF7DD3FCu, 0, 0);
+	DrawRoundedRectBorder(painter, 358, 48, 346, 356, 4, pickingMon ? 0xFFF06824u : HOME_COL_BORDER_SUBTLE, pickingMon ? 3 : 1);
+	DrawBox(painter, 359, 49, 344, 34, pickingMon ? 0xFFF06824u : HOME_COL_COBALT, 0, 0);
+	DrawBox(painter, 359, 49, 4, 34, pickingMon ? 0xFFFDE68Au : 0xFF7DD3FCu, 0, 0);
 
 	uint8_t deckSrc = (pkt->previewSource == 0) ? 0u : 1u;
 	uint8_t deckIdx = (pkt->previewSource == 0) ? 0u : (uint8_t) (pkt->previewSource - 1u);
 	DrawEntrySourceBadge(ext, painter, 370, 57, 48, 18, deckSrc, deckIdx);
 
 	char deckTitle[64];
-	if (pkt->previewSource == 0) {
+	if (pickingMon) {
+		if (pkt->previewSource == 0) {
+			snprintf(deckTitle, sizeof(deckTitle), "育てるポケモンを選択（手持ち）");
+		} else {
+			snprintf(deckTitle, sizeof(deckTitle), "育てるポケモンを選択（BT%u）", (unsigned) pkt->previewSource);
+		}
+	} else if (pkt->previewSource == 0) {
 		snprintf(deckTitle, sizeof(deckTitle), "手持ちポケモン（%u/6）", (unsigned) pkt->previewCount);
 	} else {
 		snprintf(deckTitle, sizeof(deckTitle), "バトルチーム %u（%u/6）",
 			(unsigned) pkt->previewSource, (unsigned) pkt->previewCount);
 	}
-	DrawLabelBoldFit(ext, painter, 9, 7, 190, 0xFFFFFFFFu, deckTitle, 424, 66, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, painter, 9, 7, 196, 0xFFFFFFFFu, deckTitle, 424, 66, mALIGN_LEFT | mALIGN_VCENTER);
 	DrawLabelBold(ext, painter, 8, 0xFFE0F2FEu, "[L/R] 切替", 694, 66, mALIGN_RIGHT | mALIGN_VCENTER);
 
 	for (unsigned i = 0; i < 6u; ++i) {
@@ -18240,9 +18251,16 @@ static void RenderHomePrepPage(
 		int cy = 92 + row * 102;
 		const struct PoketopiaHomeMonSlot* slot = &pkt->previewMons[i];
 		bool present = (slot->species != 0);
+		bool pickSel = (pickingMon && pkt->trainingPickCursor == i);
 
-		DrawRoundedRectFill(painter, cx, cy, 160, 94, 4, present ? 0xFFF8FAFCu : 0xFFF1F5F9u);
-		DrawRoundedRectBorder(painter, cx, cy, 160, 94, 4, 0xFFE2E8F0u, 1);
+		DrawRoundedRectFill(painter, cx, cy, 160, 94, 4,
+			pickSel ? 0xFFFFF7EDu : (present ? 0xFFF8FAFCu : 0xFFF1F5F9u));
+		DrawRoundedRectBorder(painter, cx, cy, 160, 94, 4,
+			pickSel ? 0xFFF06824u : 0xFFE2E8F0u, pickSel ? 3 : 1);
+		if (pickSel) {
+			DrawBox(painter, cx + 2, cy + 2, 4, 90, 0xFFF6C038u, 0, 0);
+			DrawLabelBold(ext, painter, 8, 0xFFF06824u, "▶", cx + 148, cy + 50, mALIGN_RIGHT | mALIGN_VCENTER);
+		}
 		if (!present) {
 			DrawLabel(painter, 8, 0xFF94A3B8u, "—", cx + 80, cy + 47, mALIGN_HCENTER | mALIGN_VCENTER);
 			continue;
@@ -19142,8 +19160,13 @@ static void RenderHomeOverlay(struct GBAPoketopiaExt* ext) {
 		};
 		uint8_t sub = (pkt->subCursor < POKE_HOME_PREP_COUNT) ? pkt->subCursor : 0u;
 		RenderHomePrepPage(ext, &painter, pkt, sub, unlockedMask);
-		helpText = sPrepHints[sub];
-		footerSpec = "[▲/▼]移動 [A]決定 [B]トップへ [L/R]切替 [SELECT]手持ち [ZR]図鑑 [Y]全回復";
+		if (pkt->trainingPickActive != 0) {
+			helpText = "十字キーで育てるポケモンを選び、[A]で育成画面を開きます（画面内は[ZR]/[ZL]能力⇄わざ・[START]図鑑）";
+			footerSpec = "[十字]ポケモン選択 [A]育成開始 [L/R]手持ち/チーム [B]メニューへ";
+		} else {
+			helpText = sPrepHints[sub];
+			footerSpec = "[▲/▼]移動 [A]決定 [B]トップへ [L/R]切替 [SELECT]手持ち [ZR]図鑑 [Y]全回復";
+		}
 	} else if (pageMode == POKE_HOME_PAGE_OTHER) {
 		static const char* const sOtherHints[POKE_HOME_OTHER_COUNT] = {
 			"各施設の制覇ランク・通算の勝率・連勝のきろくを見ます",
@@ -20722,6 +20745,11 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
  *   Returns cleanly on canvas allocation failure; hides passive section for Eggs
  *   and uses Japanese fallback text when ability description data is missing.
  */
+static const char* LookupAbilityDescWithMode(
+	const struct PoketopiaAssetStore* store,
+	uint16_t abId,
+	uint8_t balanceModeMask);
+
 static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
 		ext->canvas = mImageCreate(POKE_EXT_OUT_WIDTH, POKE_EXT_OUT_HEIGHT, mCOLOR_NATIVE);
@@ -20744,7 +20772,6 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 	const struct PoketopiaNameTable* spTable = store ? &store->speciesNames : NULL;
 	const struct PoketopiaNameTable* itTable = store ? &store->itemNames : NULL;
 	const struct PoketopiaNameTable* abTable = store ? &store->abilityNames : NULL;
-	const struct PoketopiaNameTable* abDescTable = store ? &store->abilityDescs : NULL;
 	const struct PoketopiaNameTable* mvTable = store ? &store->moveNames : NULL;
 
 	uint8_t page = (pkt->page < 2u) ? pkt->page : 0u;
@@ -20956,9 +20983,10 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, "隠れ特性", 668, 66, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 
-		const char* abDesc = (abDescTable && pkt->abilityId < abDescTable->capacity && abDescTable->entries[pkt->abilityId])
-			? abDescTable->entries[pkt->abilityId]
-			: "特性の詳細説明データがありません。";
+		const char* abDesc = LookupAbilityDescWithMode(store, pkt->abilityId, pkt->balanceModeMask);
+		if (!abDesc) {
+			abDesc = "特性の詳細説明データがありません。";
+		}
 		if (pkt->passiveAbility != 0u && !isEgg) {
 			// Split the 92px Ability Card into normal 1-line desc + divider + cobalt passive row + 1-line desc.
 			DrawLabelFit(&painter, 7, 6, 432, 0xFF1E293Bu, abDesc, 266, 90, mALIGN_LEFT | mALIGN_VCENTER);
@@ -20980,9 +21008,10 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 				DrawLabelBoldFit(ext, &painter, 7, 5, 76, 0xFFFFFFFFu, progBuf, 657, 112, mALIGN_HCENTER | mALIGN_VCENTER);
 			}
 
-			const char* pasDesc = (abDescTable && pkt->passiveAbility < abDescTable->capacity && abDescTable->entries[pkt->passiveAbility])
-				? abDescTable->entries[pkt->passiveAbility]
-				: "パッシブ特性の説明データがありません。";
+			const char* pasDesc = LookupAbilityDescWithMode(store, pkt->passiveAbility, pkt->balanceModeMask);
+			if (!pasDesc) {
+				pasDesc = "パッシブ特性の説明データがありません。";
+			}
 			DrawLabelFit(&painter, 7, 6, 432, 0xFF334155u, pasDesc, 266, 131, mALIGN_LEFT | mALIGN_VCENTER);
 		} else {
 			struct DetailLayoutLine abLines[3];
@@ -22711,11 +22740,24 @@ static uint32_t PokedexCategoryBg(uint8_t cat) {
 	return 0xFF475569u;
 }
 
-static const char* PokedexLookupAbilityDesc(const struct PoketopiaAssetStore* store, uint16_t abId) {
+static const char* LookupAbilityDescWithMode(
+	const struct PoketopiaAssetStore* store,
+	uint16_t abId,
+	uint8_t balanceModeMask) {
+	if (abId == 137u /* ABILITY_TOXIC_BOOST */ && (balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u) {
+		return "どく・もうどく状態のとき、物理技の威力が2倍になる。（Champions）";
+	}
 	if (!store || abId == 0u || abId >= store->abilityDescs.capacity) {
 		return NULL;
 	}
 	return store->abilityDescs.entries[abId];
+}
+
+static const char* PokedexLookupAbilityDesc(
+	const struct PoketopiaAssetStore* store,
+	uint16_t abId,
+	uint8_t balanceModeMask) {
+	return LookupAbilityDescWithMode(store, abId, balanceModeMask);
 }
 
 /*
@@ -23119,11 +23161,13 @@ static void RenderPokedexOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabel(&painter, 6, sel ? 0xFFD1FAE5u : 0xFF64748Bu, noBuf, 50, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
-		/* Species Name */
+		/* Species Name (expand into badge slot when no origin/balance pill is drawn) */
+		bool hasRowBadge = ((row->rowFlags & (POKE_DEX_ROW_ORIGIN_MON | POKE_DEX_ROW_BALANCE_MOD)) != 0u);
+		int nameMaxW = hasRowBadge ? 96 : 126;
 		char spBuf[32];
 		const char* spName = LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
 			row->species, spBuf, sizeof(spBuf), "MON");
-		DrawLabelBoldFit(ext, &painter, 8, 6, 96, nameFg, spName, 81, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, nameMaxW, nameFg, spName, 81, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
 
 		/* Origin-mon pin (TRAINING_JUMP) or Balance-mod indicator */
 		if ((row->rowFlags & POKE_DEX_ROW_ORIGIN_MON) != 0u) {
@@ -23390,7 +23434,7 @@ static void RenderPokedexOverlay(struct GBAPoketopiaExt* ext) {
 			}
 			DrawLabelBoldFit(ext, &painter, pasOn ? 8 : 9, 6, 166, changed ? 0xFF0E7A55u : 0xFF161A22u, abLine, 530, ay + 11, mALIGN_LEFT | mALIGN_VCENTER);
 
-			const char* abDesc = PokedexLookupAbilityDesc(store, effAb);
+			const char* abDesc = PokedexLookupAbilityDesc(store, effAb, pkt->balanceModeMask);
 			if (abDesc && abDesc[0]) {
 				if (pasOn) {
 					char fitDesc[160];
@@ -23440,7 +23484,7 @@ static void RenderPokedexOverlay(struct GBAPoketopiaExt* ext) {
 				: "なし";
 			DrawLabelBoldFit(ext, &painter, 10, 7, 202, 0xFFFFFFFFu, pasName, 492, 340, mALIGN_LEFT | mALIGN_VCENTER);
 
-			const char* pasDesc = PokedexLookupAbilityDesc(store, pkt->passiveAbility);
+			const char* pasDesc = PokedexLookupAbilityDesc(store, pkt->passiveAbility, pkt->balanceModeMask);
 			if (pasDesc && pasDesc[0]) {
 				struct DetailLayoutLine pLines[3];
 				int pCnt = 0;
@@ -23589,10 +23633,22 @@ static void RenderPokedexOverlay(struct GBAPoketopiaExt* ext) {
 			}
 		}
 
-		DrawLabelBold(ext, &painter, 8, 0xFF5B21B6u, "フォルム一覧（[X]/[A]で切替）", 494, 206, mALIGN_LEFT | mALIGN_VCENTER);
+		unsigned formTotal = (pkt->tab.evoForms.formListTotal > 0u)
+			? (unsigned) pkt->tab.evoForms.formListTotal
+			: (unsigned) pkt->tab.evoForms.formListCount;
+		unsigned formScroll = (unsigned) pkt->tab.evoForms.formListScroll;
+		char formHdr[64];
+		if (formTotal > 8u) {
+			unsigned curPage = (formScroll / 8u) + 1u;
+			unsigned totalPages = (formTotal + 7u) / 8u;
+			snprintf(formHdr, sizeof(formHdr), "フォルム一覧 (%u/%u頁 [左右])", curPage, totalPages);
+		} else {
+			snprintf(formHdr, sizeof(formHdr), "フォルム一覧（[X]/[A]で切替）");
+		}
+		DrawLabelBoldFit(ext, &painter, 8, 6, 208, 0xFF5B21B6u, formHdr, 494, 206, mALIGN_LEFT | mALIGN_VCENTER);
 		for (unsigned f = 0; f < pkt->tab.evoForms.formListCount && f < POKE_DEX_FORMS_MAX; ++f) {
 			const struct PoketopiaPokedexFormEntry* fm = &pkt->tab.evoForms.forms[f];
-			unsigned cursorIdx = (unsigned) pkt->tab.evoForms.evoCount + f;
+			unsigned cursorIdx = (unsigned) pkt->tab.evoForms.evoCount + formScroll + f;
 			bool sel = (detailFocused && pkt->tab.evoForms.detailCursor == cursorIdx);
 			bool act = ((fm->formFlags & POKE_DEX_FORM_FLAG_ACTIVE) != 0u);
 			int fy = 218 + (int) f * 23;
@@ -23647,8 +23703,8 @@ static void RenderPokedexOverlay(struct GBAPoketopiaExt* ext) {
 		FormatCostQuarter(pkt->ruleCosts[4], cTera, sizeof(cTera));
 		FormatCostQuarter(pkt->ruleCosts[5], cNone, sizeof(cNone));
 		snprintf(stripText, sizeof(stripText),
-			"ギミック別(%s)  全:%s  メガ:%s  Z:%s  ダイマ:%s  テラス:%s  無:%s",
-			PokedexRuleAxisLabel(pkt->rankRuleAxis), cAll, cMega, cZ, cMax, cTera, cNone);
+			"ギミック別(%s)  無:%s  メガ:%s  Z:%s  ダイマ:%s  テラス:%s  全:%s",
+			PokedexRuleAxisLabel(pkt->rankRuleAxis), cNone, cMega, cZ, cMax, cTera, cAll);
 	}
 	DrawLabelFit(&painter, 7, 6, 426, 0xFFE2E8F0u, stripText, 276, 425, mALIGN_LEFT | mALIGN_VCENTER);
 
@@ -23662,6 +23718,8 @@ static void RenderPokedexOverlay(struct GBAPoketopiaExt* ext) {
 			footer = "[上下]技選択 [左右]頁 [A]技詳細(Z/ダイマ) [ZR]技絞込 [L/R]タブ [B]一覧へ";
 		} else if (pkt->mode == POKE_DEX_MODE_BATTLE_RESTRICTED) {
 			footer = "[上下]項目選択 [A]姿切替 [L/R]タブ [X]自軍姿 [B]一覧へ";
+		} else if (pkt->tab.evoForms.formListTotal > 8u) {
+			footer = "[上下]選択 [左右]姿頁 [A]移動/切替 [L/R]タブ [X]姿 [Y]ルール [ZL]ギミック [B]一覧へ";
 		} else {
 			footer = "[上下]項目選択 [A]移動/切替 [L/R]タブ [X]姿 [Y]ルール [ZL]ギミック [B]一覧へ";
 		}

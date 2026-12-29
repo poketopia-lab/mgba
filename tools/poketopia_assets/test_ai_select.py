@@ -1495,26 +1495,32 @@ def main() -> int:
     r37_sw_00 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
         self_mons=self_ledian_swarm, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x00,
+        opp_passive_mask=0x80,
     )
     r37_sw_20 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
         self_mons=self_ledian_swarm, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x20,
+        opp_passive_mask=0x80,
     )
     r37_if_00 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
         self_mons=self_ledian_ifist, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x00,
+        opp_passive_mask=0x80,
     )
     r37_if_20 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
         self_mons=self_ledian_ifist, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x20,
+        opp_passive_mask=0x80,
     )
     r37_if_0f = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
         self_mons=self_ledian_ifist, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x0F,
+        opp_passive_mask=0x80,
     )
     r37_if_2f = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
         self_mons=self_ledian_ifist, opp_mons=opp_ledian_target, no_overrides=True, balance_mask=0x2F,
+        opp_passive_mask=0x80,
     )
     # Roster selection jump: Swarm Ledian (2-atk) overtakes similar-stat filler under 0x20.
     self_ledian_roster = [
@@ -1902,10 +1908,12 @@ def main() -> int:
     r44a_alt_00 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
         self_mons=self_altaria_solo, opp_mons=opp_altaria_neutral, no_overrides=True, balance_mask=0x00,
+        opp_passive_mask=0x80,
     )
     r44a_alt_20 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
         self_mons=self_altaria_solo, opp_mons=opp_altaria_neutral, no_overrides=True, balance_mask=0x20,
+        opp_passive_mask=0x80,
     )
     # Verify Tempest Veil's TYPE_GROUND immunity independently of Altaria's Flying typing via SpreadImmune + Ground foe.
     self_tv_static = [
@@ -2132,10 +2140,12 @@ def main() -> int:
         r_off = run_scenario(
             cli_bin, assets_dir, env, fmt="singles", pick=1,
             self_mons=[mon], opp_mons=opp_c47_neutral, no_overrides=True, balance_mask=0x00,
+            opp_passive_mask=0x80,
         )
         r_on = run_scenario(
             cli_bin, assets_dir, env, fmt="singles", pick=1,
             self_mons=[mon], opp_mons=opp_c47_neutral, no_overrides=True, balance_mask=0x20,
+            opp_passive_mask=0x80,
         )
         ok_one = (
             r_on["topSelfPlans"][0]["lead"] > r_off["topSelfPlans"][0]["lead"]
@@ -2274,6 +2284,7 @@ def main() -> int:
         m: run_scenario(
             cli_bin, assets_dir, env, fmt="singles", pick=1,
             self_mons=self_s48_parasect, opp_mons=opp_s48_neutral, no_overrides=True, balance_mask=m,
+            opp_passive_mask=0x80,
         )["topSelfPlans"][0]["final"]
         for m in (0x00, 0x0F, 0x20, 0x2F)
     }
@@ -2281,6 +2292,7 @@ def main() -> int:
         m: run_scenario(
             cli_bin, assets_dir, env, fmt="singles", pick=1,
             self_mons=self_s48_farfetchd, opp_mons=opp_s48_neutral, no_overrides=True, balance_mask=m,
+            opp_passive_mask=0x80,
         )["topSelfPlans"][0]["final"]
         for m in (0x00, 0x0F, 0x20, 0x2F)
     }
@@ -2288,6 +2300,7 @@ def main() -> int:
         m: run_scenario(
             cli_bin, assets_dir, env, fmt="singles", pick=1,
             self_mons=self_s48_pachirisu, opp_mons=opp_s48_dragon, no_overrides=True, balance_mask=m,
+            opp_passive_mask=0x80,
         )["topSelfPlans"][0]["final"]
         for m in (0x00, 0x0F, 0x20, 0x2F)
     }

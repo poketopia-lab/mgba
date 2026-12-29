@@ -1559,13 +1559,16 @@ struct PoketopiaHomePacket {
 	uint8_t questFeaturedState;
 	uint8_t pageMode;
 	uint8_t subCursor;
-	uint8_t reserved[251];
+	uint8_t trainingPickActive;
+	uint8_t trainingPickCursor;
+	uint8_t reserved[249];
 };
 
 static_assert(sizeof(struct PoketopiaHomeMonSlot) == 12, "PoketopiaHomeMonSlot ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaHomePacket) == 464, "PoketopiaHomePacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaHomePacket, pageMode) == 0x0D3, "HPTC pageMode offset must match ROM (0x0D3)");
 static_assert(offsetof(struct PoketopiaHomePacket, subCursor) == 0x0D4, "HPTC subCursor offset must match ROM (0x0D4)");
+static_assert(offsetof(struct PoketopiaHomePacket, trainingPickActive) == 0x0D5, "HPTC trainingPickActive offset must match ROM (0x0D5)");
 
 enum PoketopiaBoxPane {
 	POKE_BOX_PANE_BOX   = 0,
@@ -2309,10 +2312,11 @@ union PoketopiaPokedexTabPayload {
 		uint8_t evoCount;
 		uint8_t detailCursor;
 		uint8_t formListCount;
-		uint8_t padHdr;
+		uint8_t formListScroll;
 		struct PoketopiaPokedexEvoEntry evos[POKE_DEX_EVOS_MAX];
 		struct PoketopiaPokedexFormEntry forms[POKE_DEX_FORMS_MAX];
-		uint8_t pad[4];
+		uint8_t formListTotal;
+		uint8_t pad[3];
 	} evoForms;
 };
 
