@@ -1203,6 +1203,162 @@ def verify_belief(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
     except Exception as exc:
         check("6. Weights loader and defaults", False, str(exc))
 
+    # 7 & 8. C API regressions: unloaded non-NULL bdb safety & missing Layer 3 species fallback
+    try:
+        pikachu = sp["SPECIES_PIKACHU"]
+        bulbasaur = sp["SPECIES_BULBASAUR"]
+        static_ab = ab["ABILITY_STATIC"]
+        lightning_ab = ab["ABILITY_LIGHTNING_ROD"]
+        tbolt = mv["MOVE_THUNDERBOLT"]
+        protect = mv["MOVE_PROTECT"]
+        t_elec = ty["TYPE_ELECTRIC"]
+
+        reg_src = f"""
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char** argv) {{
+    if (argc < 3) return 2;
+    const char* fullAssets = argv[1];
+    const char* minimalAssets = argv[2];
+
+    /* Regression 7: unloaded zero-initialized bdb must not NULL-deref on SessionObserve. */
+    struct PoketopiaAiBattleDatabase unloaded;
+    memset(&unloaded, 0, sizeof(unloaded));
+    struct PoketopiaAiBattleInitReq req;
+    memset(&req, 0, sizeof(req));
+    req.format = POKE_AI_FORMAT_DOUBLES;
+    req.actingSide = 1u;
+    req.oppCount = 1u;
+    req.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    req.oppSpecies[0] = {pikachu}u;
+    req.oppLevel[0] = 50u;
+    req.oppType1[0] = {t_elec}u;
+    req.oppType2[0] = {t_elec}u;
+
+    struct PoketopiaAiBattleSession sess;
+    PoketopiaAiBattleSessionInit(&sess, &unloaded, &req);
+    int unloaded_db_null = (sess.db == NULL);
+
+    struct PoketopiaAiBattleObsEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.eventSeq = 1u;
+    ev.eventType = POKE_AIB_EVT_MOVE_USED;
+    ev.battler = 0u;
+    ev.partySlot = 0u;
+    ev.arg0 = {protect}u;
+    PoketopiaAiBattleSessionObserve(&sess, &ev);
+
+    ev.eventSeq = 2u;
+    ev.eventType = POKE_AIB_EVT_ABILITY_REVEALED;
+    ev.arg0 = {static_ab}u;
+    PoketopiaAiBattleSessionObserve(&sess, &ev);
+
+    uint32_t rng = 7u;
+    struct PoketopiaSimOppMon sampled[POKE_AIB_MAX_PARTY];
+    PoketopiaAiBattleBuildDeterminizedSample(&sess, &unloaded, &rng, sampled);
+
+    int unloaded_sum = 0;
+    for (uint8_t i = 0; i < sess.opp[0].hypCount; ++i) {{
+        unloaded_sum += sess.opp[0].hyps[i].posteriorPermille;
+    }}
+    int reg7_ok = unloaded_db_null
+        && sess.opp[0].hypCount >= 1u
+        && unloaded_sum == 1000
+        && sampled[0].species == {pikachu}u
+        && sampled[0].ability == {static_ab}u
+        && sampled[0].moves[0] == {protect}u;
+
+    /* Regression 8: species missing from Layer 1/2/3 still gets 1 hypothesis summing to 1000. */
+    struct PoketopiaAiDatabase baseDb;
+    if (!PoketopiaAiDbInit(&baseDb, fullAssets, true)) return 3;
+    struct PoketopiaAiBattleDatabase minDb;
+    if (!PoketopiaAiBattleDbInit(&minDb, &baseDb, minimalAssets)) {{
+        PoketopiaAiDbDeinit(&baseDb);
+        return 4;
+    }}
+    struct PoketopiaAiBattleSession sess2;
+    PoketopiaAiBattleSessionInit(&sess2, &minDb, &req);
+    int miss_sum = 0;
+    for (uint8_t i = 0; i < sess2.opp[0].hypCount; ++i) {{
+        miss_sum += sess2.opp[0].hyps[i].posteriorPermille;
+    }}
+    uint16_t miss_ab = sess2.opp[0].hypCount > 0 ? sess2.opp[0].hyps[0].ability : 0u;
+    int reg8_ok = sess2.opp[0].hypCount == 1u
+        && miss_sum == 1000
+        && (miss_ab == {static_ab}u || miss_ab == {lightning_ab}u)
+        && sess2.opp[0].hyps[0].moves[0] == 0u;
+
+    PoketopiaAiBattleDbDeinit(&minDb);
+    PoketopiaAiDbDeinit(&baseDb);
+
+    printf("{{\\"reg7\\":%s,\\"unloadedDbNull\\":%d,\\"unloadedHyps\\":%u,\\"unloadedSum\\":%d,"
+           "\\"reg8\\":%s,\\"missHyps\\":%u,\\"missSum\\":%d,\\"missAb\\":%u}}\\n",
+           reg7_ok ? "true" : "false", unloaded_db_null, sess.opp[0].hypCount, unloaded_sum,
+           reg8_ok ? "true" : "false", sess2.opp[0].hypCount, miss_sum, miss_ab);
+    return (reg7_ok && reg8_ok) ? 0 : 1;
+}}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            reg_c = td_path / "reg_belief.c"
+            reg_bin = td_path / "reg_belief"
+            min_assets = td_path / "min_assets"
+            min_assets.mkdir()
+            # Minimal Layer 3 containing only Bulbasaur (no Pikachu, no Layer 1/2 files).
+            (min_assets / "ai_battle_species_builds.tsv").write_text(
+                f"{SPECIES_BUILDS_HEADER}\n"
+                f"{bulbasaur}\t2\t{ab['ABILITY_OVERGROW']}\t0\t11\t{tbolt}\t{protect}\t0\t0\t{tbolt},{protect}\n",
+                encoding="utf-8",
+            )
+            reg_c.write_text(reg_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(reg_c),
+                    "-o", str(reg_bin),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("7. Compile unloaded-DB & missing-Layer-3 regression harness", False, comp.stderr)
+            else:
+                run_reg = subprocess.run(
+                    [str(reg_bin), str(assets_dir), str(min_assets)],
+                    text=True, capture_output=True, check=False,
+                )
+                if run_reg.stdout.strip().startswith("{"):
+                    rdata = json.loads(run_reg.stdout)
+                    check(
+                        "7. Unloaded non-NULL bdb sets sess->db=NULL and safely handles SessionObserve",
+                        bool(rdata["reg7"]),
+                        f"rc={run_reg.returncode} db_null={rdata['unloadedDbNull']} "
+                        f"hyps={rdata['unloadedHyps']} sum={rdata['unloadedSum']}",
+                    )
+                    check(
+                        "8. Species missing from Layer 1/2/3 gets defensive hypothesis (hypCount=1, sum=1000)",
+                        bool(rdata["reg8"]),
+                        f"rc={run_reg.returncode} hyps={rdata['missHyps']} "
+                        f"sum={rdata['missSum']} ability={rdata['missAb']}",
+                    )
+                else:
+                    check(
+                        "7. Unloaded non-NULL bdb safety (no crash/NULL deref)",
+                        False,
+                        f"rc={run_reg.returncode} stdout={run_reg.stdout!r} stderr={run_reg.stderr!r}",
+                    )
+                    check(
+                        "8. Missing Layer 3 species fallback",
+                        False,
+                        "blocked by regression harness crash",
+                    )
+    except Exception as exc:
+        check("7/8. Unloaded-DB and missing-Layer-3 regressions", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 

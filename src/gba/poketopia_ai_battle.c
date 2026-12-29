@@ -1014,7 +1014,8 @@ static const struct PoketopiaAiSpeciesBuildEntry* LookupSpeciesBuild(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	uint16_t species,
 	uint8_t format) {
-	if (!bdb || species == 0u || species >= POKE_AI_MAX_SPECIES_CAP) {
+	if (!bdb || !bdb->loaded || !bdb->buildIdxSingles || !bdb->buildIdxDoubles
+			|| species == 0u || species >= POKE_AI_MAX_SPECIES_CAP) {
 		return NULL;
 	}
 	int32_t idx = (format == POKE_AI_FORMAT_DOUBLES)
@@ -1464,7 +1465,6 @@ void PoketopiaAiBattleSessionInit(
 		return;
 	}
 	memset(sess, 0, sizeof(*sess));
-	sess->db = bdb;
 	if (!req) {
 		return;
 	}
@@ -1502,6 +1502,7 @@ void PoketopiaAiBattleSessionInit(
 	if (!bdb || !bdb->loaded) {
 		return;
 	}
+	sess->db = bdb;
 
 	/* Pass 1: Layer 2 base ARCHETYPE, Layer 1 NPC sets, and Layer 3 baseline per slot. */
 	for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
@@ -1566,14 +1567,6 @@ void PoketopiaAiBattleSessionInit(
 			c.rawWeight = (candCounts[i] == 0u) ? 1000u : 150u;
 			memcpy(c.moves, build->moves, sizeof(c.moves));
 			AddOrMergeCandidate(candPools[i], &candCounts[i], &c);
-		} else if (candCounts[i] == 0u && bdb->baseDb && bdb->baseDb->species && bdb->baseDb->species[sp].valid) {
-			/* Defensive minimal entry when Layer 3 row is unexpectedly missing. */
-			struct HypothesisCandidate c;
-			memset(&c, 0, sizeof(c));
-			c.ability = ResolveFallbackAbility(bdb, NULL, sp);
-			c.sourcePriority = POKE_AIB_SRC_LAYER3;
-			c.rawWeight = 1000u;
-			AddOrMergeCandidate(candPools[i], &candCounts[i], &c);
 		}
 	}
 
@@ -1628,7 +1621,17 @@ void PoketopiaAiBattleSessionInit(
 	/* Pass 3: Sort, keep top POKE_AIB_MAX_HYPOTHESES, and normalize to exact 1000. */
 	for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
 		struct PoketopiaAiOppBeliefSlot* slot = &sess->opp[i];
-		if (slot->species == 0u || candCounts[i] == 0u) {
+		if (slot->species == 0u) {
+			continue;
+		}
+		if (candCounts[i] == 0u) {
+			/* Guarantee >= 1 valid hypothesis even when Layer 1/2/3 all lack this species. */
+			struct PoketopiaAiSetHypothesis* h = &slot->hyps[0];
+			memset(h, 0, sizeof(*h));
+			h->ability = ResolveFallbackAbility(bdb, NULL, slot->species);
+			h->priorScore = 1000u;
+			h->posteriorPermille = 1000u;
+			slot->hypCount = 1u;
 			continue;
 		}
 		qsort(candPools[i], (size_t) candCounts[i], sizeof(candPools[i][0]), CompareCandidatesDesc);
