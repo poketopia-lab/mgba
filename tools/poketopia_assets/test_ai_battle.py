@@ -4399,6 +4399,327 @@ def verify_ga(mgba_root: Path, assets_dir: Path) -> int:
             )
             check("ga_log_json_schema", meta_ok, f"best={gen0.get('best_fitness')} base={gen0.get('baseline_fitness')}")
 
+    # --- Fix Round 1 Regressions (I1-I5) ---
+
+    # I1, I2, I3, I4: Direct C11 tests covering simulator trace 'executed', PoketopiaSimApplySwitchIn,
+    # and the exact shared poketopia_battle_cli.c event/switch-in helpers.
+    fix_r1_src = r"""
+#define _POSIX_C_SOURCE 200809L
+#define POKE_BATTLE_CLI_UNIT_TEST 1
+#include "poketopia_battle_cli.c"
+#include <stdio.h>
+#include <stdlib.h>
+
+static void InitBasicMon(struct PoketopiaSimMon* m, uint16_t sp, uint16_t ab, uint16_t item,
+    uint16_t m0, uint16_t m1, uint16_t hp, uint16_t maxHp, uint16_t spe,
+    uint8_t t1, uint8_t t2, uint8_t tera, uint8_t gmask) {
+    memset(m, 0, sizeof(*m));
+    m->species = sp; m->baseSpecies = sp; m->ability = ab; m->item = item;
+    m->moves[0] = m0; m->moves[1] = m1;
+    m->pp[0] = m0 ? 10u : 0u; m->pp[1] = m1 ? 10u : 0u;
+    m->level = 50u; m->curHp = hp; m->maxHp = maxHp; m->baseMaxHp = maxHp;
+    m->stats[0] = 100u; m->stats[1] = 100u; m->stats[2] = 100u; m->stats[3] = 100u; m->stats[4] = spe;
+    m->type1 = t1; m->type2 = t2; m->baseType1 = t1; m->baseType2 = t2;
+    m->teraType = tera; m->canGimmickMask = gmask; m->dynamaxLevel = 10u;
+    m->fainted = (hp == 0u) ? 1u : 0u;
+}
+
+static void InitSessPair(const struct PoketopiaAiBattleDatabase* bdb,
+    const struct PoketopiaSimState* sim, uint8_t format,
+    struct PoketopiaAiBattleSession* sessA, struct PoketopiaAiBattleSession* sessB) {
+    struct PoketopiaAiBattleInitReq ra, rb;
+    memset(&ra, 0, sizeof(ra)); memset(&rb, 0, sizeof(rb));
+    ra.format = format; ra.actingSide = 0u; ra.allowedGimmickMask = POKE_AI_GIMMICK_ALL; ra.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    rb.format = format; rb.actingSide = 1u; rb.allowedGimmickMask = POKE_AI_GIMMICK_ALL; rb.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    ra.oppCount = sim->partyCount[1]; ra.selfCount = sim->partyCount[0];
+    rb.oppCount = sim->partyCount[0]; rb.selfCount = sim->partyCount[1];
+    for (uint8_t i = 0; i < sim->partyCount[1]; ++i) {
+        ra.oppSpecies[i] = sim->party[1][i].species; ra.oppLevel[i] = 50u;
+        ra.oppType1[i] = sim->party[1][i].type1; ra.oppType2[i] = sim->party[1][i].type2;
+        ra.oppRevealPolicy[i] = POKE_AI_POLICY_PUBLIC;
+    }
+    for (uint8_t i = 0; i < sim->partyCount[0]; ++i) {
+        rb.oppSpecies[i] = sim->party[0][i].species; rb.oppLevel[i] = 50u;
+        rb.oppType1[i] = sim->party[0][i].type1; rb.oppType2[i] = sim->party[0][i].type2;
+        rb.oppRevealPolicy[i] = POKE_AI_POLICY_PUBLIC;
+    }
+    PoketopiaAiBattleSessionInit(sessA, bdb, &ra);
+    PoketopiaAiBattleSessionInit(sessB, bdb, &rb);
+}
+
+int main(int argc, char** argv) {
+    if (argc < 3) return 2;
+    const char* mode = argv[1];
+    const char* assetsDir = argv[2];
+    struct PoketopiaAiDatabase baseDb;
+    if (!PoketopiaAiDbInit(&baseDb, assetsDir, true)) return 3;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, assetsDir)) return 4;
+
+    int rc = 0;
+    if (strcmp(mode, "i1_zmove_tera") == 0) {
+        /* Case A: real Z-Move sets POKE_AIB_GIMMICK_ZMOVE and must emit GIMMICK_USED(Z_MOVE). */
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_DOUBLES; sim.partyCount[0] = 2u; sim.partyCount[1] = 2u;
+        InitBasicMon(&sim.party[0][0], 727u, 22u, 358u, 394u, 282u, 200u, 200u, 100u, 11u, 18u, 11u, POKE_AIB_GIMMICK_ZMOVE);
+        InitBasicMon(&sim.party[0][1], 1379u, 281u, 0u, 585u, 247u, 150u, 150u, 150u, 19u, 8u, 19u, POKE_AIB_GIMMICK_TERA);
+        InitBasicMon(&sim.party[1][0], 485u, 18u, 0u, 53u, 430u, 200u, 200u, 90u, 11u, 9u, 11u, POKE_AIB_GIMMICK_TERA);
+        InitBasicMon(&sim.party[1][1], 591u, 144u, 0u, 188u, 182u, 200u, 200u, 50u, 13u, 4u, 13u, POKE_AIB_GIMMICK_TERA);
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[0][1] = 1u; sim.activeIdx[1][0] = 0u; sim.activeIdx[1][1] = 1u;
+        struct PoketopiaAiBattleSession sA, sB; InitSessPair(&bdb, &sim, POKE_AI_FORMAT_DOUBLES, &sA, &sB);
+        uint8_t preIdx[2][2] = {{0u, 1u}, {0u, 1u}};
+        uint16_t prevItem[2][6] = {{0}}; uint8_t prevG[2][6] = {{0}}, prevF[2][6] = {{0}}, prevGU[2] = {0, 0};
+        struct PoketopiaSimJointAction ja; memset(&ja, 0, sizeof(ja));
+        ja.actions[0][0].actionType = POKE_SIM_ACT_MOVE; ja.actions[0][0].gimmickReq = POKE_AIB_ROM_GIMMICK_Z_MOVE;
+        ja.actions[0][1].actionType = POKE_SIM_ACT_MOVE; ja.actions[0][1].gimmickReq = POKE_AIB_ROM_GIMMICK_NONE;
+        struct PoketopiaSimStepTrace tr; memset(&tr, 0, sizeof(tr));
+        sim.gimmickUsedMask[0] = POKE_AIB_GIMMICK_ZMOVE;
+        uint32_t seq = 1u;
+        CliEmitTurnEvents(&bdb, &sim, &ja, &tr, preIdx, prevItem, prevG, prevF, prevGU, &sA, &sB, &seq);
+        if ((sB.opp[0].revealedGimmickMask & POKE_AIB_GIMMICK_ZMOVE) == 0u) {
+            fprintf(stderr, "I1A: Z-Move not revealed (mask=%u)\n", sB.opp[0].revealedGimmickMask);
+            rc = 11;
+        }
+        /* Case B: flank 0 requested Z_MOVE (blocked), flank 1 activated TERA -> NO bogus Z-Move reveal! */
+        InitSessPair(&bdb, &sim, POKE_AI_FORMAT_DOUBLES, &sA, &sB);
+        sim.gimmickUsedMask[0] = POKE_AIB_GIMMICK_TERA;
+        sim.party[0][1].activeGimmick = POKE_AIB_ROM_GIMMICK_TERA;
+        sim.party[0][1].teraType = 19u;
+        seq = 1u;
+        CliEmitTurnEvents(&bdb, &sim, &ja, &tr, preIdx, prevItem, prevG, prevF, prevGU, &sA, &sB, &seq);
+        if ((sB.opp[0].revealedGimmickMask & POKE_AIB_GIMMICK_ZMOVE) != 0u) {
+            fprintf(stderr, "I1B: Bogus Z-Move reveal on partner Tera (mask=%u)\n", sB.opp[0].revealedGimmickMask);
+            rc = 12;
+        }
+    } else if (strcmp(mode, "i2_unexecuted_move") == 0) {
+        /* Case A: simulator trace sets executed=0 for Fake-Out-flinched move and Taunted status move, executed=1 for Fake Out. */
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
+        InitBasicMon(&sim.party[0][0], 727u, 22u, 0u, 252u, 282u, 200u, 200u, 150u, 11u, 18u, 11u, 0u);
+        InitBasicMon(&sim.party[1][0], 485u, 18u, 0u, 53u, 182u, 200u, 200u, 90u, 11u, 9u, 11u, 0u);
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        struct PoketopiaSimJointAction ja; memset(&ja, 0, sizeof(ja));
+        ja.actions[0][0].actionType = POKE_SIM_ACT_MOVE; ja.actions[0][0].moveSlot = 0u; ja.actions[0][0].targetSide = 1u;
+        ja.actions[1][0].actionType = POKE_SIM_ACT_MOVE; ja.actions[1][0].moveSlot = 0u; ja.actions[1][0].targetSide = 0u;
+        struct PoketopiaSimStepTrace tr; memset(&tr, 0, sizeof(tr));
+        uint32_t rng = 7u;
+        if (!PoketopiaSimStepTurnTrace(&bdb, &sim, &ja, &rng, &tr)) return 20;
+        bool sawExecFakeOut = false, sawUnexecFlame = false;
+        for (uint8_t i = 0; i < tr.turnOrderCount; ++i) {
+            if (tr.turnOrder[i].side == 0u && tr.turnOrder[i].moveId == 252u && tr.turnOrder[i].executed) sawExecFakeOut = true;
+            if (tr.turnOrder[i].side == 1u && tr.turnOrder[i].moveId == 53u && !tr.turnOrder[i].executed) sawUnexecFlame = true;
+        }
+        if (!sawExecFakeOut || !sawUnexecFlame) {
+            fprintf(stderr, "I2A: executed flags wrong (fakeOut=%d unexecFlame=%d)\n", sawExecFakeOut, sawUnexecFlame);
+            rc = 21;
+        }
+        /* Case B: CLI event emitter must NOT leak unexecuted move into opponent belief. */
+        struct PoketopiaAiBattleSession sA, sB; InitSessPair(&bdb, &sim, POKE_AI_FORMAT_SINGLES, &sA, &sB);
+        uint8_t preIdx[2][2] = {{0u, 0xFFu}, {0u, 0xFFu}};
+        uint16_t prevItem[2][6] = {{0}}; uint8_t prevG[2][6] = {{0}}, prevF[2][6] = {{0}}, prevGU[2] = {0, 0};
+        uint32_t seq = 1u;
+        CliEmitTurnEvents(&bdb, &sim, &ja, &tr, preIdx, prevItem, prevG, prevF, prevGU, &sA, &sB, &seq);
+        if (sA.opp[0].revealedMoveCount != 0u) {
+            fprintf(stderr, "I2B: Leaked unexecuted opp move count=%u\n", sA.opp[0].revealedMoveCount);
+            rc = 22;
+        }
+        if (sB.opp[0].revealedMoveCount != 1u || sB.opp[0].revealedMoves[0] != 252u) {
+            fprintf(stderr, "I2C: Executed Fake Out missing (count=%u mv=%u)\n", sB.opp[0].revealedMoveCount, sB.opp[0].revealedMoves[0]);
+            rc = 23;
+        }
+    } else if (strcmp(mode, "i3_stellar_tera") == 0) {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
+        InitBasicMon(&sim.party[0][0], 1431u, 0u, 0u, 834u, 182u, 200u, 200u, 100u, 1u, 1u, 20u, POKE_AIB_GIMMICK_TERA);
+        InitBasicMon(&sim.party[1][0], 485u, 18u, 0u, 53u, 430u, 200u, 200u, 90u, 11u, 9u, 11u, 0u);
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        sim.party[0][0].activeGimmick = POKE_AIB_ROM_GIMMICK_TERA; /* type1 stays 1 (Normal), teraType=20 (Stellar) */
+        struct PoketopiaAiBattleSession sA, sB; InitSessPair(&bdb, &sim, POKE_AI_FORMAT_SINGLES, &sA, &sB);
+        struct PoketopiaSimJointAction ja; memset(&ja, 0, sizeof(ja));
+        struct PoketopiaSimStepTrace tr; memset(&tr, 0, sizeof(tr));
+        uint8_t preIdx[2][2] = {{0u, 0xFFu}, {0u, 0xFFu}};
+        uint16_t prevItem[2][6] = {{0}}; uint8_t prevG[2][6] = {{0}}, prevF[2][6] = {{0}}, prevGU[2] = {0, 0};
+        uint32_t seq = 1u;
+        CliEmitTurnEvents(&bdb, &sim, &ja, &tr, preIdx, prevItem, prevG, prevF, prevGU, &sA, &sB, &seq);
+        if (sB.opp[0].revealedTeraType != 20u) {
+            fprintf(stderr, "I3: Stellar revealedTeraType=%u (expected 20)\n", sB.opp[0].revealedTeraType);
+            rc = 31;
+        }
+    } else if (strcmp(mode, "i4_switch_in_effects") == 0) {
+        /* Part A: Turn-0 leads apply entry abilities (Intimidate + Drizzle) without hazard damage. */
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.partyCount[0] = 2u; sim.partyCount[1] = 2u;
+        InitBasicMon(&sim.party[0][0], 727u, 22u, 0u, 252u, 282u, 200u, 200u, 150u, 11u, 18u, 11u, 0u); /* Intimidate */
+        InitBasicMon(&sim.party[0][1], 485u, 18u, 0u, 53u, 430u, 200u, 200u, 90u, 11u, 9u, 11u, 0u);
+        InitBasicMon(&sim.party[1][0], 279u, 2u, 0u, 58u, 182u, 200u, 200u, 100u, 12u, 3u, 12u, 0u); /* Drizzle */
+        InitBasicMon(&sim.party[1][1], 6u, 66u, 0u, 53u, 182u, 80u, 200u, 120u, 11u, 3u, 11u, 0u);
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        sim.sideStealthRock[0] = 1u; sim.sideStealthRock[1] = 1u;
+        struct PoketopiaAiBattleSession sA, sB; InitSessPair(&bdb, &sim, POKE_AI_FORMAT_SINGLES, &sA, &sB);
+        uint32_t seq = 1u;
+        CliApplyLeadSwitchIns(&bdb, &sim, &sA, &sB, &seq);
+        if (sim.party[1][0].statStages[0] != -1 || sim.weather != POKE_SIM_WEATHER_RAIN
+                || sim.party[0][0].curHp != 200u || sim.party[1][0].curHp != 200u
+                || sB.opp[0].revealedAbility != 22u || sA.opp[0].revealedAbility != 2u) {
+            fprintf(stderr, "I4A: lead effects failed atkSt=%d wx=%u hp0=%u hp1=%u revA=%u revB=%u\n",
+                (int)sim.party[1][0].statStages[0], sim.weather,
+                sim.party[0][0].curHp, sim.party[1][0].curHp, sB.opp[0].revealedAbility, sA.opp[0].revealedAbility);
+            rc = 41;
+        }
+        /* Part B: Post-KO switch-in into Stealth Rock faints mon 1 (NO ability reveal!), brings mon 2 alive (SR dmg + Intimidate!). */
+        struct PoketopiaSimState sim2; memset(&sim2, 0, sizeof(sim2));
+        sim2.format = POKE_AI_FORMAT_SINGLES; sim2.partyCount[0] = 3u; sim2.partyCount[1] = 1u;
+        InitBasicMon(&sim2.party[0][0], 485u, 18u, 0u, 53u, 430u, 0u, 200u, 90u, 11u, 9u, 11u, 0u); /* Fainted */
+        InitBasicMon(&sim2.party[0][1], 6u, 22u, 0u, 53u, 182u, 80u, 200u, 120u, 11u, 3u, 11u, 0u); /* 4x SR = 100 dmg -> faints! */
+        InitBasicMon(&sim2.party[0][2], 727u, 22u, 0u, 252u, 282u, 200u, 200u, 100u, 11u, 18u, 11u, 0u); /* 2x SR = 50 dmg -> lives at 150! */
+        InitBasicMon(&sim2.party[1][0], 448u, 0u, 0u, 370u, 418u, 200u, 200u, 110u, 2u, 9u, 2u, 0u);
+        sim2.activeIdx[0][0] = 0u; sim2.activeIdx[1][0] = 0u;
+        sim2.sideStealthRock[0] = 1u;
+        struct PoketopiaAiBattleWeights w; PoketopiaAiBattleSetDefaultWeights(&w, POKE_AI_FORMAT_SINGLES);
+        InitSessPair(&bdb, &sim2, POKE_AI_FORMAT_SINGLES, &sA, &sB);
+        uint32_t maxMs = 0u; seq = 1u;
+        /* Direct API check: Charizard faints to SR and returns false without Intimidate drop. */
+        sim2.activeIdx[0][0] = 1u;
+        bool surv = PoketopiaSimApplySwitchIn(&bdb, &sim2, 0u, 0u, true);
+        if (surv || !sim2.party[0][1].fainted || sim2.party[1][0].statStages[0] != 0) {
+            fprintf(stderr, "I4B: PoketopiaSimApplySwitchIn hazard faint failed surv=%d f=%u stg=%d\n",
+                surv, sim2.party[0][1].fainted, (int)sim2.party[1][0].statStages[0]);
+            rc = 42;
+        }
+        /* Part C: Both bench mons (Charizard 4x SR, 80/200 HP) faint on entry -> CliHandlePostKoSwitches chains both,
+         * emits FAINTED, suppresses ABILITY_REVEALED on both, and leaves no Intimidate drop. */
+        sim2.party[0][1].curHp = 80u; sim2.party[0][1].fainted = 0u;
+        InitBasicMon(&sim2.party[0][2], 6u, 22u, 0u, 53u, 182u, 80u, 200u, 120u, 11u, 3u, 11u, 0u);
+        sim2.activeIdx[0][0] = 0u;
+        InitSessPair(&bdb, &sim2, POKE_AI_FORMAT_SINGLES, &sA, &sB);
+        CliHandlePostKoSwitches(&bdb, &sim2, &sA, &sB, &w, &w, POKE_AI_GIMMICK_ALL, 15u, 99u, &seq, &maxMs);
+        if (!sim2.party[0][1].fainted || !sim2.party[0][2].fainted
+                || !sB.opp[1].fainted || !sB.opp[2].fainted
+                || sB.opp[1].revealedAbility != 0u || sB.opp[2].revealedAbility != 0u
+                || sim2.activeIdx[0][0] != POKE_SIM_SLOT_NONE
+                || sim2.party[1][0].statStages[0] != 0) {
+            fprintf(stderr, "I4C: SR faint chain failed f=(%u,%u) oppF=(%u,%u) rev=(%u,%u) act=%u stg=%d\n",
+                sim2.party[0][1].fainted, sim2.party[0][2].fainted,
+                sB.opp[1].fainted, sB.opp[2].fainted,
+                sB.opp[1].revealedAbility, sB.opp[2].revealedAbility,
+                sim2.activeIdx[0][0], (int)sim2.party[1][0].statStages[0]);
+            rc = 43;
+        }
+        /* Part D: Living replacement (Incineroar 200 HP, 2x SR = 50 dmg) survives, fires Intimidate, and reveals ability. */
+        struct PoketopiaSimState sim3; memset(&sim3, 0, sizeof(sim3));
+        sim3.format = POKE_AI_FORMAT_SINGLES; sim3.partyCount[0] = 2u; sim3.partyCount[1] = 1u;
+        InitBasicMon(&sim3.party[0][0], 485u, 18u, 0u, 53u, 430u, 0u, 200u, 90u, 11u, 9u, 11u, 0u);
+        InitBasicMon(&sim3.party[0][1], 727u, 22u, 0u, 252u, 282u, 200u, 200u, 100u, 11u, 18u, 11u, 0u);
+        InitBasicMon(&sim3.party[1][0], 448u, 0u, 0u, 370u, 418u, 200u, 200u, 110u, 2u, 9u, 2u, 0u);
+        sim3.activeIdx[0][0] = 0u; sim3.activeIdx[1][0] = 0u;
+        sim3.sideStealthRock[0] = 1u;
+        InitSessPair(&bdb, &sim3, POKE_AI_FORMAT_SINGLES, &sA, &sB);
+        seq = 1u;
+        CliHandlePostKoSwitches(&bdb, &sim3, &sA, &sB, &w, &w, POKE_AI_GIMMICK_ALL, 15u, 99u, &seq, &maxMs);
+        if (sim3.activeIdx[0][0] != 1u || sim3.party[0][1].curHp != 150u
+                || sim3.party[1][0].statStages[0] != -1 || sB.opp[1].revealedAbility != 22u) {
+            fprintf(stderr, "I4D: living post-KO switch failed act=%u hp=%u stg=%d rev=%u\n",
+                sim3.activeIdx[0][0], sim3.party[0][1].curHp, (int)sim3.party[1][0].statStages[0],
+                sB.opp[1].revealedAbility);
+            rc = 44;
+        }
+    }
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return rc;
+}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "fix_r1_reg.c"
+            bpath = Path(td) / "fix_r1_reg"
+            cpath.write_text(fix_r1_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    f"-I{mgba_root / 'tools' / 'poketopia_assets'}",
+                    str(cpath),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects"):
+                    check(f"fix_r1_{label}", False, f"compile failed: {comp.stderr.splitlines()[0] if comp.stderr else comp.returncode}")
+            else:
+                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects"):
+                    run = subprocess.run([str(bpath), label, str(assets_dir)], text=True, capture_output=True, timeout=15, check=False)
+                    check(f"fix_r1_{label}", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("fix_r1_c_harness", False, str(exc))
+
+    # I5: Cross-generation stagnation must use baseline-relative margin (best - baseline).
+    with tempfile.TemporaryDirectory() as td:
+        orig_eval = ga.evaluate_population
+        try:
+            def make_fake_eval(seq: list[tuple[float, float]]):
+                call_idx = {"n": 0}
+                def _fake_eval(**kwargs):
+                    gen_i = call_idx["n"]
+                    call_idx["n"] += 1
+                    best_f, base_f = seq[gen_i]
+                    pop = kwargs["population"]
+                    eval_recs = []
+                    vs_base = []
+                    for idx in range(len(pop)):
+                        fit = best_f if idx == 1 else base_f
+                        rec = {
+                            "matches": 4, "winsA": 2, "winsB": 2, "draws": 0,
+                            "winRateA": 0.6 if idx == 1 else 0.5, "avgKoDiffA": 0.0,
+                            "avgTurns": 8.0, "avgSwitchesA": 0.5, "excessSwitchRateA": 0.0,
+                            "timeoutOrLoopRateA": 0.0, "maxTurnMsA": 1, "elapsedTotalMs": 1,
+                            "fitness": fit,
+                        }
+                        eval_recs.append(rec)
+                        vs_base.append(dict(rec))
+                    return eval_recs, vs_base, dict(eval_recs[0])
+                return _fake_eval
+
+            # Case A: raw fitness drops -25 due to harder seed/roster, but margin improves +20 -> +23.
+            ga.evaluate_population = make_fake_eval([(60.0, 40.0), (35.0, 12.0)])
+            out_a = Path(td) / "i5_shift"
+            ns_a = argparse.Namespace(
+                format="singles", generations=2, population=4, matches_per_eval=4,
+                seed=42, time_budget_ms=10, max_turns=30, assets=assets_dir,
+                out_dir=out_a, workers=1, cli=cli_bin, dry_run_smoke=False,
+            )
+            ga.run_ga(ns_a)
+            sum_a = json.loads((out_a / "singles_summary.json").read_text(encoding="utf-8"))
+            shift_ok = (
+                sum_a.get("stagnant_generations") == 0
+                and sum_a.get("best_generation") == 1
+                and abs(float(sum_a.get("best_margin_vs_baseline", -999.0)) - 23.0) < 1e-4
+                and sum_a.get("early_stopped") is False
+            )
+            check("fix_r1_i5_margin_ignores_seed_shift", shift_ok, f"summary={sum_a}")
+
+            # Case B: margin improves by < 0.5 for 3 consecutive generations -> early stops at gen 3 (4 gens completed).
+            ga.evaluate_population = make_fake_eval([(60.0, 40.0), (50.2, 30.0), (45.4, 25.0), (40.1, 20.0), (90.0, 10.0)])
+            out_b = Path(td) / "i5_stop"
+            ns_b = argparse.Namespace(
+                format="singles", generations=5, population=4, matches_per_eval=4,
+                seed=42, time_budget_ms=10, max_turns=30, assets=assets_dir,
+                out_dir=out_b, workers=1, cli=cli_bin, dry_run_smoke=False,
+            )
+            ga.run_ga(ns_b)
+            sum_b = json.loads((out_b / "singles_summary.json").read_text(encoding="utf-8"))
+            stop_ok = (
+                sum_b.get("early_stopped") is True
+                and sum_b.get("generations_completed") == 4
+                and sum_b.get("stagnant_generations") == 3
+            )
+            check("fix_r1_i5_margin_triggers_early_stop", stop_ok, f"summary={sum_b}")
+        finally:
+            ga.evaluate_population = orig_eval
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 

@@ -554,6 +554,7 @@ def run_ga(args: argparse.Namespace) -> int:
         population.append(perturb_weights(baseline, rng, sigma_frac=0.14))
 
     best_ever_fitness = float("-inf")
+    best_ever_margin = float("-inf")
     best_ever_weights = dict(baseline)
     best_generation = 0
     best_win_rate_vs_base = 0.0
@@ -589,18 +590,22 @@ def run_ga(args: argparse.Namespace) -> int:
         gen_best_stats = eval_records[best_idx]
         gen_best_vs_base = vs_base_records[best_idx]
         final_baseline_fitness = float(baseline_record["fitness"])
+        # Compare baseline-relative CRN margin across generations so rotating seeds/rosters do not skew stagnation.
+        gen_best_margin = gen_best_fit - final_baseline_fitness
 
         improved = False
         if gen == 0:
             best_ever_fitness = gen_best_fit
+            best_ever_margin = gen_best_margin
             best_ever_weights = dict(population[best_idx])
             best_generation = gen
             best_win_rate_vs_base = float(gen_best_vs_base["winRateA"])
             stagnant_count = 0
             improved = True
             write_weights_tsv(best_tsv_path, best_ever_weights, fmt_name, gen, best_ever_fitness, seed)
-        elif (gen_best_fit - best_ever_fitness) >= EARLY_STOP_MIN_DELTA:
+        elif (gen_best_margin - best_ever_margin) >= EARLY_STOP_MIN_DELTA:
             best_ever_fitness = gen_best_fit
+            best_ever_margin = gen_best_margin
             best_ever_weights = dict(population[best_idx])
             best_generation = gen
             best_win_rate_vs_base = float(gen_best_vs_base["winRateA"])
@@ -609,9 +614,10 @@ def run_ga(args: argparse.Namespace) -> int:
             write_weights_tsv(best_tsv_path, best_ever_weights, fmt_name, gen, best_ever_fitness, seed)
         else:
             stagnant_count += 1
-            # Keep the highest absolute weight vector seen even on sub-threshold bumps.
-            if gen_best_fit > best_ever_fitness:
+            # Keep the highest relative margin weight vector seen even on sub-threshold bumps.
+            if gen_best_margin > best_ever_margin:
                 best_ever_fitness = gen_best_fit
+                best_ever_margin = gen_best_margin
                 best_ever_weights = dict(population[best_idx])
                 best_generation = gen
                 best_win_rate_vs_base = float(gen_best_vs_base["winRateA"])
@@ -626,6 +632,8 @@ def run_ga(args: argparse.Namespace) -> int:
             "matches_per_eval": matches_per_eval,
             "best_fitness": round(gen_best_fit, 4),
             "baseline_fitness": round(final_baseline_fitness, 4),
+            "best_margin_vs_baseline": round(gen_best_margin, 4),
+            "best_ever_margin": round(best_ever_margin, 4),
             "best_win_rate_vs_baseline": round(float(gen_best_vs_base["winRateA"]), 4),
             "avg_ko_diff": round(float(gen_best_stats["avgKoDiffA"]), 4),
             "avg_turns": round(float(gen_best_stats["avgTurns"]), 4),
@@ -657,6 +665,7 @@ def run_ga(args: argparse.Namespace) -> int:
                 "generation": gen,
                 "best_fitness": gen_log["best_fitness"],
                 "baseline_fitness": gen_log["baseline_fitness"],
+                "best_margin_vs_baseline": gen_log["best_margin_vs_baseline"],
                 "best_win_rate_vs_baseline": gen_log["best_win_rate_vs_baseline"],
                 "avg_turns": gen_log["avg_turns"],
                 "excess_switch_rate": gen_log["excess_switch_rate"],
@@ -667,7 +676,8 @@ def run_ga(args: argparse.Namespace) -> int:
         )
         print(
             f"[{fmt_name}] gen={gen:02d} best={gen_log['best_fitness']:.2f} "
-            f"base={gen_log['baseline_fitness']:.2f} wr_vs_base={gen_log['best_win_rate_vs_baseline']:.3f} "
+            f"base={gen_log['baseline_fitness']:.2f} margin={gen_log['best_margin_vs_baseline']:+.2f} "
+            f"wr_vs_base={gen_log['best_win_rate_vs_baseline']:.3f} "
             f"turns={gen_log['avg_turns']:.2f} ex_sw={gen_log['excess_switch_rate']:.3f} "
             f"max_ms={gen_log['max_turn_ms']} elapsed={elapsed_gen_ms}ms"
         )
@@ -700,6 +710,8 @@ def run_ga(args: argparse.Namespace) -> int:
         "best_generation": best_generation,
         "best_fitness": round(best_ever_fitness, 4),
         "baseline_fitness_final": round(final_baseline_fitness, 4),
+        "best_margin_vs_baseline": round(best_ever_margin, 4),
+        "best_ever_margin": round(best_ever_margin, 4),
         "best_win_rate_vs_baseline": round(best_win_rate_vs_base, 4),
         "best_weights_tsv": str(best_tsv_path),
         "gen_history": gen_history,

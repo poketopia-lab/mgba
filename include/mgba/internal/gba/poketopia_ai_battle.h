@@ -670,6 +670,7 @@ struct PoketopiaSimTurnOrderEntry {
 	int8_t priority;
 	uint8_t actionType;
 	uint16_t moveId;
+	uint8_t executed; /* 1 when move passed flinch/status/KO/AV/Taunt/Disable/Choice checks. */
 };
 
 /* Diagnostic trace entry for one executed hit or blocked attempt. */
@@ -765,6 +766,29 @@ void PoketopiaSimCalcDamage(
 	uint16_t moveId,
 	uint8_t gimmickReq,
 	struct PoketopiaSimDamageResult* out);
+
+/*
+ * Applies switch-in Primal Reversion, optional entry hazards, and (if still
+ * alive) entry abilities (Intimidate, weather setters, terrain setters) for
+ * the active Pokemon at (side, flank).
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database (used for item/ability metadata; NULL-safe).
+ *   st: Mutable battle state updated in place.
+ *   side: Side index (0 or 1).
+ *   flank: Flank index (0 or 1).
+ *   applyHazards: When true, applies Stealth Rock/Spikes/Toxic Spikes/Sticky Web
+ *     before entry abilities; pass false for Turn-0 initial leads.
+ * Returns:
+ *   true if the active Pokemon survived switch-in (and ran entry abilities);
+ *   false if the slot is empty/fainted or fainted from entry hazards.
+ */
+bool PoketopiaSimApplySwitchIn(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank,
+	bool applyHazards);
 
 /*
  * Advances battle state *st by one complete turn (switches, gimmick activation,

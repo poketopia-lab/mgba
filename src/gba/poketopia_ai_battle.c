@@ -3533,20 +3533,21 @@ static bool SimCanUseZMove(
 	return (SimGetItemFlags(bdb, mon->item) & POKE_AI_IFLAG_Z_CRYSTAL) != 0u;
 }
 
-static void SimApplySwitchInEffects(
+static bool SimApplySwitchInEffectsCore(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	struct PoketopiaSimState* st,
 	uint8_t side,
-	uint8_t flank) {
+	uint8_t flank,
+	bool applyHazards) {
 	struct PoketopiaSimMon* mon = SimGetActiveMonMut(st, side, flank);
 	if (!mon) {
-		return;
+		return false;
 	}
 	/* Primal Reversion runs automatically on switch-in without consuming gimmick bits. */
 	SimTryPrimalReversion(bdb, mon);
 
-	/* Entry hazards (skipped if holding Heavy-Duty Boots). */
-	if (mon->item != SIM_ITEM_HEAVY_DUTY_BOOTS) {
+	/* Entry hazards (skipped for Turn-0 leads or when holding Heavy-Duty Boots). */
+	if (applyHazards && mon->item != SIM_ITEM_HEAVY_DUTY_BOOTS) {
 		uint16_t refHp = mon->baseMaxHp ? mon->baseMaxHp : mon->maxHp;
 		if (st->sideStealthRock[side] > 0u) {
 			uint8_t effX4 = PoketopiaAiTypeEffX4(SIM_T_ROCK, mon->type1, mon->type2);
@@ -3579,7 +3580,7 @@ static void SimApplySwitchInEffects(
 		}
 	}
 	if (mon->fainted) {
-		return;
+		return false;
 	}
 
 	uint64_t abFlags = SimGetAbilityFlags(bdb, mon->ability);
@@ -3606,6 +3607,27 @@ static void SimApplySwitchInEffects(
 	else if (abFlags & POKE_AI_AFLAG_GTERR_SETTER) { st->terrain = POKE_SIM_TERRAIN_GRASSY; st->terrainTurns = 5u; }
 	else if (abFlags & POKE_AI_AFLAG_PTERR_SETTER) { st->terrain = POKE_SIM_TERRAIN_PSYCHIC; st->terrainTurns = 5u; }
 	else if (abFlags & POKE_AI_AFLAG_MTERR_SETTER) { st->terrain = POKE_SIM_TERRAIN_MISTY; st->terrainTurns = 5u; }
+	return true;
+}
+
+static void SimApplySwitchInEffects(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank) {
+	(void) SimApplySwitchInEffectsCore(bdb, st, side, flank, true);
+}
+
+bool PoketopiaSimApplySwitchIn(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank,
+	bool applyHazards) {
+	if (!st || (st->format != POKE_AI_FORMAT_SINGLES && st->format != POKE_AI_FORMAT_DOUBLES)) {
+		return false;
+	}
+	return SimApplySwitchInEffectsCore(bdb, st, side, flank, applyHazards);
 }
 
 static bool SimPerformSwitch(
@@ -4286,6 +4308,7 @@ bool PoketopiaSimStepTurnTrace(
 			trace->turnOrder[i].priority = order[i].priority;
 			trace->turnOrder[i].actionType = POKE_SIM_ACT_MOVE;
 			trace->turnOrder[i].moveId = order[i].moveId;
+			trace->turnOrder[i].executed = 0u;
 		}
 	}
 
@@ -4374,6 +4397,11 @@ bool PoketopiaSimStepTurnTrace(
 			atk->pp[sa->moveSlot]--;
 		}
 		atk->lastMove = mvId;
+		if (trace) {
+			/* Record the effective executed move (after any Encore redirect) once all gating checks pass. */
+			trace->turnOrder[i].moveId = mvId;
+			trace->turnOrder[i].executed = 1u;
+		}
 		if (!isDmax && !useZ && ((atkItFlags & (POKE_AI_IFLAG_CHOICE_BAND | POKE_AI_IFLAG_CHOICE_SPECS | POKE_AI_IFLAG_CHOICE_SCARF))
 				|| (bdb && SimIsAbility(atk->ability, bdb->simAbilities.gorillaTactics)))) {
 			atk->choicedMove = mvId;
