@@ -76,6 +76,8 @@ def run_scenario(
     balance_mask: int = 0,
     selection_ctx: int = 0,
     selection_seed: int = 0,
+    self_passive_mask: int = 0,
+    opp_passive_mask: int = 0,
     self_tera: list[str] | None = None,
     self_gflags: list[int] | None = None,
 ) -> dict:
@@ -94,6 +96,10 @@ def run_scenario(
         lines.append(f"SELECTION_CTX {selection_ctx}")
     if selection_seed != 0:
         lines.append(f"SELECTION_SEED 0x{selection_seed:x}")
+    if self_passive_mask != 0:
+        lines.append(f"SELF_PASSIVE_MASK 0x{self_passive_mask:x}")
+    if opp_passive_mask != 0:
+        lines.append(f"OPP_PASSIVE_MASK 0x{opp_passive_mask:x}")
     for i, (sp, item, ab, moves, stats) in enumerate(self_mons):
         mids = [env[m] for m in moves]
         while len(mids) < 4:
@@ -2471,6 +2477,63 @@ def main() -> int:
         and r51_gimmick_valid,
         f"neg_s0={r51_neg_samples[0]['topSelfPlans'][0]['final']} neg_cands={r51_neg_samples[0]['variantCandidateCount']} "
         f"neg_ranks={sorted(r51_neg_ranks)} gimmick_valid={r51_gimmick_valid}",
+    )
+
+    # =========================================================================
+    # 52. Explicit per-slot passive eligibility masks & anti-whiff guarantee
+    # =========================================================================
+    self_s52_mask = [
+        ("SPECIES_FLUTTER_MANE", "ITEM_BOOSTER_ENERGY", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_MOONBLAST", "MOVE_SHADOW_BALL", "MOVE_DAZZLING_GLEAM", "MOVE_PROTECT"], (131, 67, 75, 187, 155, 205)),
+        ("SPECIES_INCINEROAR", "ITEM_SITRUS_BERRY", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_PARTING_SHOT", "MOVE_KNOCK_OFF"], (202, 136, 110, 90, 110, 80)),
+        ("SPECIES_RILLABOOM", "ITEM_ASSAULT_VEST", "ABILITY_GRASSY_SURGE",
+         ["MOVE_FAKE_OUT", "MOVE_WOOD_HAMMER", "MOVE_GRASSY_GLIDE", "MOVE_U_TURN"], (207, 194, 110, 72, 90, 105)),
+        ("SPECIES_URSHIFU_RAPID_STRIKE", "ITEM_FOCUS_SASH", "ABILITY_UNSEEN_FIST",
+         ["MOVE_SURGING_STRIKES", "MOVE_CLOSE_COMBAT", "MOVE_AQUA_JET", "MOVE_DETECT"], (175, 182, 120, 74, 80, 163)),
+        ("SPECIES_TORNADUS", "ITEM_COVERT_CLOAK", "ABILITY_PRANKSTER",
+         ["MOVE_TAILWIND", "MOVE_BLEAKWIND_STORM", "MOVE_TAUNT", "MOVE_PROTECT"], (155, 121, 90, 177, 100, 179)),
+        ("SPECIES_SUNKERN", "ITEM_FOCUS_SASH", "ABILITY_CHLOROPHYLL",
+         ["MOVE_GIGA_DRAIN", "MOVE_HELPING_HAND", "MOVE_PROTECT", "MOVE_ENCORE"], (105, 50, 50, 50, 50, 50)),
+    ]
+    r52_none = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s52_mask, opp_mons=opp_standard,
+        balance_mask=0x20, self_passive_mask=0x80, opp_passive_mask=0x80,
+    )
+    r52_only5 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s52_mask, opp_mons=opp_standard,
+        balance_mask=0x20, self_passive_mask=0x80 | (1 << 5), opp_passive_mask=0x80,
+    )
+    r52_opp_off = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s52_mask, opp_mons=[
+            ("SPECIES_SUNKERN", "TYPE_GRASS", "TYPE_GRASS", 0),
+            ("SPECIES_VENUSAUR", "TYPE_GRASS", "TYPE_POISON", 0),
+            ("SPECIES_INCINEROAR", "TYPE_FIRE", "TYPE_DARK", 0),
+            ("SPECIES_FLUTTER_MANE", "TYPE_GHOST", "TYPE_FAIRY", 0),
+        ],
+        balance_mask=0x20, self_passive_mask=0x80, opp_passive_mask=0x80,
+    )
+    r52_opp_on = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s52_mask, opp_mons=[
+            ("SPECIES_SUNKERN", "TYPE_GRASS", "TYPE_GRASS", 0),
+            ("SPECIES_VENUSAUR", "TYPE_GRASS", "TYPE_POISON", 0),
+            ("SPECIES_INCINEROAR", "TYPE_FIRE", "TYPE_DARK", 0),
+            ("SPECIES_FLUTTER_MANE", "TYPE_GHOST", "TYPE_FAIRY", 0),
+        ],
+        balance_mask=0x20, self_passive_mask=0x80, opp_passive_mask=0x80 | 0x01,
+    )
+    check(
+        "52. Explicit self/opp passive masks filter scoring & guarantee min-1 eligible self slot (anti-whiff)",
+        (5 not in r52_none["outIndices"])
+        and (5 in r52_only5["outIndices"])
+        and ("Weather" not in r52_opp_off["detectedOppCombo"])
+        and ("Weather" in r52_opp_on["detectedOppCombo"]),
+        f"none={r52_none['outIndices']} only5={r52_only5['outIndices']} "
+        f"oppCombo(off->on)={r52_opp_off['detectedOppCombo']}->{r52_opp_on['detectedOppCombo']}",
     )
 
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
