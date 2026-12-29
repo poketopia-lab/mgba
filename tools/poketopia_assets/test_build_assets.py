@@ -1014,6 +1014,43 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertIn("別のポケモンの専用装備は落とせる", row_for("はたきおとす")[4])
         self.assertIn("加熱が発生", row_for("くちばしキャノン")[4])
 
+    def test_nintendo_face_button_layout_across_sdl_and_xinput(self) -> None:
+        """Verify SDL GameController and XInput paths both use Nintendo face-button positions.
+
+        Args:
+          None.
+        Returns:
+          None.
+        Preconditions:
+          Repository sources exist at src/platform/{sdl/sdl-events.c,qt/InputController.cpp,qt/input/PoketopiaXInputBridge.cpp}.
+        Postconditions:
+          Asserts East->A, South->B, North->virtual X (bit 16), and West->virtual Y (bit 17)
+          across both SDL GameController and XInput bridge code paths so Windows builds cannot
+          silently regress to Xbox face-button labels.
+        Edge cases:
+          Checks both expected bindings and explicit absence of the reversed Xbox defaults.
+        """
+        repo_root = Path(__file__).resolve().parents[2]
+        sdl_events = (repo_root / "src" / "platform" / "sdl" / "sdl-events.c").read_text(encoding="utf-8")
+        input_ctrl = (repo_root / "src" / "platform" / "qt" / "InputController.cpp").read_text(encoding="utf-8")
+        xinput_bridge = (repo_root / "src" / "platform" / "qt" / "input" / "PoketopiaXInputBridge.cpp").read_text(encoding="utf-8")
+
+        # SDL GameController default GBA face buttons: East (SDL B) -> GBA A, South (SDL A) -> GBA B.
+        self.assertIn("mInputBindKey(inputMap, SDL_BINDING_CONTROLLER, SDL_CONTROLLER_BUTTON_B, GBA_KEY_A);", sdl_events)
+        self.assertIn("mInputBindKey(inputMap, SDL_BINDING_CONTROLLER, SDL_CONTROLLER_BUTTON_A, GBA_KEY_B);", sdl_events)
+        self.assertNotIn("mInputBindKey(inputMap, SDL_BINDING_CONTROLLER, SDL_CONTROLLER_BUTTON_A, GBA_KEY_A);", sdl_events)
+        self.assertNotIn("mInputBindKey(inputMap, SDL_BINDING_CONTROLLER, SDL_CONTROLLER_BUTTON_B, GBA_KEY_B);", sdl_events)
+
+        # Qt SDL virtual Poketopia buttons: North (SDL Y) -> bit 16 (X), West (SDL X) -> bit 17 (Y).
+        self.assertIn("buttons[SDL_CONTROLLER_BUTTON_Y] && im.mapKey(SDL_CONTROLLER_BUTTON_Y) == -1) {\n\t\t\t\tactiveButtons |= 1 << 16;", input_ctrl)
+        self.assertIn("buttons[SDL_CONTROLLER_BUTTON_X] && im.mapKey(SDL_CONTROLLER_BUTTON_X) == -1) {\n\t\t\t\tactiveButtons |= 1 << 17;", input_ctrl)
+
+        # WSL XInput bridge parity: East (XInput B) -> A, South (XInput A) -> B, North (XInput Y) -> X, West (XInput X) -> Y.
+        self.assertIn("if (btns & kXInputB)             mask |= (1u << GBA_KEY_A);", xinput_bridge)
+        self.assertIn("if (btns & kXInputA)             mask |= (1u << GBA_KEY_B);", xinput_bridge)
+        self.assertIn("if (btns & kXInputY)             mask |= (1u << 16);", xinput_bridge)
+        self.assertIn("if (btns & kXInputX)             mask |= (1u << 17);", xinput_bridge)
+
 
 if __name__ == "__main__":
     unittest.main()
