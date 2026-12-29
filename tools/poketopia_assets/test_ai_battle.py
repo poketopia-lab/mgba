@@ -2871,6 +2871,851 @@ int main(int argc, char** argv) {{
     return 0 if failed == 0 else 1
 
 
+def _run_think(
+    cli_bin: Path,
+    assets_dir: Path,
+    lines: list[str],
+    weights_path: Path | None = None,
+    timeout_s: float = 15.0,
+) -> dict:
+    """Execute one search scenario against ``poketopia_battle_cli --think``.
+
+    Args:
+        cli_bin: Compiled ``poketopia_battle_cli`` binary path.
+        assets_dir: Directory containing generated TSV assets.
+        lines: Scenario commands written to stdin.
+        weights_path: Optional override weights TSV path passed via ``--weights``.
+        timeout_s: Subprocess wall-clock safety timeout in seconds.
+
+    Returns:
+        Parsed JSON response emitted by ``--think``.
+
+    Raises:
+        RuntimeError: If the CLI returns a non-zero exit code or invalid JSON.
+    """
+    cmd = [str(cli_bin), "--assets", str(assets_dir), "--think"]
+    if weights_path is not None:
+        cmd.extend(["--weights", str(weights_path)])
+    proc = subprocess.run(
+        cmd,
+        input="\n".join(lines) + "\n",
+        text=True,
+        capture_output=True,
+        timeout=timeout_s,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"battle CLI --think failed (rc={proc.returncode}):\n{proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+def verify_search(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
+    """Verify the interpretable 38-weight evaluator, Singles/Doubles search, and HPTL integration.
+
+    Args:
+        mgba_root: Root path of mgba-poketopia repository.
+        emerald_root: Root path of emerald-poketopia repository (unused; kept for signature parity).
+        assets_dir: Directory containing generated poketopia_assets TSVs.
+
+    Returns:
+        Process exit code (0 on full pass, 1 on any failure).
+    """
+    del emerald_root
+    passed = 0
+    failed = 0
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if ok:
+            passed += 1
+            print(f"PASS: {name}")
+        else:
+            failed += 1
+            suffix = f" ({detail})" if detail else ""
+            print(f"FAIL: {name}{suffix}")
+
+    try:
+        cli_bin = _build_battle_cli(mgba_root)
+        check("search_cli_compiles_strict_c11", True)
+    except Exception as exc:
+        check("search_cli_compiles_strict_c11", False, str(exc))
+        print(f"SUMMARY: {passed} passed, {failed} failed")
+        return 1
+
+    # Verified ROM constants.
+    SP_GENGAR = 94
+    SP_HITMONCHAN = 107
+    SP_METAGROSS = 376
+    SP_GARCHOMP = 445
+    SP_LUCARIO = 448
+    SP_HEATRAN = 485
+    SP_AMOONGUSS = 591
+    SP_FERROTHORN = 598
+    SP_INCINEROAR = 727
+    SP_RILLABOOM = 812
+    SP_CORVIKNIGHT = 823
+    SP_FLUTTER_MANE = 1379
+    SP_TERAPAGOS = 1431
+
+    MV_ICE_PUNCH = 8
+    MV_SWORDS_DANCE = 14
+    MV_TACKLE = 33
+    MV_FLAMETHROWER = 53
+    MV_ICE_BEAM = 58
+    MV_EARTHQUAKE = 89
+    MV_FIRE_BLAST = 126
+    MV_SPLASH = 150
+    MV_ROCK_SLIDE = 157
+    MV_PROTECT = 182
+    MV_SLUDGE_BOMB = 188
+    MV_SHADOW_BALL = 247
+    MV_FAKE_OUT = 252
+    MV_HEAT_WAVE = 257
+    MV_KNOCK_OFF = 282
+    MV_METEOR_MASH = 309
+    MV_DRAGON_CLAW = 337
+    MV_CLOSE_COMBAT = 370
+    MV_FLARE_BLITZ = 394
+    MV_AURA_SPHERE = 396
+    MV_VACUUM_WAVE = 410
+    MV_EARTH_POWER = 414
+    MV_BULLET_PUNCH = 418
+    MV_FLASH_CANNON = 430
+    MV_WOOD_HAMMER = 452
+    MV_PARTING_SHOT = 575
+    MV_MOONBLAST = 585
+    MV_DAZZLING_GLEAM = 605
+    MV_GRASSY_GLIDE = 731
+    MV_TERA_STARSTORM = 834
+
+    IT_METAGROSSITE = 329
+    IT_FIRIUM_Z = 358
+    IT_CHOICE_SCARF = 444
+    IT_LEFTOVERS = 472
+    IT_LIFE_ORB = 479
+    IT_WEAKNESS_POLICY = 502
+
+    AB_FLASH_FIRE = 18
+    AB_INTIMIDATE = 22
+    AB_CLEAR_BODY = 29
+    AB_GRASSY_SURGE = 229
+    AB_PROTOSYNTHESIS = 281
+    AB_TERA_SHELL = 308
+
+    T_NONE = 0
+    T_NORMAL = 1
+    T_FIGHTING = 2
+    T_FLYING = 3
+    T_POISON = 4
+    T_GROUND = 5
+    T_GHOST = 8
+    T_STEEL = 9
+    T_FIRE = 11
+    T_GRASS = 13
+    T_PSYCHIC = 15
+    T_DRAGON = 17
+    T_DARK = 18
+    T_FAIRY = 19
+
+    # 1. Singles lethal KO: faster Garchomp cleanly takes Earthquake KO without wasting gimmick or switching.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 101",
+            _sim_mon_cmd(0, 0, SP_GARCHOMP, 0, 0, (MV_EARTHQUAKE, MV_DRAGON_CLAW, MV_SWORDS_DANCE, MV_PROTECT), 50, 183, 183, (182, 115, 100, 105, 169), T_DRAGON, T_GROUND, T_GROUND, 10, 0x0F),
+            _sim_mon_cmd(0, 1, SP_CORVIKNIGHT, 0, IT_LEFTOVERS, (MV_PROTECT, MV_TACKLE, 0, 0), 50, 205, 205, (107, 150, 65, 105, 87), T_FLYING, T_STEEL, T_STEEL, 10, 0),
+            _sim_mon_cmd(1, 0, SP_HEATRAN, AB_FLASH_FIRE, IT_LEFTOVERS, (MV_FIRE_BLAST, MV_EARTH_POWER, MV_FLASH_CANNON, 0), 50, 20, 198, (99, 126, 180, 126, 97), T_FIRE, T_STEEL, T_GRASS, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d0 = res["decisions"][0]
+        check(
+            "singles_lethal_ko",
+            res["ok"] and d0["actionType"] == 0 and d0["moveSlot"] == 0 and d0["gimmickFlags"] == 0 and res["nodesEvaluated"] > 0,
+            str(res),
+        )
+    except Exception as exc:
+        check("singles_lethal_ko", False, str(exc))
+
+    # 2. Singles safe switch (consecutiveSwitches == 0): switch out of faster OHKO to resisting Heatran.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 102",
+            "CONSEC_SWITCH 0 0",
+            _sim_mon_cmd(0, 0, SP_GARCHOMP, 0, 0, (MV_EARTHQUAKE, MV_DRAGON_CLAW, MV_TACKLE, 0), 50, 50, 183, (150, 100, 90, 95, 120), T_DRAGON, T_GROUND, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 1, SP_HEATRAN, AB_FLASH_FIRE, IT_LEFTOVERS, (MV_FLASH_CANNON, MV_EARTH_POWER, MV_FLAMETHROWER, MV_PROTECT), 50, 198, 198, (99, 126, 180, 145, 97), T_FIRE, T_STEEL, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_FLUTTER_MANE, AB_PROTOSYNTHESIS, IT_CHOICE_SCARF, (MV_MOONBLAST, 0, 0, 0), 50, 131, 131, (67, 75, 187, 155, 205), T_GHOST, T_FAIRY, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 1, SP_CORVIKNIGHT, 0, 0, (MV_TACKLE, 0, 0, 0), 50, 205, 205, (107, 150, 65, 105, 87), T_FLYING, T_STEEL, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d0 = res["decisions"][0]
+        check(
+            "singles_safe_switch",
+            res["ok"] and d0["actionType"] == 1 and d0["switchPartySlot"] == 1,
+            str(res),
+        )
+    except Exception as exc:
+        check("singles_safe_switch", False, str(exc))
+
+    # 3. Anti-loop: identical unfavorable matchup with consecutiveSwitches == 2 forces attacking instead of looping.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 103",
+            "CONSEC_SWITCH 0 2",
+            _sim_mon_cmd(0, 0, SP_GARCHOMP, 0, 0, (MV_EARTHQUAKE, MV_DRAGON_CLAW, MV_TACKLE, 0), 50, 50, 183, (150, 100, 90, 95, 120), T_DRAGON, T_GROUND, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 1, SP_HEATRAN, AB_FLASH_FIRE, IT_LEFTOVERS, (MV_FLASH_CANNON, MV_EARTH_POWER, MV_FLAMETHROWER, MV_PROTECT), 50, 198, 198, (99, 126, 180, 145, 97), T_FIRE, T_STEEL, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_FLUTTER_MANE, AB_PROTOSYNTHESIS, IT_CHOICE_SCARF, (MV_MOONBLAST, 0, 0, 0), 50, 131, 131, (67, 75, 187, 155, 205), T_GHOST, T_FAIRY, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 1, SP_CORVIKNIGHT, 0, 0, (MV_TACKLE, 0, 0, 0), 50, 205, 205, (107, 150, 65, 105, 87), T_FLYING, T_STEEL, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d0 = res["decisions"][0]
+        check(
+            "singles_anti_loop_consecutive_switches",
+            res["ok"] and d0["actionType"] == 0,
+            str(res),
+        )
+    except Exception as exc:
+        check("singles_anti_loop_consecutive_switches", False, str(exc))
+
+    # 4. Doubles Fake Out respect: facing turn-0 Incineroar + Flutter Mane, frail Lucario uses Protect / Ghost Tera / switch.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "PROMPT 0",
+            "BUDGET_MS 1500",
+            "SEED 104",
+            _sim_mon_cmd(0, 0, SP_LUCARIO, 0, IT_LIFE_ORB, (MV_AURA_SPHERE, MV_FLASH_CANNON, MV_PROTECT, MV_BULLET_PUNCH), 50, 145, 145, (130, 90, 167, 90, 156), T_FIGHTING, T_STEEL, T_GHOST, 10, 0x08),
+            _sim_mon_cmd(0, 1, SP_RILLABOOM, AB_GRASSY_SURGE, 0, (MV_WOOD_HAMMER, MV_GRASSY_GLIDE, MV_PROTECT, MV_KNOCK_OFF), 50, 195, 195, (175, 110, 72, 90, 105), T_GRASS, T_GRASS, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 2, SP_HEATRAN, AB_FLASH_FIRE, IT_LEFTOVERS, (MV_HEAT_WAVE, MV_EARTH_POWER, MV_PROTECT, MV_FLASH_CANNON), 50, 198, 198, (99, 126, 180, 126, 97), T_FIRE, T_STEEL, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_INCINEROAR, AB_INTIMIDATE, 0, (MV_FAKE_OUT, MV_FLARE_BLITZ, MV_KNOCK_OFF, MV_PARTING_SHOT), 50, 202, 202, (135, 110, 90, 110, 80), T_FIRE, T_DARK, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 1, SP_FLUTTER_MANE, AB_PROTOSYNTHESIS, 0, (MV_MOONBLAST, MV_SHADOW_BALL, MV_DAZZLING_GLEAM, MV_PROTECT), 50, 131, 131, (67, 75, 187, 155, 205), T_GHOST, T_FAIRY, T_NONE, 10, 0),
+            "MON_VOLATILE 1 0 0 0 0 0 0 0 0 0 0 0",
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+        ])
+        d0 = res["decisions"][0]
+        respected = (
+            (d0["actionType"] == 0 and d0["moveSlot"] == 2)  # Protect
+            or (d0["actionType"] == 0 and (d0["gimmickFlags"] & (1 << 5)) != 0)  # Ghost Tera
+            or (d0["actionType"] == 1)  # Safe switch
+        )
+        check("doubles_fake_out_respect", res["ok"] and respected, str(res))
+    except Exception as exc:
+        check("doubles_fake_out_respect", False, str(exc))
+
+    # 5. Doubles Hitmonchan Vacuum Wave + Terapagos Weakness Policy self-proc combo.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "PROMPT 0",
+            "BUDGET_MS 1500",
+            "SEED 105",
+            _sim_mon_cmd(0, 0, SP_HITMONCHAN, 0, 0, (MV_VACUUM_WAVE, MV_CLOSE_COMBAT, MV_PROTECT, MV_BULLET_PUNCH), 50, 157, 157, (125, 99, 45, 130, 140), T_FIGHTING, T_FIGHTING, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 1, SP_TERAPAGOS, AB_TERA_SHELL, IT_WEAKNESS_POLICY, (MV_TERA_STARSTORM, MV_EARTH_POWER, MV_ICE_BEAM, MV_PROTECT), 50, 195, 195, (85, 130, 172, 130, 105), T_NORMAL, T_NORMAL, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_AMOONGUSS, 0, 0, (MV_SLUDGE_BOMB, MV_PROTECT, 0, 0), 50, 221, 221, (105, 134, 105, 145, 50), T_GRASS, T_POISON, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 1, SP_FERROTHORN, 0, 0, (MV_TACKLE, MV_PROTECT, 0, 0), 50, 181, 181, (114, 165, 74, 145, 40), T_GRASS, T_STEEL, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+        ])
+        d0, d1 = res["decisions"][0], res["decisions"][1]
+        wp_self_proc = (
+            d0["actionType"] == 0
+            and d0["moveSlot"] == 0
+            and d0["targetBattler"] == 3  # AI flank 1 (Terapagos) in default actingSide=1 layout
+            and d1["actionType"] == 0
+            and d1["moveSlot"] != 2
+        )
+        check("doubles_partner_wp_combo", res["ok"] and wp_self_proc, str(res))
+    except Exception as exc:
+        check("doubles_partner_wp_combo", False, str(exc))
+
+    # 6. Gimmick: Z-Move 0.25x bleed-through secures KO through Protect.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 106",
+            _sim_mon_cmd(0, 0, SP_HEATRAN, AB_FLASH_FIRE, IT_FIRIUM_Z, (MV_FLAMETHROWER, MV_SPLASH, 0, 0), 50, 198, 198, (99, 126, 200, 126, 140), T_FIRE, T_STEEL, T_NONE, 10, 0x02),
+            _sim_mon_cmd(1, 0, SP_FERROTHORN, 0, 0, (MV_PROTECT, MV_TACKLE, 0, 0), 50, 60, 181, (114, 151, 74, 136, 40), T_GRASS, T_STEEL, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d0 = res["decisions"][0]
+        check(
+            "gimmick_zmove_ko_through_protect",
+            res["ok"] and d0["actionType"] == 0 and d0["moveSlot"] == 0 and d0["gimmickFlags"] == (1 << 3),
+            str(res),
+        )
+    except Exception as exc:
+        check("gimmick_zmove_ko_through_protect", False, str(exc))
+
+    # 7. Gimmick: Dynamax Max Move 0.25x bleed-through secures KO through Protect.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 107",
+            _sim_mon_cmd(0, 0, SP_HEATRAN, AB_FLASH_FIRE, 0, (MV_FLAMETHROWER, MV_SPLASH, 0, 0), 50, 198, 198, (99, 126, 200, 126, 140), T_FIRE, T_STEEL, T_NONE, 10, 0x04),
+            _sim_mon_cmd(1, 0, SP_FERROTHORN, 0, 0, (MV_PROTECT, MV_TACKLE, 0, 0), 50, 55, 181, (114, 151, 74, 136, 40), T_GRASS, T_STEEL, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d0 = res["decisions"][0]
+        check(
+            "gimmick_dynamax_ko_through_protect",
+            res["ok"] and d0["actionType"] == 0 and d0["moveSlot"] == 0 and d0["gimmickFlags"] == (1 << 4),
+            str(res),
+        )
+    except Exception as exc:
+        check("gimmick_dynamax_ko_through_protect", False, str(exc))
+
+    # 8. Gimmick: Mega Evolution Speed boost flips losing OHKO into winning outspeed KO.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 108",
+            _sim_mon_cmd(0, 0, SP_METAGROSS, AB_CLEAR_BODY, IT_METAGROSSITE, (MV_ICE_PUNCH, MV_METEOR_MASH, MV_PROTECT, 0), 50, 155, 155, (187, 150, 103, 110, 134), T_STEEL, T_PSYCHIC, T_NONE, 10, 0x01),
+            _sim_mon_cmd(1, 0, SP_GARCHOMP, 0, 0, (MV_EARTHQUAKE, MV_DRAGON_CLAW, 0, 0), 50, 183, 183, (200, 115, 90, 105, 150), T_DRAGON, T_GROUND, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d0 = res["decisions"][0]
+        check(
+            "gimmick_mega_speed_flip",
+            res["ok"] and d0["actionType"] == 0 and d0["moveSlot"] == 0 and d0["gimmickFlags"] == (1 << 1),
+            str(res),
+        )
+    except Exception as exc:
+        check("gimmick_mega_speed_flip", False, str(exc))
+
+    # 9. Gimmick conservation: normal move cleanly OHKOs weakened non-Protect foe -> save gimmicks.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 109",
+            _sim_mon_cmd(0, 0, SP_HEATRAN, AB_FLASH_FIRE, IT_FIRIUM_Z, (MV_FLAMETHROWER, MV_EARTH_POWER, 0, 0), 50, 198, 198, (99, 126, 200, 126, 150), T_FIRE, T_STEEL, T_FIRE, 10, 0x0F),
+            _sim_mon_cmd(1, 0, SP_FERROTHORN, 0, 0, (MV_TACKLE, 0, 0, 0), 50, 5, 181, (114, 151, 74, 136, 40), T_GRASS, T_STEEL, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d0 = res["decisions"][0]
+        check(
+            "gimmick_conservation_on_easy_ko",
+            res["ok"] and d0["actionType"] == 0 and d0["moveSlot"] == 0 and d0["gimmickFlags"] == 0,
+            str(res),
+        )
+    except Exception as exc:
+        check("gimmick_conservation_on_easy_ko", False, str(exc))
+
+    # 10. Forced switch (Singles): picks best living resisting bench mon, never fainted/active.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 1",
+            "FORCED_MASK 1",
+            "BUDGET_MS 1000",
+            "SEED 110",
+            _sim_mon_cmd(0, 0, SP_GARCHOMP, 0, 0, (MV_EARTHQUAKE, 0, 0, 0), 50, 0, 183, (182, 115, 100, 105, 169), T_DRAGON, T_GROUND, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 1, SP_FERROTHORN, 0, 0, (MV_TACKLE, 0, 0, 0), 50, 181, 181, (114, 151, 74, 136, 40), T_GRASS, T_STEEL, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 2, SP_HEATRAN, AB_FLASH_FIRE, IT_LEFTOVERS, (MV_FLASH_CANNON, MV_EARTH_POWER, MV_FLAMETHROWER, 0), 50, 198, 198, (99, 126, 180, 145, 97), T_FIRE, T_STEEL, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 3, SP_GENGAR, 0, 0, (MV_SHADOW_BALL, 0, 0, 0), 50, 0, 135, (63, 80, 182, 95, 178), T_GHOST, T_POISON, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_FLUTTER_MANE, AB_PROTOSYNTHESIS, 0, (MV_MOONBLAST, 0, 0, 0), 50, 131, 131, (67, 75, 187, 155, 185), T_GHOST, T_FAIRY, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d0 = res["decisions"][0]
+        check(
+            "forced_switch_singles_legal_best",
+            res["ok"] and d0["actionType"] == 1 and d0["switchPartySlot"] == 2,
+            str(res),
+        )
+    except Exception as exc:
+        check("forced_switch_singles_legal_best", False, str(exc))
+
+    # 11. Forced switch (Doubles double-faint): assigns two DISTINCT living bench slots.
+    try:
+        res = _run_think(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "PROMPT 1",
+            "FORCED_MASK 3",
+            "SLOT_NEEDED 3",
+            "BUDGET_MS 1000",
+            "SEED 111",
+            _sim_mon_cmd(0, 0, SP_GARCHOMP, 0, 0, (MV_EARTHQUAKE, 0, 0, 0), 50, 0, 183, (182, 115, 100, 105, 169), T_DRAGON, T_GROUND, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 1, SP_LUCARIO, 0, 0, (MV_AURA_SPHERE, 0, 0, 0), 50, 0, 145, (130, 90, 167, 90, 156), T_FIGHTING, T_STEEL, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 2, SP_HEATRAN, AB_FLASH_FIRE, 0, (MV_HEAT_WAVE, MV_EARTH_POWER, 0, 0), 50, 198, 198, (99, 126, 180, 126, 97), T_FIRE, T_STEEL, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 3, SP_RILLABOOM, AB_GRASSY_SURGE, 0, (MV_WOOD_HAMMER, MV_GRASSY_GLIDE, 0, 0), 50, 195, 195, (175, 110, 72, 90, 105), T_GRASS, T_GRASS, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 4, SP_CORVIKNIGHT, 0, 0, (MV_TACKLE, 0, 0, 0), 50, 205, 205, (107, 150, 65, 105, 87), T_FLYING, T_STEEL, T_NONE, 10, 0),
+            _sim_mon_cmd(0, 5, SP_GENGAR, 0, 0, (MV_SHADOW_BALL, 0, 0, 0), 50, 0, 135, (63, 80, 182, 95, 178), T_GHOST, T_POISON, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_FLUTTER_MANE, 0, 0, (MV_MOONBLAST, MV_DAZZLING_GLEAM, 0, 0), 50, 131, 131, (67, 75, 187, 155, 185), T_GHOST, T_FAIRY, T_NONE, 10, 0),
+            _sim_mon_cmd(1, 1, SP_INCINEROAR, 0, 0, (MV_FLARE_BLITZ, MV_KNOCK_OFF, 0, 0), 50, 202, 202, (135, 110, 90, 110, 80), T_FIRE, T_DARK, T_NONE, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+        ])
+        d0, d1 = res["decisions"][0], res["decisions"][1]
+        legal = {2, 3, 4}
+        check(
+            "forced_switch_doubles_no_duplicates",
+            res["ok"]
+            and d0["actionType"] == 1
+            and d1["actionType"] == 1
+            and d0["switchPartySlot"] in legal
+            and d1["switchPartySlot"] in legal
+            and d0["switchPartySlot"] != d1["switchPartySlot"],
+            str(res),
+        )
+    except Exception as exc:
+        check("forced_switch_doubles_no_duplicates", False, str(exc))
+
+    # 12. CLI --weights override (valid custom TSV accepted, bad TSV rejected).
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            custom_w = Path(td) / "custom_singles.tsv"
+            src_w = assets_dir / "battle_weights_singles.tsv"
+            custom_w.write_text(src_w.read_text(encoding="utf-8"), encoding="utf-8")
+            res = _run_think(
+                cli_bin,
+                assets_dir,
+                [
+                    "FORMAT 0",
+                    "PROMPT 0",
+                    "BUDGET_MS 300",
+                    _sim_mon_cmd(0, 0, SP_GARCHOMP, 0, 0, (MV_EARTHQUAKE, MV_DRAGON_CLAW, 0, 0), 50, 183, 183, (182, 115, 100, 105, 169), T_DRAGON, T_GROUND, T_NONE, 10, 0),
+                    _sim_mon_cmd(1, 0, SP_HEATRAN, 0, 0, (MV_FIRE_BLAST, 0, 0, 0), 50, 198, 198, (99, 126, 180, 126, 97), T_FIRE, T_STEEL, T_NONE, 10, 0),
+                    "ACTIVE 0 0 0",
+                    "ACTIVE 1 0 0",
+                ],
+                weights_path=custom_w,
+            )
+            bad = subprocess.run(
+                [str(cli_bin), "--assets", str(assets_dir), "--think", "--weights", str(Path(td) / "missing.tsv")],
+                input="FORMAT 0\n",
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            check("cli_weights_override_and_error", res["ok"] and bad.returncode != 0, f"ok={res.get('ok')} bad_rc={bad.returncode}")
+    except Exception as exc:
+        check("cli_weights_override_and_error", False, str(exc))
+
+    # 13. Direct C11 API test: full 6v6 Doubles hard timeBudgetMs=150 & prompt cancelRequested abort.
+    budget_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+static uint64_t NowMs(void) {{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}}
+
+struct CancelArg {{
+    volatile bool* flag;
+    uint32_t delayMs;
+}};
+
+static void* CancelThread(void* p) {{
+    struct CancelArg* a = (struct CancelArg*)p;
+    struct timespec ts = {{0, (long)a->delayMs * 1000000L}};
+    nanosleep(&ts, NULL);
+    *a->flag = true;
+    return NULL;
+}}
+
+static void FillMon(struct PoketopiaSimMon* m, uint16_t sp, uint16_t it, uint16_t m0, uint16_t m1, uint16_t m2, uint16_t m3,
+                    uint8_t t1, uint8_t t2, uint8_t tera, uint16_t spe) {{
+    memset(m, 0, sizeof(*m));
+    m->species = sp; m->baseSpecies = sp; m->item = it;
+    m->moves[0] = m0; m->moves[1] = m1; m->moves[2] = m2; m->moves[3] = m3;
+    for (int k = 0; k < 4; ++k) m->pp[k] = m->moves[k] ? 10 : 0;
+    m->type1 = t1; m->type2 = t2; m->baseType1 = t1; m->baseType2 = t2; m->teraType = tera;
+    m->level = 50; m->curHp = 180; m->maxHp = 180; m->baseMaxHp = 180;
+    m->stats[0] = 150; m->stats[1] = 120; m->stats[2] = 150; m->stats[3] = 120; m->stats[4] = spe;
+    m->dynamaxLevel = 10; m->canGimmickMask = 0x0F;
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 4;
+
+    struct PoketopiaAiBattleThinkReq req;
+    memset(&req, 0, sizeof(req));
+    req.format = POKE_AI_FORMAT_DOUBLES;
+    req.promptType = POKE_AIB_PROMPT_ACTION;
+    req.timeBudgetMs = 150;
+    req.slotOrderNeeded = 0x03;
+    req.searchSeed = 777;
+    req.baseState.format = POKE_AI_FORMAT_DOUBLES;
+    req.baseState.partyCount[0] = 6;
+    req.baseState.partyCount[1] = 6;
+    req.baseState.activeIdx[0][0] = 0; req.baseState.activeIdx[0][1] = 1;
+    req.baseState.activeIdx[1][0] = 0; req.baseState.activeIdx[1][1] = 1;
+
+    uint16_t sp[6] = {{ {SP_GARCHOMP}, {SP_HEATRAN}, {SP_RILLABOOM}, {SP_FLUTTER_MANE}, {SP_INCINEROAR}, {SP_CORVIKNIGHT} }};
+    for (int s = 0; s < 2; ++s) {{
+        for (int i = 0; i < 6; ++i) {{
+            FillMon(&req.baseState.party[s][i], sp[i], 0, {MV_EARTHQUAKE}, {MV_HEAT_WAVE}, {MV_PROTECT}, {MV_ROCK_SLIDE},
+                    {T_DRAGON}, {T_GROUND}, {T_FIRE}, (uint16_t)(100 + i * 15));
+        }}
+    }}
+
+    struct PoketopiaAiBattleThinkResult res;
+    uint64_t t0 = NowMs();
+    bool ok = PoketopiaAiBattleDecide(&bdb, NULL, &req, &res);
+    uint64_t wall1 = NowMs() - t0;
+    if (!ok || !res.ok || res.elapsedMs > 200 || wall1 > 250) {{
+        fprintf(stderr, "budget fail ok=%d res.ok=%d elapsed=%u wall=%llu\\n", ok, res.ok, res.elapsedMs, (unsigned long long)wall1);
+        return 5;
+    }}
+    if (res.decisions[0].actionType == 1 && res.decisions[1].actionType == 1
+        && res.decisions[0].switchPartySlot == res.decisions[1].switchPartySlot) {{
+        fprintf(stderr, "dup switch fail\\n");
+        return 6;
+    }}
+
+    volatile bool cancelFlag = false;
+    req.timeBudgetMs = 50000;
+    req.cancelRequested = &cancelFlag;
+    pthread_t th;
+    struct CancelArg carg = {{ &cancelFlag, 20 }};
+    pthread_create(&th, NULL, CancelThread, &carg);
+    uint64_t t1 = NowMs();
+    PoketopiaAiBattleDecide(&bdb, NULL, &req, &res);
+    uint64_t wall2 = NowMs() - t1;
+    pthread_join(th, NULL);
+    if (wall2 > 500) {{
+        fprintf(stderr, "cancel too slow wall=%llu\\n", (unsigned long long)wall2);
+        return 7;
+    }}
+
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "search_budget.c"
+            bpath = Path(td) / "search_budget"
+            cpath.write_text(budget_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(cpath), "-lpthread", "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("time_budget_and_cancel_c_api", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=10, check=False)
+                check("time_budget_and_cancel_c_api", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("time_budget_and_cancel_c_api", False, str(exc))
+
+    # 14. Host HPTL end-to-end integration test against build/libmgba.so.
+    hptl_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/memory.h>
+#include <mgba/internal/gba/poketopia_ext.h>
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static uint64_t NowMs(void) {{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}}
+
+static void SendHptl(struct GBA* gba, uint32_t ewramAddr, struct PoketopiaAiBattlePacket* pkt) {{
+    uint32_t off = ewramAddr - GBA_BASE_EWRAM;
+    memcpy((uint8_t*)gba->memory.wram + off, pkt, sizeof(*pkt));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_PTR_LO, (uint16_t)(ewramAddr & 0xFFFFu));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_PTR_HI, (uint16_t)(ewramAddr >> 16));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_CTRL, POKE_EXT_CMD_AI_BATTLE_V1);
+    memcpy(pkt, (uint8_t*)gba->memory.wram + off, sizeof(*pkt));
+}}
+
+static void InitPkt(struct PoketopiaAiBattlePacket* pkt, uint8_t op, uint8_t mode, uint32_t seq) {{
+    memset(pkt, 0, sizeof(*pkt));
+    pkt->magic = POKE_EXT_AI_BATTLE_MAGIC;
+    pkt->version = POKE_EXT_ABI_VERSION;
+    pkt->commandId = POKE_EXT_CMD_AI_BATTLE_V1;
+    pkt->sequence = seq;
+    pkt->opCode = op;
+    pkt->reqMode = mode;
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    setenv("POKE_HD_ASSETS", argv[1], 1);
+
+    struct GBA* gba = calloc(1, sizeof(*gba));
+    if (!gba) return 3;
+    gba->memory.wram = calloc(1, GBA_SIZE_EWRAM);
+    if (!gba->memory.wram) return 3;
+    GBAPoketopiaInit(&gba->poketopia);
+
+    const uint32_t addr = GBA_BASE_EWRAM + 0x1000u;
+    struct PoketopiaAiBattlePacket pkt;
+    uint32_t seq = 1u;
+
+    /* OP_INIT (Singles) */
+    InitPkt(&pkt, POKE_AIB_OP_INIT, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
+    pkt.payload.init.battleSeed = 12345u;
+    pkt.payload.init.format = POKE_AI_FORMAT_SINGLES;
+    pkt.payload.init.selfCount = 2u;
+    pkt.payload.init.oppCount = 1u;
+    pkt.payload.init.actingSide = 1u;
+    pkt.payload.init.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    pkt.payload.init.oppSpecies[0] = {SP_HEATRAN};
+    pkt.payload.init.oppLevel[0] = 50u;
+    pkt.payload.init.oppType1[0] = {T_FIRE};
+    pkt.payload.init.oppType2[0] = {T_STEEL};
+    SendHptl(gba, addr, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_OK) {{ fprintf(stderr, "INIT status=%u\\n", pkt.outStatus); return 10; }}
+
+    /* OP_SYNC_SELF in two split chunks to verify merge semantics */
+    InitPkt(&pkt, POKE_AIB_OP_SYNC_SELF, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
+    pkt.payload.syncSelf.slotOffset = 0u;
+    pkt.payload.syncSelf.monCount = 1u;
+    pkt.payload.syncSelf.mons[0].species = {SP_GARCHOMP};
+    pkt.payload.syncSelf.mons[0].moves[0] = {MV_EARTHQUAKE};
+    pkt.payload.syncSelf.mons[0].moves[1] = {MV_DRAGON_CLAW};
+    pkt.payload.syncSelf.mons[0].pp[0] = 10u; pkt.payload.syncSelf.mons[0].pp[1] = 10u;
+    pkt.payload.syncSelf.mons[0].curHp = 183u; pkt.payload.syncSelf.mons[0].maxHp = 183u;
+    pkt.payload.syncSelf.mons[0].stats[0] = 182u; pkt.payload.syncSelf.mons[0].stats[1] = 115u;
+    pkt.payload.syncSelf.mons[0].stats[2] = 100u; pkt.payload.syncSelf.mons[0].stats[3] = 105u;
+    pkt.payload.syncSelf.mons[0].stats[4] = 169u;
+    pkt.payload.syncSelf.mons[0].level = 50u; pkt.payload.syncSelf.mons[0].teraType = {T_GROUND};
+    SendHptl(gba, addr, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_OK) return 11;
+
+    InitPkt(&pkt, POKE_AIB_OP_SYNC_SELF, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
+    pkt.payload.syncSelf.slotOffset = 1u;
+    pkt.payload.syncSelf.monCount = 1u;
+    pkt.payload.syncSelf.mons[0].species = {SP_CORVIKNIGHT};
+    pkt.payload.syncSelf.mons[0].moves[0] = {MV_TACKLE};
+    pkt.payload.syncSelf.mons[0].pp[0] = 10u;
+    pkt.payload.syncSelf.mons[0].curHp = 205u; pkt.payload.syncSelf.mons[0].maxHp = 205u;
+    pkt.payload.syncSelf.mons[0].stats[0] = 107u; pkt.payload.syncSelf.mons[0].stats[1] = 150u;
+    pkt.payload.syncSelf.mons[0].stats[2] = 65u; pkt.payload.syncSelf.mons[0].stats[3] = 105u;
+    pkt.payload.syncSelf.mons[0].stats[4] = 87u;
+    pkt.payload.syncSelf.mons[0].level = 50u; pkt.payload.syncSelf.mons[0].teraType = {T_STEEL};
+    SendHptl(gba, addr, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_OK) return 12;
+
+    /* OP_OBSERVE_EVENTS with eventSeq deduplication */
+    InitPkt(&pkt, POKE_AIB_OP_OBSERVE_EVENTS, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
+    pkt.payload.observe.eventCount = 2u;
+    pkt.payload.observe.events[0].eventSeq = 1u;
+    pkt.payload.observe.events[0].eventType = POKE_AIB_EVT_MOVE_USED;
+    pkt.payload.observe.events[0].battler = 0u;
+    pkt.payload.observe.events[0].partySlot = 0u;
+    pkt.payload.observe.events[0].arg0 = {MV_FLAMETHROWER};
+    pkt.payload.observe.events[1] = pkt.payload.observe.events[0]; /* duplicate seq=1 */
+    SendHptl(gba, addr, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_OK) return 13;
+
+    /* OP_THINK_START (REQ_SYNC_BLOCKING) */
+    InitPkt(&pkt, POKE_AIB_OP_THINK_START, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
+    pkt.payload.think.turnNumber = 1u;
+    pkt.payload.think.timeBudgetMs = 800u;
+    pkt.payload.think.promptType = POKE_AIB_PROMPT_ACTION;
+    pkt.payload.think.activeMask = 0x03u; /* pos 0 (player left) & pos 1 (AI left) */
+    pkt.payload.think.slotOrderNeeded = 0x01u;
+    pkt.payload.think.selfPartyAliveMask = 0x03u;
+    pkt.payload.think.active[0].species = {SP_HEATRAN};
+    pkt.payload.think.active[0].partySlot = 0u;
+    pkt.payload.think.active[0].curHp = 15u; pkt.payload.think.active[0].maxHp = 100u;
+    pkt.payload.think.active[0].hpPct = 15u; pkt.payload.think.active[0].hpScaled = 1u;
+    pkt.payload.think.active[1].species = {SP_GARCHOMP};
+    pkt.payload.think.active[1].partySlot = 0u;
+    pkt.payload.think.active[1].curHp = 183u; pkt.payload.think.active[1].maxHp = 183u;
+    pkt.payload.think.active[1].hpPct = 100u;
+    SendHptl(gba, addr, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_OK || pkt.outNodesEvaluated == 0u
+        || pkt.outDecisions[0].actionType != 0u || pkt.outDecisions[0].moveSlot != 0u) {{
+        fprintf(stderr, "SYNC THINK fail status=%u nodes=%u act=%u mv=%u\\n",
+                pkt.outStatus, pkt.outNodesEvaluated, pkt.outDecisions[0].actionType, pkt.outDecisions[0].moveSlot);
+        return 14;
+    }}
+
+    /* OP_THINK_START (REQ_ASYNC) + OP_THINK_POLL */
+    InitPkt(&pkt, POKE_AIB_OP_THINK_START, POKE_AIB_REQ_ASYNC, seq++);
+    pkt.payload.think.turnNumber = 2u;
+    pkt.payload.think.timeBudgetMs = 800u;
+    pkt.payload.think.promptType = POKE_AIB_PROMPT_ACTION;
+    pkt.payload.think.activeMask = 0x03u;
+    pkt.payload.think.slotOrderNeeded = 0x01u;
+    pkt.payload.think.selfPartyAliveMask = 0x03u;
+    pkt.payload.think.active[0].species = {SP_HEATRAN};
+    pkt.payload.think.active[0].partySlot = 0u;
+    pkt.payload.think.active[0].curHp = 15u; pkt.payload.think.active[0].maxHp = 100u;
+    pkt.payload.think.active[0].hpPct = 15u; pkt.payload.think.active[0].hpScaled = 1u;
+    pkt.payload.think.active[1].species = {SP_GARCHOMP};
+    pkt.payload.think.active[1].partySlot = 0u;
+    pkt.payload.think.active[1].curHp = 183u; pkt.payload.think.active[1].maxHp = 183u;
+    pkt.payload.think.active[1].hpPct = 100u;
+    SendHptl(gba, addr, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_PENDING) {{
+        fprintf(stderr, "ASYNC start expected PENDING got %u\\n", pkt.outStatus);
+        return 15;
+    }}
+    bool gotAsync = false;
+    for (int i = 0; i < 400; ++i) {{
+        struct timespec ts = {{0, 5000000L}};
+        nanosleep(&ts, NULL);
+        InitPkt(&pkt, POKE_AIB_OP_THINK_POLL, POKE_AIB_REQ_ASYNC, seq++);
+        SendHptl(gba, addr, &pkt);
+        if (pkt.outStatus == POKE_AIB_STATUS_OK) {{
+            gotAsync = (pkt.outNodesEvaluated > 0u && pkt.outDecisions[0].actionType == 0u);
+            break;
+        }}
+        if (pkt.outStatus != POKE_AIB_STATUS_PENDING) {{
+            fprintf(stderr, "ASYNC poll unexpected status=%u\\n", pkt.outStatus);
+            return 16;
+        }}
+    }}
+    if (!gotAsync) {{ fprintf(stderr, "ASYNC poll did not complete OK\\n"); return 17; }}
+
+    /* Prompt worker cancel on GBAPoketopiaReset during long 50s async Doubles think */
+    InitPkt(&pkt, POKE_AIB_OP_INIT, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
+    pkt.payload.init.format = POKE_AI_FORMAT_DOUBLES;
+    pkt.payload.init.selfCount = 6u; pkt.payload.init.oppCount = 6u; pkt.payload.init.actingSide = 1u;
+    pkt.payload.init.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    for (int i = 0; i < 6; ++i) {{
+        pkt.payload.init.oppSpecies[i] = {SP_GARCHOMP};
+        pkt.payload.init.oppLevel[i] = 50u;
+    }}
+    SendHptl(gba, addr, &pkt);
+
+    InitPkt(&pkt, POKE_AIB_OP_SYNC_SELF, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
+    pkt.payload.syncSelf.slotOffset = 0u; pkt.payload.syncSelf.monCount = 6u;
+    for (int i = 0; i < 6; ++i) {{
+        pkt.payload.syncSelf.mons[i].species = {SP_GARCHOMP};
+        pkt.payload.syncSelf.mons[i].moves[0] = {MV_EARTHQUAKE};
+        pkt.payload.syncSelf.mons[i].moves[1] = {MV_ROCK_SLIDE};
+        pkt.payload.syncSelf.mons[i].moves[2] = {MV_PROTECT};
+        pkt.payload.syncSelf.mons[i].moves[3] = {MV_DRAGON_CLAW};
+        for (int k = 0; k < 4; ++k) pkt.payload.syncSelf.mons[i].pp[k] = 10u;
+        pkt.payload.syncSelf.mons[i].curHp = 183u; pkt.payload.syncSelf.mons[i].maxHp = 183u;
+        pkt.payload.syncSelf.mons[i].stats[0] = 182u; pkt.payload.syncSelf.mons[i].stats[4] = (uint16_t)(120u + i * 10u);
+        pkt.payload.syncSelf.mons[i].level = 50u; pkt.payload.syncSelf.mons[i].teraType = {T_FIRE};
+    }}
+    SendHptl(gba, addr, &pkt);
+
+    InitPkt(&pkt, POKE_AIB_OP_THINK_START, POKE_AIB_REQ_ASYNC, seq++);
+    pkt.payload.think.turnNumber = 1u;
+    pkt.payload.think.timeBudgetMs = 50000u;
+    pkt.payload.think.promptType = POKE_AIB_PROMPT_ACTION;
+    pkt.payload.think.activeMask = 0x0Fu;
+    pkt.payload.think.slotOrderNeeded = 0x03u;
+    pkt.payload.think.selfPartyAliveMask = 0x3Fu;
+    for (int p = 0; p < 4; ++p) {{
+        pkt.payload.think.active[p].species = {SP_GARCHOMP};
+        pkt.payload.think.active[p].partySlot = (uint8_t)(p >= 2 ? 1 : 0);
+        pkt.payload.think.active[p].curHp = 183u; pkt.payload.think.active[p].maxHp = 183u;
+        pkt.payload.think.active[p].hpPct = 100u;
+    }}
+    SendHptl(gba, addr, &pkt);
+    struct timespec sleep20 = {{0, 20000000L}};
+    nanosleep(&sleep20, NULL);
+    uint64_t tr0 = NowMs();
+    GBAPoketopiaReset(&gba->poketopia);
+    uint64_t resetMs = NowMs() - tr0;
+    if (resetMs > 500u) {{
+        fprintf(stderr, "GBAPoketopiaReset cancel too slow: %llu ms\\n", (unsigned long long)resetMs);
+        return 18;
+    }}
+
+    /* Weight reload API check */
+    char wsPath[512], wdPath[512];
+    snprintf(wsPath, sizeof(wsPath), "%s/battle_weights_singles.tsv", argv[1]);
+    snprintf(wdPath, sizeof(wdPath), "%s/battle_weights_doubles.tsv", argv[1]);
+    if (!GBAPoketopiaExtReloadBattleWeights(&gba->poketopia, wsPath, wdPath)) {{
+        fprintf(stderr, "reload valid weights failed\\n");
+        return 19;
+    }}
+    if (GBAPoketopiaExtReloadBattleWeights(&gba->poketopia, "/nonexistent/w.tsv", NULL)) {{
+        fprintf(stderr, "reload invalid weights unexpectedly succeeded\\n");
+        return 20;
+    }}
+
+    GBAPoketopiaDeinit(&gba->poketopia);
+    free(gba->memory.wram);
+    free(gba);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "host_hptl_e2e.c"
+            bpath = Path(td) / "host_hptl_e2e"
+            cpath.write_text(hptl_src, encoding="utf-8")
+            build_dir = mgba_root / "build"
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    f"-I{build_dir / 'include'}",
+                    f"-I{mgba_root / 'src'}",
+                    str(cpath),
+                    f"-L{build_dir}", "-lmgba",
+                    f"-Wl,-rpath,{build_dir}",
+                    "-lpthread",
+                    "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("host_hptl_libmgba_e2e", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=15, check=False)
+                check("host_hptl_libmgba_e2e", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("host_hptl_libmgba_e2e", False, str(exc))
+
+    print(f"SUMMARY: {passed} passed, {failed} failed")
+    return 0 if failed == 0 else 1
+
+
 def main() -> int:
     """CLI entrypoint for Poketopia battle AI verification."""
     repo_root = Path(__file__).resolve().parents[2]
@@ -2906,6 +3751,11 @@ def main() -> int:
         action="store_true",
         help="Verify only the 4-gimmick ROM-parity battle simulator.",
     )
+    parser.add_argument(
+        "--search-only",
+        action="store_true",
+        help="Verify only the evaluator, Expectiminimax+PIMC search, and host HPTL integration.",
+    )
     args = parser.parse_args()
 
     if args.meta_only:
@@ -2914,13 +3764,18 @@ def main() -> int:
         return verify_belief(repo_root, args.emerald.resolve(), args.assets.resolve())
     if args.sim_only:
         return verify_sim(repo_root, args.emerald.resolve(), args.assets.resolve())
+    if args.search_only:
+        return verify_search(repo_root, args.emerald.resolve(), args.assets.resolve())
     rc = verify_meta(args.emerald.resolve(), args.assets.resolve())
     if rc != 0:
         return rc
     rc = verify_belief(repo_root, args.emerald.resolve(), args.assets.resolve())
     if rc != 0:
         return rc
-    return verify_sim(repo_root, args.emerald.resolve(), args.assets.resolve())
+    rc = verify_sim(repo_root, args.emerald.resolve(), args.assets.resolve())
+    if rc != 0:
+        return rc
+    return verify_search(repo_root, args.emerald.resolve(), args.assets.resolve())
 
 
 if __name__ == "__main__":

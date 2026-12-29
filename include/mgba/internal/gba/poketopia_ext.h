@@ -15,6 +15,8 @@ CXX_GUARD_START
 struct GBA;
 struct PoketopiaAssetStore;
 struct PoketopiaAiDatabase;
+struct PoketopiaAiBattleDatabase;
+struct PoketopiaAiBattleSession;
 struct PoketopiaAiBattleWorker;
 
 /* Unused GBA I/O register offsets (0x04FFF800..0x04FFF80F), right after mGBA debug regs. */
@@ -2677,6 +2679,11 @@ struct GBAPoketopiaExt {
 	struct mFont* fontBold;
 	struct PoketopiaAssetStore* assets;
 	struct PoketopiaAiDatabase* aiSelectDb;
+	struct PoketopiaAiBattleDatabase* aiBattleDb;
+	struct PoketopiaAiBattleSession* aiBattleSession;
+	bool aiBattleDbChecked;
+	char aiBattleWeightsSinglesPath[512];
+	char aiBattleWeightsDoublesPath[512];
 	/* HPTL battle AI host config and lazy async worker thread state. */
 	bool headlessSyncMode;
 	struct PoketopiaAiBattleWorker* aiBattleWorker;
@@ -2720,6 +2727,21 @@ void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext);
  * Safe to call with ext == NULL (no-op). Preserved across GBAPoketopiaReset.
  */
 void GBAPoketopiaExtSetHeadlessSyncMode(struct GBAPoketopiaExt* ext, bool enabled);
+
+/*
+ * Atomically reloads Singles and/or Doubles 38-key battle AI weight TSVs into
+ * ext->aiBattleDb after cancelling any in-flight HPTL worker job.
+ * Passing NULL for a path leaves that format's weights untouched (and records
+ * any valid path for subsequent lazy DB initialization).
+ *
+ * Returns:
+ *   true when every non-NULL path parsed cleanly; false on NULL ext, missing
+ *   database, or malformed TSV (existing weights remain unchanged).
+ */
+bool GBAPoketopiaExtReloadBattleWeights(
+	struct GBAPoketopiaExt* ext,
+	const char* singlesPath,
+	const char* doublesPath);
 
 void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value);
 void GBAPoketopiaIOWrite32(struct GBA* gba, uint32_t address, uint32_t value);

@@ -5,6 +5,7 @@
  * Usage:
  *   poketopia_battle_cli --assets <dir> --belief-dump < scenario.txt
  *   poketopia_battle_cli --assets <dir> --sim-step < scenario.txt
+ *   poketopia_battle_cli --assets <dir> --think [--weights <tsv>] < scenario.txt
  *   poketopia_battle_cli --assets <dir> --weights-dump <default-singles|default-doubles|path>
  *
  * Stdin scenario commands (--belief-dump):
@@ -459,11 +460,185 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 	return ok ? 0 : 1;
 }
 
+static int RunThinkCli(const struct PoketopiaAiBattleDatabase* bdb, const char* weightsPath) {
+	struct PoketopiaAiBattleWeights customW;
+	const struct PoketopiaAiBattleWeights* weightsOverride = NULL;
+	if (weightsPath) {
+		if (!PoketopiaAiBattleLoadWeightsTsv(&customW, weightsPath)) {
+			fprintf(stderr, "Failed to load weights TSV: %s\n", weightsPath);
+			return 1;
+		}
+		weightsOverride = &customW;
+	}
+
+	struct PoketopiaAiBattleThinkReq req;
+	memset(&req, 0, sizeof(req));
+	req.promptType = POKE_AIB_PROMPT_ACTION;
+	req.baseState.activeIdx[0][0] = POKE_SIM_SLOT_NONE;
+	req.baseState.activeIdx[0][1] = POKE_SIM_SLOT_NONE;
+	req.baseState.activeIdx[1][0] = POKE_SIM_SLOT_NONE;
+	req.baseState.activeIdx[1][1] = POKE_SIM_SLOT_NONE;
+
+	char line[512];
+	while (fgets(line, sizeof(line), stdin)) {
+		if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') {
+			continue;
+		}
+		unsigned u[22];
+		int i[8];
+		memset(u, 0, sizeof(u));
+		memset(i, 0, sizeof(i));
+
+		if (sscanf(line, "FORMAT %u", &u[0]) == 1) {
+			req.format = (uint8_t) u[0];
+			req.baseState.format = (uint8_t) u[0];
+		} else if (sscanf(line, "PROMPT %u", &u[0]) == 1) {
+			req.promptType = (uint8_t) u[0];
+		} else if (sscanf(line, "BUDGET_MS %u", &u[0]) == 1) {
+			req.timeBudgetMs = (uint16_t) u[0];
+		} else if (sscanf(line, "SEED %u", &u[0]) == 1) {
+			req.searchSeed = (uint32_t) u[0];
+		} else if (sscanf(line, "TURN %u", &u[0]) == 1) {
+			req.turnNumber = (uint16_t) u[0];
+			req.baseState.turnNumber = (uint16_t) u[0];
+		} else if (sscanf(line, "SLOT_NEEDED %u", &u[0]) == 1) {
+			req.slotOrderNeeded = (uint8_t) u[0];
+		} else if (sscanf(line, "SWITCH_FORBIDDEN %u", &u[0]) == 1) {
+			req.selfSwitchForbiddenMask = (uint8_t) u[0];
+		} else if (sscanf(line, "FORCED_MASK %u", &u[0]) == 1) {
+			req.forcedSwitchSlotMask = (uint16_t) u[0];
+		} else if (sscanf(line, "CONSEC_SWITCH %u %u", &u[0], &u[1]) == 2) {
+			if (u[0] < 2u) req.baseState.consecutiveSwitches[u[0]] = (uint8_t) u[1];
+		} else if (sscanf(line, "TOTAL_SWITCH %u %u", &u[0], &u[1]) == 2) {
+			if (u[0] < 2u) req.baseState.totalSwitches[u[0]] = (uint8_t) u[1];
+		} else if (sscanf(line, "WEATHER %u %u", &u[0], &u[1]) == 2) {
+			req.baseState.weather = (uint8_t) u[0];
+			req.baseState.weatherTurns = (uint8_t) u[1];
+		} else if (sscanf(line, "TERRAIN %u %u", &u[0], &u[1]) == 2) {
+			req.baseState.terrain = (uint8_t) u[0];
+			req.baseState.terrainTurns = (uint8_t) u[1];
+		} else if (sscanf(line, "TR %u", &u[0]) == 1) {
+			req.baseState.trickRoomTurns = (uint8_t) u[0];
+		} else if (sscanf(line, "GRAVITY %u", &u[0]) == 1) {
+			req.baseState.gravityTurns = (uint8_t) u[0];
+		} else if (sscanf(line, "SIDE_SCREEN %u %u %u %u %u", &u[0], &u[1], &u[2], &u[3], &u[4]) == 5) {
+			if (u[0] < 2u) {
+				req.baseState.sideReflect[u[0]] = (uint8_t) u[1];
+				req.baseState.sideLightScreen[u[0]] = (uint8_t) u[2];
+				req.baseState.sideAuroraVeil[u[0]] = (uint8_t) u[3];
+				req.baseState.sideTailwind[u[0]] = (uint8_t) u[4];
+			}
+		} else if (sscanf(line, "SIDE_HAZARD %u %u %u %u %u", &u[0], &u[1], &u[2], &u[3], &u[4]) == 5) {
+			if (u[0] < 2u) {
+				req.baseState.sideStealthRock[u[0]] = (uint8_t) u[1];
+				req.baseState.sideSpikes[u[0]] = (uint8_t) u[2];
+				req.baseState.sideToxicSpikes[u[0]] = (uint8_t) u[3];
+				req.baseState.sideStickyWeb[u[0]] = (uint8_t) u[4];
+			}
+		} else if (sscanf(line, "GIMMICK_USED %u %u", &u[0], &u[1]) == 2) {
+			if (u[0] < 2u) req.baseState.gimmickUsedMask[u[0]] = (uint8_t) u[1];
+		} else if (strncmp(line, "MON_STATUS ", 11) == 0
+				&& sscanf(line + 11, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				req.baseState.party[u[0]][u[1]].status1 = (uint32_t) u[2];
+			}
+		} else if (strncmp(line, "MON_STAGES ", 11) == 0
+				&& sscanf(line + 11, "%u %u %d %d %d %d %d %d %d",
+					&u[0], &u[1], &i[0], &i[1], &i[2], &i[3], &i[4], &i[5], &i[6]) == 9) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				for (uint8_t s = 0; s < 7u; ++s) {
+					req.baseState.party[u[0]][u[1]].statStages[s] = (int8_t) i[s];
+				}
+			}
+		} else if (strncmp(line, "MON_VOLATILE ", 13) == 0) {
+			int nv = sscanf(line + 13, "%u %u %u %u %u %u %u %u %u %u %u %u",
+				&u[0], &u[1], &u[2], &u[3], &u[4], &u[5], &u[6], &u[7], &u[8], &u[9], &u[10], &u[11]);
+			if (nv >= 11 && u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				struct PoketopiaSimMon* m = &req.baseState.party[u[0]][u[1]];
+				m->turnsOnField = (uint8_t) u[2];
+				m->tauntTurns = (uint8_t) u[3];
+				m->encoreTurns = (uint8_t) u[4];
+				m->encoredMove = (uint16_t) u[5];
+				m->disableTurns = (uint8_t) u[6];
+				m->disabledMove = (uint16_t) u[7];
+				m->choicedMove = (uint16_t) u[8];
+				m->substituteHp = (uint16_t) u[9];
+				m->protectStreak = (uint8_t) u[10];
+				m->throatChopTurns = (nv >= 12) ? (uint8_t) u[11] : 0u;
+			}
+		} else if (strncmp(line, "MON ", 4) == 0) {
+			int n = sscanf(line + 4,
+				"%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
+				&u[0], &u[1], &u[2], &u[3], &u[4], &u[5], &u[6], &u[7], &u[8], &u[9], &u[10],
+				&u[11], &u[12], &u[13], &u[14], &u[15], &u[16], &u[17], &u[18], &u[19], &u[20], &u[21]);
+			if (n >= 22 && u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				struct PoketopiaSimMon* m = &req.baseState.party[u[0]][u[1]];
+				memset(m, 0, sizeof(*m));
+				m->species = (uint16_t) u[2];
+				m->baseSpecies = (uint16_t) u[2];
+				m->ability = (uint16_t) u[3];
+				m->item = (uint16_t) u[4];
+				for (uint8_t k = 0; k < POKE_AIB_MAX_MOVES; ++k) {
+					m->moves[k] = (uint16_t) u[5u + k];
+					m->pp[k] = m->moves[k] ? 10u : 0u;
+				}
+				m->level = (uint8_t) u[9];
+				m->curHp = (uint16_t) u[10];
+				m->maxHp = (uint16_t) u[11];
+				m->baseMaxHp = (uint16_t) u[11];
+				for (uint8_t k = 0; k < 5u; ++k) {
+					m->stats[k] = (uint16_t) u[12u + k];
+				}
+				m->type1 = (uint8_t) u[17];
+				m->type2 = (uint8_t) u[18];
+				m->baseType1 = (uint8_t) u[17];
+				m->baseType2 = (uint8_t) u[18];
+				m->teraType = (uint8_t) u[19];
+				m->dynamaxLevel = (uint8_t) u[20];
+				m->canGimmickMask = (uint8_t) u[21];
+				m->fainted = (m->curHp == 0u) ? 1u : 0u;
+				if ((uint8_t) (u[1] + 1u) > req.baseState.partyCount[u[0]]) {
+					req.baseState.partyCount[u[0]] = (uint8_t) (u[1] + 1u);
+				}
+			}
+		} else if (sscanf(line, "ACTIVE %u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_SIM_MAX_FLANKS) {
+				req.baseState.activeIdx[u[0]][u[1]] = (uint8_t) u[2];
+			}
+		}
+	}
+
+	req.weightsOverride = weightsOverride;
+	struct PoketopiaAiBattleThinkResult res;
+	bool ok = PoketopiaAiBattleDecide(bdb, NULL, &req, &res);
+	printf("{\n");
+	printf("  \"ok\": %s,\n", (ok && res.ok) ? "true" : "false");
+	printf("  \"timedOut\": %s,\n", res.timedOut ? "true" : "false");
+	printf("  \"fallbackUsed\": %s,\n", res.fallbackUsed ? "true" : "false");
+	printf("  \"bestScore\": %d,\n", res.bestScore);
+	printf("  \"nodesEvaluated\": %u,\n", res.nodesEvaluated);
+	printf("  \"elapsedMs\": %u,\n", res.elapsedMs);
+	printf("  \"searchDepth\": %u,\n", res.searchDepth);
+	printf("  \"decisions\": [\n");
+	for (uint32_t d = 0; d < 2u; ++d) {
+		const struct PoketopiaAiBattleThinkDecision* dec = &res.decisions[d];
+		printf("    {\"actionType\": %u, \"moveSlot\": %u, \"targetBattler\": %u, \"switchPartySlot\": %u, \"gimmickFlags\": %u, \"reasonCode\": %u, \"confidence\": %u}%s\n",
+			dec->actionType, dec->moveSlot, dec->targetBattler,
+			dec->switchPartySlot, dec->gimmickFlags, dec->reasonCode, dec->confidence,
+			d == 0u ? "," : "");
+	}
+	printf("  ]\n");
+	printf("}\n");
+	return (ok && res.ok) ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
 	const char* assetsDir = NULL;
 	const char* weightsDump = NULL;
+	const char* weightsPath = NULL;
 	bool beliefDump = false;
 	bool simStep = false;
+	bool thinkMode = false;
 
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--assets") == 0 && i + 1 < argc) {
@@ -472,6 +647,10 @@ int main(int argc, char** argv) {
 			beliefDump = true;
 		} else if (strcmp(argv[i], "--sim-step") == 0) {
 			simStep = true;
+		} else if (strcmp(argv[i], "--think") == 0) {
+			thinkMode = true;
+		} else if (strcmp(argv[i], "--weights") == 0 && i + 1 < argc) {
+			weightsPath = argv[++i];
 		} else if (strcmp(argv[i], "--weights-dump") == 0 && i + 1 < argc) {
 			weightsDump = argv[++i];
 		}
@@ -491,8 +670,8 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 
-	if (!assetsDir || (!beliefDump && !simStep)) {
-		fprintf(stderr, "Usage: %s --assets <dir> --belief-dump | --sim-step | --weights-dump <arg>\n", argv[0]);
+	if (!assetsDir || (!beliefDump && !simStep && !thinkMode)) {
+		fprintf(stderr, "Usage: %s --assets <dir> --belief-dump | --sim-step | --think [--weights <tsv>] | --weights-dump <arg>\n", argv[0]);
 		return 2;
 	}
 
@@ -510,6 +689,12 @@ int main(int argc, char** argv) {
 
 	if (simStep) {
 		int rc = RunSimStepCli(&bdb);
+		PoketopiaAiBattleDbDeinit(&bdb);
+		PoketopiaAiDbDeinit(&baseDb);
+		return rc;
+	}
+	if (thinkMode) {
+		int rc = RunThinkCli(&bdb, weightsPath);
 		PoketopiaAiBattleDbDeinit(&bdb);
 		PoketopiaAiDbDeinit(&baseDb);
 		return rc;

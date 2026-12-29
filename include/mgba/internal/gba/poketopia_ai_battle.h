@@ -791,6 +791,144 @@ bool PoketopiaSimStepTurnTrace(
 	uint32_t* rngState,
 	struct PoketopiaSimStepTrace* trace);
 
+/* =========================================================================
+ * Interpretable 38-Weight Evaluator & Singles/Doubles Expectiminimax+PIMC
+ * ========================================================================= */
+
+/* Forward declaration; full 464 B wire ABI lives in poketopia_ext.h. */
+struct PoketopiaAiBattlePacket;
+
+/* Prompt types matching ROM CUSTOM_AIB_PROMPT_*. */
+#define POKE_AIB_PROMPT_ACTION          0u
+#define POKE_AIB_PROMPT_FORCED_SWITCH   1u
+#define POKE_AIB_PROMPT_POST_KO_SWITCH  2u
+
+/* Wall-clock search cutoffs (ms) keeping every NPC turn strictly under 60 s. */
+#define POKE_AIB_TIME_SOFT_MAX_MS       50000u
+#define POKE_AIB_TIME_HARD_MAX_MS       55000u
+
+/* Interpretable decision reason codes reported in ThinkDecision.reasonCode. */
+#define POKE_AIB_REASON_NONE            0u
+#define POKE_AIB_REASON_KO_KILL         1u
+#define POKE_AIB_REASON_DMG_TRADE       2u
+#define POKE_AIB_REASON_SAFE_SWITCH     3u
+#define POKE_AIB_REASON_FORCED_SWITCH   4u
+#define POKE_AIB_REASON_PROTECT_TACTIC  5u
+#define POKE_AIB_REASON_FAKEOUT_RESPECT 6u
+#define POKE_AIB_REASON_GIMMICK_FINISH  7u
+#define POKE_AIB_REASON_GIMMICK_TEMPO   8u
+#define POKE_AIB_REASON_PARTNER_COMBO   9u
+#define POKE_AIB_REASON_STATUS_SETUP    10u
+#define POKE_AIB_REASON_ANTI_LOOP       11u
+#define POKE_AIB_REASON_FALLBACK        0xFEu
+
+/*
+ * Input request for PoketopiaAiBattleDecide().
+ * Side 0 inside baseState is always the AI-controlled side; side 1 is the opponent.
+ * Setting timeBudgetMs == 0 uses POKE_AIB_TIME_SOFT_MAX_MS (50000 ms).
+ */
+struct PoketopiaAiBattleThinkReq {
+	uint8_t format;                  /* POKE_AI_FORMAT_SINGLES or POKE_AI_FORMAT_DOUBLES */
+	uint8_t promptType;              /* POKE_AIB_PROMPT_* */
+	uint16_t turnNumber;
+	uint16_t timeBudgetMs;
+	uint8_t activeMask;
+	uint8_t slotOrderNeeded;         /* Bit f set when AI flank f requires a decision */
+	uint8_t selfSwitchForbiddenMask; /* Bit f set when AI flank f cannot switch voluntarily */
+	uint16_t forcedSwitchSlotMask;   /* Bit f set when AI flank f must select a replacement */
+	uint32_t searchSeed;
+	const volatile bool* cancelRequested;
+	const struct PoketopiaAiBattleWeights* weightsOverride; /* NULL uses bdb loaded weights */
+	struct PoketopiaSimState baseState;
+};
+
+/*
+ * One chosen action for an AI active flank.
+ * targetBattler uses ROM battler position IDs (0=playerL, 1=oppL, 2=playerR, 3=oppR).
+ * gimmickFlags uses ROM gimmick bitmask: (1u << POKE_AIB_ROM_GIMMICK_*), or 0 for none.
+ */
+struct PoketopiaAiBattleThinkDecision {
+	uint8_t actionType;      /* POKE_SIM_ACT_MOVE (0) or POKE_SIM_ACT_SWITCH (1) */
+	uint8_t moveSlot;        /* 0..3 */
+	uint8_t targetBattler;   /* 0..3 ROM battler position ID */
+	uint8_t switchPartySlot; /* 0..5, or 0xFF when actionType == POKE_SIM_ACT_MOVE */
+	uint8_t gimmickFlags;    /* (1u << POKE_AIB_ROM_GIMMICK_*), 0 if none */
+	uint8_t reasonCode;      /* POKE_AIB_REASON_* */
+	uint8_t confidence;      /* 0..100 */
+};
+
+/* Search output populated by PoketopiaAiBattleDecide() / DecideFromPacket(). */
+struct PoketopiaAiBattleThinkResult {
+	bool ok;
+	bool timedOut;
+	bool fallbackUsed;
+	struct PoketopiaAiBattleThinkDecision decisions[2];
+	int32_t bestScore;
+	uint32_t nodesEvaluated;
+	uint16_t elapsedMs;
+	uint8_t searchDepth;
+};
+
+/*
+ * Evaluates a simulation state from selfSide's perspective using the interpretable
+ * 38-weight linear feature model (scale: 100 = 1.0x baseline).
+ * Higher scores strictly favor selfSide; includes exponential anti-loop penalty
+ * when consecutiveSwitches[selfSide] >= 2.
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database (NULL-safe for metadata fallbacks).
+ *   w: Weight vector to apply (if NULL, uses bdb format weights or compiled defaults).
+ *   st: Battle state to evaluate.
+ *   selfSide: Evaluated side index (0 or 1).
+ * Returns:
+ *   Signed integer evaluation score (0 if st == NULL or selfSide > 1).
+ */
+int32_t PoketopiaAiBattleEvalState(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiBattleWeights* w,
+	const struct PoketopiaSimState* st,
+	uint8_t selfSide);
+
+/*
+ * Selects optimal legal AI decision(s) using separate Singles (1v1 simultaneous
+ * matrix) or Doubles (2v2 coordinated joint search) Expectiminimax + PIMC iterative
+ * deepening with a hard wall-clock cutoff and cooperative cancellation polling.
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database (required).
+ *   sess: Optional Bayesian belief session for PIMC opponent determinization.
+ *   req: Think request describing prompt, baseState, budget, and cancel flag.
+ *   out: Destination result struct completely overwritten on return.
+ * Returns:
+ *   true when *out contains valid legal decision(s); false on NULL args or invalid format.
+ */
+bool PoketopiaAiBattleDecide(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiBattleSession* sess,
+	const struct PoketopiaAiBattleThinkReq* req,
+	struct PoketopiaAiBattleThinkResult* out);
+
+/*
+ * Decodes a 464-byte HPTL OP_THINK_START packet into PoketopiaAiBattleThinkReq
+ * (remapping ROM weather, terrain, battler positions, and gimmick bitmasks),
+ * executes PoketopiaAiBattleDecide(), and writes ROM-ready decisions to *out.
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database (required).
+ *   sess: Active host belief session initialized from OP_INIT / SYNC_SELF / OBSERVE.
+ *   thinkPkt: 464-byte little-endian HPTL wire packet.
+ *   cancelRequested: Optional volatile flag polled inside every search loop iteration.
+ *   out: Destination result struct.
+ * Returns:
+ *   true when *out contains valid legal decision(s); false on invalid input.
+ */
+bool PoketopiaAiBattleDecideFromPacket(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiBattleSession* sess,
+	const struct PoketopiaAiBattlePacket* thinkPkt,
+	const volatile bool* cancelRequested,
+	struct PoketopiaAiBattleThinkResult* out);
+
 #ifdef __cplusplus
 }
 #endif
