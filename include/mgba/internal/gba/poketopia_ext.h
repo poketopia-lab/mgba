@@ -719,6 +719,8 @@ enum PoketopiaColosseumIntermissionSubMode {
 #define POKE_COLOSSEUM_PFLAG_CAULDRON_CLAWBACK (1u << 3)
 #define POKE_COLOSSEUM_PFLAG_FAQ_OPEN          (1u << 4)
 #define POKE_COLOSSEUM_PFLAG_FAQ_FIRST_TIME    (1u << 5)
+#define POKE_COLOSSEUM_PFLAG_STANDALONE_TAB    (1u << 6)
+#define POKE_COLOSSEUM_PFLAG_RETURN_TO_PICKER  (1u << 7)
 
 enum PoketopiaColosseumSpecialKind {
 	POKE_COLOSSEUM_SPECIAL_NONE     = 0,
