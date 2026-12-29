@@ -2208,6 +2208,19 @@ enum PoketopiaPokedexGimmickAxis {
 #define POKE_DEX_FLAG_CAN_RETURN_HOME    (1u << 6)
 #define POKE_DEX_FLAG_HAS_EVO_HISTORY    (1u << 7)
 
+/* Per-species active Balance modification breakdown bitmask (modMask in listRows, evos, forms, currentModMask). */
+#define POKE_DEX_MOD_STATS               (1u << 0)
+#define POKE_DEX_MOD_TYPES               (1u << 1)
+#define POKE_DEX_MOD_ABILITIES           (1u << 2)
+#define POKE_DEX_MOD_BONUS_MOVES         (1u << 3)
+#define POKE_DEX_MOD_FORM_CHANGE         (1u << 4)
+
+/* Active vanilla-ability spec modification bitmask for Tab 0 slots (PoketopiaPokedexPacket.abilitySpecModMask). */
+#define POKE_DEX_ABSPEC_SLOT0            (1u << 0)
+#define POKE_DEX_ABSPEC_SLOT1            (1u << 1)
+#define POKE_DEX_ABSPEC_HIDDEN           (1u << 2)
+#define POKE_DEX_ABSPEC_PASSIVE          (1u << 3)
+
 #define POKE_DEX_ROW_ORIGIN_MON          (1u << 0)
 #define POKE_DEX_ROW_BALANCE_MOD         (1u << 1)
 #define POKE_DEX_ROW_OPPONENT_SIDE       (1u << 2)
@@ -2228,6 +2241,7 @@ enum PoketopiaPokedexGimmickAxis {
 #define POKE_DEX_FORM_FLAG_ACTIVE        (1u << 0)
 #define POKE_DEX_FORM_FLAG_BALANCE_MOD   (1u << 1)
 #define POKE_DEX_FORM_FLAG_SELECTABLE    (1u << 2)
+#define POKE_DEX_FORM_MOD_SHIFT          3u
 
 struct PoketopiaPokedexListRow {
 	uint16_t species;
@@ -2235,7 +2249,7 @@ struct PoketopiaPokedexListRow {
 	uint8_t costQuarter;
 	uint8_t tier;
 	uint8_t rowFlags;
-	uint8_t type1;
+	uint8_t modMask;
 };
 
 struct PoketopiaPokedexMoveRow {
@@ -2264,7 +2278,8 @@ struct PoketopiaPokedexEvoEntry {
 	uint8_t evoFlags;
 	uint8_t type1;
 	uint8_t type2;
-	uint16_t reserved;
+	uint8_t modMask;
+	uint8_t reserved;
 };
 
 struct PoketopiaPokedexFormEntry {
@@ -2369,7 +2384,11 @@ struct PoketopiaPokedexPacket {
 	uint8_t rankGimmickAxis;
 
 	union PoketopiaPokedexTabPayload tab;
-	uint8_t statusUtf8[48];
+	uint8_t currentModMask;
+	uint8_t abilityCursor;
+	uint8_t abilityDetailOpen;
+	uint8_t abilitySpecModMask;
+	uint8_t statusUtf8[44];
 };
 
 static_assert(sizeof(struct PoketopiaPokedexListRow) == 8, "PoketopiaPokedexListRow ABI size must be 8 B");
@@ -2378,6 +2397,7 @@ static_assert(sizeof(struct PoketopiaPokedexEvoEntry) == 12, "PoketopiaPokedexEv
 static_assert(sizeof(struct PoketopiaPokedexFormEntry) == 12, "PoketopiaPokedexFormEntry ABI size must be 12 B");
 static_assert(sizeof(union PoketopiaPokedexTabPayload) == 248, "PoketopiaPokedexTabPayload ABI size must be 248 B");
 static_assert(sizeof(struct PoketopiaPokedexPacket) == 464, "PoketopiaPokedexPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaPokedexPacket, currentModMask) == 0x1A0, "HPTK currentModMask offset must match ROM (0x1A0)");
 static_assert(offsetof(struct PoketopiaPartyPickerPacket, rows) == 0x020, "HPTJ rows offset must match ROM (0x020)");
 static_assert(offsetof(struct PoketopiaPartyPickerPacket, focusedMons) == 0x0A0, "HPTJ focusedMons offset must match ROM (0x0A0)");
 static_assert(offsetof(struct PoketopiaPartyPickerPacket, focusedTitleUtf8) == 0x0E8, "HPTJ focusedTitleUtf8 offset must match ROM (0x0E8)");
