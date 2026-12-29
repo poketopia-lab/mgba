@@ -931,6 +931,76 @@ static bool LoadSpeciesBuildsTsv(struct PoketopiaAiBattleDatabase* bdb, const ch
 	return true;
 }
 
+static void MatchSimAbilitySymbol(struct PoketopiaAiSimAbilityIds* ids, const char* sym, uint16_t id) {
+	if (strcmp(sym, "ABILITY_UNSEEN_FIST") == 0) ids->unseenFist = id;
+	else if (strcmp(sym, "ABILITY_PIERCING_DRILL") == 0) ids->piercingDrill = id;
+	else if (strcmp(sym, "ABILITY_ADAPTABILITY") == 0) ids->adaptability = id;
+	else if (strcmp(sym, "ABILITY_GORILLA_TACTICS") == 0) ids->gorillaTactics = id;
+	else if (strcmp(sym, "ABILITY_MULTISCALE") == 0) ids->multiscale = id;
+	else if (strcmp(sym, "ABILITY_SHADOW_SHIELD") == 0) ids->shadowShield = id;
+	else if (strcmp(sym, "ABILITY_TERA_SHELL") == 0) ids->teraShell = id;
+	else if (strcmp(sym, "ABILITY_GUTS") == 0) ids->guts = id;
+	else if (strcmp(sym, "ABILITY_HUGE_POWER") == 0) ids->hugePower = id;
+	else if (strcmp(sym, "ABILITY_PURE_POWER") == 0) ids->purePower = id;
+	else if (strcmp(sym, "ABILITY_FUR_COAT") == 0) ids->furCoat = id;
+	else if (strcmp(sym, "ABILITY_ICE_SCALES") == 0) ids->iceScales = id;
+	else if (strcmp(sym, "ABILITY_TECHNICIAN") == 0) ids->technician = id;
+	else if (strcmp(sym, "ABILITY_TOUGH_CLAWS") == 0) ids->toughClaws = id;
+	else if (strcmp(sym, "ABILITY_SHEER_FORCE") == 0) ids->sheerForce = id;
+	else if (strcmp(sym, "ABILITY_MAGIC_GUARD") == 0) ids->magicGuard = id;
+	else if (strcmp(sym, "ABILITY_UNAWARE") == 0) ids->unaware = id;
+	else if (strcmp(sym, "ABILITY_LEVITATE") == 0) ids->levitate = id;
+	else if (strcmp(sym, "ABILITY_CHLOROPHYLL") == 0) ids->chlorophyll = id;
+	else if (strcmp(sym, "ABILITY_SWIFT_SWIM") == 0) ids->swiftSwim = id;
+	else if (strcmp(sym, "ABILITY_SAND_RUSH") == 0) ids->sandRush = id;
+	else if (strcmp(sym, "ABILITY_SLUSH_RUSH") == 0) ids->slushRush = id;
+	else if (strcmp(sym, "ABILITY_SURGE_SURFER") == 0) ids->surgeSurfer = id;
+	else if (strcmp(sym, "ABILITY_QUICK_FEET") == 0) ids->quickFeet = id;
+	else if (strcmp(sym, "ABILITY_INNER_FOCUS") == 0) ids->innerFocus = id;
+	else if (strcmp(sym, "ABILITY_OBLIVIOUS") == 0) ids->oblivious = id;
+	else if (strcmp(sym, "ABILITY_OWN_TEMPO") == 0) ids->ownTempo = id;
+	else if (strcmp(sym, "ABILITY_SCRAPPY") == 0) ids->scrappy = id;
+	else if (strcmp(sym, "ABILITY_MINDS_EYE") == 0) ids->mindsEye = id;
+	else if (strcmp(sym, "ABILITY_INFILTRATOR") == 0) ids->infiltrator = id;
+	else if (strcmp(sym, "ABILITY_STURDY") == 0) ids->sturdy = id;
+	else if (strcmp(sym, "ABILITY_FLASH_FIRE") == 0) ids->flashFire = id;
+	else if (strcmp(sym, "ABILITY_IRON_FIST") == 0) ids->ironFist = id;
+	else if (strcmp(sym, "ABILITY_SOLAR_POWER") == 0) ids->solarPower = id;
+	else if (strcmp(sym, "ABILITY_SAND_FORCE") == 0) ids->sandForce = id;
+	else if (strcmp(sym, "ABILITY_PRANKSTER") == 0) ids->prankster = id;
+	else if (strcmp(sym, "ABILITY_INTIMIDATE") == 0) ids->intimidate = id;
+	else if (strcmp(sym, "ABILITY_CONTRARY") == 0) ids->contrary = id;
+	else if (strcmp(sym, "ABILITY_SIMPLE") == 0) ids->simple = id;
+}
+
+static bool LoadSimAbilitySymbols(struct PoketopiaAiBattleDatabase* bdb, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return false;
+	}
+	char* line = NULL;
+	size_t lineCap = 0u;
+	bool oom = false;
+	while (ReadDynamicLine(fp, &line, &lineCap, &oom)) {
+		char* s = TrimWhitespaceInPlace(line);
+		if (*s == '\0' || *s == '#') {
+			continue;
+		}
+		char* cols[3];
+		if (SplitTabColumns(s, cols, 3u) < 2u) {
+			continue;
+		}
+		uint32_t id = 0u;
+		if (!ParseUint32Strict(cols[0], &id) || id == 0u || id >= POKE_AI_MAX_ABILITIES_CAP) {
+			continue;
+		}
+		MatchSimAbilitySymbol(&bdb->simAbilities, TrimWhitespaceInPlace(cols[1]), (uint16_t) id);
+	}
+	free(line);
+	fclose(fp);
+	return !oom;
+}
+
 bool PoketopiaAiBattleDbInit(
 	struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiDatabase* baseDb,
@@ -983,6 +1053,11 @@ bool PoketopiaAiBattleDbInit(
 	}
 	if (JoinPath(path, sizeof(path), assetsDir, "battle_weights_doubles.tsv")
 			&& FileExistsReadable(path) && !PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsDoubles, path)) {
+		PoketopiaAiBattleDbDeinit(bdb);
+		return false;
+	}
+	if (JoinPath(path, sizeof(path), assetsDir, "abilities_symbols.tsv")
+			&& FileExistsReadable(path) && !LoadSimAbilitySymbols(bdb, path)) {
 		PoketopiaAiBattleDbDeinit(bdb);
 		return false;
 	}
@@ -2218,4 +2293,2094 @@ void PoketopiaAiBattleBuildDeterminizedSample(
 			ComputeMonStats(kDefaultBase, m->level, m->nature, m->evPreset, m->gimmickFlags, m->stats);
 		}
 	}
+}
+
+/* =========================================================================
+ * 4-Gimmick ROM-Parity Battle Simulator (zero heap allocation)
+ * ========================================================================= */
+
+/* Type ID constants matching emerald-poketopia include/constants/pokemon.h. */
+#define SIM_T_NONE     0u
+#define SIM_T_NORMAL   1u
+#define SIM_T_FIGHTING 2u
+#define SIM_T_FLYING   3u
+#define SIM_T_POISON   4u
+#define SIM_T_GROUND   5u
+#define SIM_T_ROCK     6u
+#define SIM_T_BUG      7u
+#define SIM_T_GHOST    8u
+#define SIM_T_STEEL    9u
+#define SIM_T_MYSTERY  10u
+#define SIM_T_FIRE     11u
+#define SIM_T_WATER    12u
+#define SIM_T_GRASS    13u
+#define SIM_T_ELECTRIC 14u
+#define SIM_T_PSYCHIC  15u
+#define SIM_T_ICE      16u
+#define SIM_T_DRAGON   17u
+#define SIM_T_DARK     18u
+#define SIM_T_FAIRY    19u
+#define SIM_T_STELLAR  20u
+
+/* Specific ROM move IDs not uniquely identified by POKE_AI_MFLAG_* alone. */
+#define SIM_MOVE_GUILLOTINE     12u
+#define SIM_MOVE_SWORDS_DANCE   14u
+#define SIM_MOVE_WHIRLWIND      18u
+#define SIM_MOVE_HORN_DRILL     32u
+#define SIM_MOVE_ROAR           46u
+#define SIM_MOVE_DISABLE        50u
+#define SIM_MOVE_LOW_KICK       67u
+#define SIM_MOVE_SLEEP_POWDER   79u
+#define SIM_MOVE_THUNDER_WAVE   86u
+#define SIM_MOVE_EARTHQUAKE     89u
+#define SIM_MOVE_FISSURE        90u
+#define SIM_MOVE_TOXIC          92u
+#define SIM_MOVE_AGILITY        97u
+#define SIM_MOVE_RECOVER        105u
+#define SIM_MOVE_LIGHT_SCREEN   113u
+#define SIM_MOVE_HAZE           114u
+#define SIM_MOVE_REFLECT        115u
+#define SIM_MOVE_AMNESIA        133u
+#define SIM_MOVE_SOFT_BOILED    135u
+#define SIM_MOVE_SPORE          147u
+#define SIM_MOVE_SUBSTITUTE     164u
+#define SIM_MOVE_STRUGGLE       165u
+#define SIM_MOVE_FLAIL          175u
+#define SIM_MOVE_REVERSAL       179u
+#define SIM_MOVE_PROTECT        182u
+#define SIM_MOVE_SPIKES         191u
+#define SIM_MOVE_DETECT         197u
+#define SIM_MOVE_ENCORE         227u
+#define SIM_MOVE_RAPID_SPIN     229u
+#define SIM_MOVE_MORNING_SUN    234u
+#define SIM_MOVE_SYNTHESIS      235u
+#define SIM_MOVE_MOONLIGHT      236u
+#define SIM_MOVE_FAKE_OUT       252u
+#define SIM_MOVE_WILL_O_WISP    261u
+#define SIM_MOVE_TAUNT          269u
+#define SIM_MOVE_KNOCK_OFF      282u
+#define SIM_MOVE_ERUPTION       284u
+#define SIM_MOVE_SLACK_OFF      303u
+#define SIM_MOVE_WATER_SPOUT    323u
+#define SIM_MOVE_SHEER_COLD     329u
+#define SIM_MOVE_IRON_DEFENSE   334u
+#define SIM_MOVE_BULK_UP        339u
+#define SIM_MOVE_CALM_MIND      347u
+#define SIM_MOVE_DRAGON_DANCE   349u
+#define SIM_MOVE_ROOST          355u
+#define SIM_MOVE_GRAVITY        356u
+#define SIM_MOVE_TAILWIND       366u
+#define SIM_MOVE_U_TURN         369u
+#define SIM_MOVE_WRING_OUT      378u
+#define SIM_MOVE_TOXIC_SPIKES   390u
+#define SIM_MOVE_NASTY_PLOT     417u
+#define SIM_MOVE_DEFOG          432u
+#define SIM_MOVE_TRICK_ROOM     433u
+#define SIM_MOVE_STEALTH_ROCK   446u
+#define SIM_MOVE_GRASS_KNOT     447u
+#define SIM_MOVE_CRUSH_GRIP     462u
+#define SIM_MOVE_WIDE_GUARD     469u
+#define SIM_MOVE_QUICK_GUARD    501u
+#define SIM_MOVE_CIRCLE_THROW   509u
+#define SIM_MOVE_VOLT_SWITCH    521u
+#define SIM_MOVE_DRAGON_TAIL    525u
+#define SIM_MOVE_STICKY_WEB     564u
+#define SIM_MOVE_PARTING_SHOT   575u
+#define SIM_MOVE_KINGS_SHIELD   588u
+#define SIM_MOVE_SPIKY_SHIELD   596u
+#define SIM_MOVE_BANEFUL_BUNKER 624u
+#define SIM_MOVE_AURORA_VEIL    657u
+#define SIM_MOVE_OBSTRUCT       720u
+#define SIM_MOVE_GRASSY_GLIDE   731u
+#define SIM_MOVE_FLIP_TURN      740u
+#define SIM_MOVE_DRAGON_ENERGY  748u
+#define SIM_MOVE_TERA_BLAST     779u
+#define SIM_MOVE_SILK_TRAP      780u
+#define SIM_MOVE_BURNING_BULWARK 836u
+#define SIM_MOVE_MAX_GUARD      883u
+
+/* Specific ROM item IDs not uniquely identified by POKE_AI_IFLAG_* alone. */
+#define SIM_ITEM_LEFTOVERS        472u
+#define SIM_ITEM_BLACK_SLUDGE     487u
+#define SIM_ITEM_ROCKY_HELMET     496u
+#define SIM_ITEM_RED_CARD         498u
+#define SIM_ITEM_HEAVY_DUTY_BOOTS 510u
+#define SIM_ITEM_SITRUS_BERRY     523u
+
+/* Species constants for invariant exceptions in Dynamax and Stellar Tera. */
+#define SIM_SPECIES_SHEDINJA          292u
+#define SIM_SPECIES_TERAPAGOS_STELLAR 1433u
+
+static const struct PoketopiaAiMoveMeta* SimGetMoveMeta(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint16_t moveId) {
+	if (!bdb || !bdb->baseDb || !bdb->baseDb->moves
+			|| moveId == 0u || moveId >= POKE_AI_MAX_MOVES_CAP) {
+		return NULL;
+	}
+	const struct PoketopiaAiMoveMeta* mm = &bdb->baseDb->moves[moveId];
+	return mm->valid ? mm : NULL;
+}
+
+static uint32_t SimGetItemFlags(const struct PoketopiaAiBattleDatabase* bdb, uint16_t itemId) {
+	if (!bdb || !bdb->baseDb || !bdb->baseDb->items
+			|| itemId == 0u || itemId >= POKE_AI_MAX_ITEMS_CAP) {
+		return 0u;
+	}
+	return bdb->baseDb->items[itemId].flags;
+}
+
+static uint64_t SimGetAbilityFlags(const struct PoketopiaAiBattleDatabase* bdb, uint16_t abId) {
+	if (!bdb || !bdb->baseDb || !bdb->baseDb->abilities
+			|| abId == 0u || abId >= POKE_AI_MAX_ABILITIES_CAP) {
+		return 0ULL;
+	}
+	return bdb->baseDb->abilities[abId].flags;
+}
+
+static uint8_t SimGetAbilityImmuneType(const struct PoketopiaAiBattleDatabase* bdb, uint16_t abId) {
+	if (!bdb || !bdb->baseDb || !bdb->baseDb->abilities
+			|| abId == 0u || abId >= POKE_AI_MAX_ABILITIES_CAP) {
+		return 0u;
+	}
+	return bdb->baseDb->abilities[abId].immuneType;
+}
+
+static const struct PoketopiaAiSpeciesMeta* SimGetSpeciesMeta(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint16_t species) {
+	if (!bdb || !bdb->baseDb || !bdb->baseDb->species
+			|| species == 0u || species >= POKE_AI_MAX_SPECIES_CAP) {
+		return NULL;
+	}
+	const struct PoketopiaAiSpeciesMeta* sm = &bdb->baseDb->species[species];
+	return sm->valid ? sm : NULL;
+}
+
+static bool SimIsAbility(uint16_t abId, uint16_t targetId) {
+	return targetId != 0u && abId == targetId;
+}
+
+static bool SimIsOhkoMove(uint16_t moveId) {
+	return moveId == SIM_MOVE_GUILLOTINE || moveId == SIM_MOVE_HORN_DRILL
+		|| moveId == SIM_MOVE_FISSURE || moveId == SIM_MOVE_SHEER_COLD;
+}
+
+static bool SimIsPhazeMove(uint16_t moveId) {
+	return moveId == SIM_MOVE_ROAR || moveId == SIM_MOVE_WHIRLWIND
+		|| moveId == SIM_MOVE_DRAGON_TAIL || moveId == SIM_MOVE_CIRCLE_THROW;
+}
+
+static bool SimIsHpDependentMove(uint16_t moveId) {
+	return moveId == SIM_MOVE_ERUPTION || moveId == SIM_MOVE_WATER_SPOUT
+		|| moveId == SIM_MOVE_DRAGON_ENERGY || moveId == SIM_MOVE_FLAIL
+		|| moveId == SIM_MOVE_REVERSAL || moveId == SIM_MOVE_LOW_KICK
+		|| moveId == SIM_MOVE_GRASS_KNOT || moveId == SIM_MOVE_CRUSH_GRIP
+		|| moveId == SIM_MOVE_WRING_OUT;
+}
+
+static bool SimIsSingleProtectMove(const struct PoketopiaAiBattleDatabase* bdb, uint16_t moveId) {
+	if (moveId == SIM_MOVE_MAX_GUARD) {
+		return false;
+	}
+	const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, moveId);
+	if (mm && (mm->flags & POKE_AI_MFLAG_PROTECT) != 0ULL) {
+		return true;
+	}
+	return moveId == SIM_MOVE_PROTECT || moveId == SIM_MOVE_DETECT
+		|| moveId == SIM_MOVE_SPIKY_SHIELD || moveId == SIM_MOVE_KINGS_SHIELD
+		|| moveId == SIM_MOVE_BANEFUL_BUNKER || moveId == SIM_MOVE_OBSTRUCT
+		|| moveId == SIM_MOVE_SILK_TRAP || moveId == SIM_MOVE_BURNING_BULWARK;
+}
+
+static bool SimIsFlankValid(const struct PoketopiaSimState* st, uint8_t side, uint8_t flank) {
+	if (!st || side >= 2u || flank >= POKE_SIM_MAX_FLANKS) {
+		return false;
+	}
+	if (st->format == POKE_AI_FORMAT_SINGLES && flank > 0u) {
+		return false;
+	}
+	return true;
+}
+
+static struct PoketopiaSimMon* SimGetActiveMonMut(
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank) {
+	if (!SimIsFlankValid(st, side, flank)) {
+		return NULL;
+	}
+	uint8_t slot = st->activeIdx[side][flank];
+	if (slot >= POKE_AIB_MAX_PARTY) {
+		return NULL;
+	}
+	struct PoketopiaSimMon* mon = &st->party[side][slot];
+	if (mon->species == 0u || mon->fainted || mon->curHp == 0u) {
+		return NULL;
+	}
+	return mon;
+}
+
+static const struct PoketopiaSimMon* SimGetActiveMon(
+	const struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank) {
+	if (!SimIsFlankValid(st, side, flank)) {
+		return NULL;
+	}
+	uint8_t slot = st->activeIdx[side][flank];
+	if (slot >= POKE_AIB_MAX_PARTY) {
+		return NULL;
+	}
+	const struct PoketopiaSimMon* mon = &st->party[side][slot];
+	if (mon->species == 0u || mon->fainted || mon->curHp == 0u) {
+		return NULL;
+	}
+	return mon;
+}
+
+static bool SimMonHasType(const struct PoketopiaSimMon* mon, uint8_t t) {
+	return mon->type1 == t || mon->type2 == t;
+}
+
+static bool SimMonHasBaseType(const struct PoketopiaSimMon* mon, uint8_t t) {
+	uint8_t bt1 = mon->baseType1 ? mon->baseType1 : mon->type1;
+	uint8_t bt2 = mon->baseType2 ? mon->baseType2 : mon->type2;
+	return bt1 == t || bt2 == t;
+}
+
+static bool SimIsGrounded(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	const struct PoketopiaSimMon* mon) {
+	if (st && st->gravityTurns > 0u) {
+		return true;
+	}
+	if (SimMonHasType(mon, SIM_T_FLYING)) {
+		return false;
+	}
+	if (bdb && SimIsAbility(mon->ability, bdb->simAbilities.levitate)) {
+		return false;
+	}
+	if (SimGetItemFlags(bdb, mon->item) & POKE_AI_IFLAG_AIR_BALLOON) {
+		return false;
+	}
+	return true;
+}
+
+/* Gen 3+ stat-stage multiplier using exact numerator/denominator integers. */
+static uint32_t SimApplyStage(uint32_t baseVal, int8_t stage) {
+	int8_t s = stage;
+	if (s < -6) s = -6;
+	if (s > 6) s = 6;
+	uint32_t num = (s >= 0) ? (uint32_t) (2 + s) : 2u;
+	uint32_t den = (s < 0) ? (uint32_t) (2 - s) : 2u;
+	uint32_t out = (baseVal * num) / den;
+	return out > 0u ? out : 1u;
+}
+
+/* Q12 (4096 = 1.0x) half-down multiply matching emerald-poketopia damage math. */
+static uint32_t SimMulQ12(uint32_t val, uint32_t q12) {
+	uint64_t prod = (uint64_t) val * (uint64_t) q12;
+	uint32_t rem = (uint32_t) (prod & 4095ULL);
+	uint32_t q = (uint32_t) (prod >> 12);
+	if (rem > 2048u) {
+		q++;
+	}
+	return q;
+}
+
+static bool SimApplyStatStageChange(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimMon* mon,
+	uint8_t stageIdx,
+	int8_t delta,
+	bool fromSelf) {
+	if (!mon || stageIdx >= 7u || delta == 0 || mon->fainted) {
+		return false;
+	}
+	int8_t effDelta = delta;
+	uint64_t abFlags = SimGetAbilityFlags(bdb, mon->ability);
+	uint32_t itFlags = SimGetItemFlags(bdb, mon->item);
+	if ((abFlags & POKE_AI_AFLAG_CONTRARY)
+			|| (bdb && SimIsAbility(mon->ability, bdb->simAbilities.contrary))) {
+		effDelta = (int8_t) (-effDelta);
+	}
+	if ((abFlags & POKE_AI_AFLAG_SIMPLE)
+			|| (bdb && SimIsAbility(mon->ability, bdb->simAbilities.simple))) {
+		effDelta = (int8_t) (effDelta * 2);
+	}
+	if (!fromSelf && effDelta < 0) {
+		if ((abFlags & POKE_AI_AFLAG_CLEAR_BODY_LIKE)
+				|| (itFlags & POKE_AI_IFLAG_CLEAR_AMULET)) {
+			return false;
+		}
+	}
+	int32_t next = (int32_t) mon->statStages[stageIdx] + effDelta;
+	if (next > 6) next = 6;
+	if (next < -6) next = -6;
+	if (next == (int32_t) mon->statStages[stageIdx]) {
+		return false;
+	}
+	mon->statStages[stageIdx] = (int8_t) next;
+	return true;
+}
+
+static void SimSyncFainted(struct PoketopiaSimMon* mon) {
+	if (mon->curHp == 0u) {
+		mon->fainted = 1u;
+		mon->activeGimmick = POKE_AIB_ROM_GIMMICK_NONE;
+		mon->dynamaxTurns = 0u;
+		mon->protectedMove = 0u;
+		mon->flinched = 0u;
+		mon->substituteHp = 0u;
+	}
+}
+
+static bool SimDealDirectDamage(struct PoketopiaSimMon* mon, uint16_t dmg) {
+	if (!mon || mon->fainted || dmg == 0u) {
+		return false;
+	}
+	if (dmg >= mon->curHp) {
+		mon->curHp = 0u;
+		SimSyncFainted(mon);
+	} else {
+		mon->curHp = (uint16_t) (mon->curHp - dmg);
+	}
+	return true;
+}
+
+static void SimHealHp(struct PoketopiaSimMon* mon, uint16_t amount) {
+	if (!mon || mon->fainted || amount == 0u || mon->curHp >= mon->maxHp) {
+		return;
+	}
+	uint32_t next = (uint32_t) mon->curHp + amount;
+	mon->curHp = (uint16_t) (next > mon->maxHp ? mon->maxHp : next);
+}
+
+/* ---------- Public power conversion helpers ---------- */
+
+uint16_t PoketopiaSimGetZMovePower(uint16_t basePower, bool isOhko) {
+	if (isOhko) {
+		return 180u;
+	}
+	if (basePower >= 140u) return 200u;
+	if (basePower >= 130u) return 195u;
+	if (basePower >= 120u) return 190u;
+	if (basePower >= 110u) return 185u;
+	if (basePower >= 100u) return 180u;
+	if (basePower >= 90u)  return 175u;
+	if (basePower >= 80u)  return 160u;
+	if (basePower >= 70u)  return 140u;
+	if (basePower >= 60u)  return 120u;
+	return 100u;
+}
+
+uint16_t PoketopiaSimGetMaxMovePower(uint16_t basePower, uint8_t moveType) {
+	if (moveType == SIM_T_FIGHTING || moveType == SIM_T_POISON) {
+		if (basePower <= 40u)  return 70u;
+		if (basePower <= 50u)  return 75u;
+		if (basePower <= 60u)  return 80u;
+		if (basePower <= 70u)  return 85u;
+		if (basePower <= 100u) return 90u;
+		if (basePower <= 140u) return 95u;
+		return 100u;
+	}
+	if (basePower <= 40u)  return 90u;
+	if (basePower <= 50u)  return 100u;
+	if (basePower <= 60u)  return 110u;
+	if (basePower <= 70u)  return 120u;
+	if (basePower <= 100u) return 130u;
+	if (basePower <= 140u) return 140u;
+	return 150u;
+}
+
+/* ---------- Speed, move typing, priority, STAB, and protection ---------- */
+
+uint16_t PoketopiaSimCalcEffectiveSpeed(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank) {
+	const struct PoketopiaSimMon* mon = SimGetActiveMon(st, side, flank);
+	if (!mon) {
+		return 0u;
+	}
+	uint32_t spe = SimApplyStage(mon->stats[4] ? mon->stats[4] : 1u, mon->statStages[4]);
+	uint32_t itFlags = SimGetItemFlags(bdb, mon->item);
+	bool isDmax = (mon->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX);
+
+	/* Choice Scarf boost is disabled while Dynamaxed per ROM battle_util.c. */
+	if (!isDmax && (itFlags & POKE_AI_IFLAG_CHOICE_SCARF)) {
+		spe = (spe * 3u) / 2u;
+	}
+	if (itFlags & POKE_AI_IFLAG_SLOW_ITEM) {
+		spe /= 2u;
+	}
+	if (st->sideTailwind[side] > 0u) {
+		spe *= 2u;
+	}
+	if (bdb) {
+		const struct PoketopiaAiSimAbilityIds* sa = &bdb->simAbilities;
+		if (st->weather == POKE_SIM_WEATHER_SUN && SimIsAbility(mon->ability, sa->chlorophyll)) spe *= 2u;
+		else if (st->weather == POKE_SIM_WEATHER_RAIN && SimIsAbility(mon->ability, sa->swiftSwim)) spe *= 2u;
+		else if (st->weather == POKE_SIM_WEATHER_SAND && SimIsAbility(mon->ability, sa->sandRush)) spe *= 2u;
+		else if (st->weather == POKE_SIM_WEATHER_SNOW && SimIsAbility(mon->ability, sa->slushRush)) spe *= 2u;
+		else if (st->terrain == POKE_SIM_TERRAIN_ELECTRIC && SimIsAbility(mon->ability, sa->surgeSurfer)) spe *= 2u;
+
+		if ((mon->status1 & POKE_SIM_STATUS1_PARALYSIS) != 0u) {
+			if (SimIsAbility(mon->ability, sa->quickFeet)) {
+				spe = (spe * 3u) / 2u;
+			} else {
+				spe /= 2u;
+			}
+		}
+	} else if ((mon->status1 & POKE_SIM_STATUS1_PARALYSIS) != 0u) {
+		spe /= 2u;
+	}
+
+	if (spe == 0u) {
+		spe = 1u;
+	}
+	return (uint16_t) (spe > 0xFFFFu ? 0xFFFFu : spe);
+}
+
+static uint8_t SimCalcMoveType(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimMon* atk,
+	uint16_t moveId,
+	bool isTera) {
+	const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, moveId);
+	uint8_t mvType = mm ? mm->type : SIM_T_NORMAL;
+	if (moveId == SIM_MOVE_TERA_BLAST && isTera && atk->teraType != SIM_T_NONE) {
+		return atk->teraType;
+	}
+	return mvType;
+}
+
+static bool SimIsStellarTypeBoosted(
+	const struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t moveType) {
+	if (side >= 2u || moveType >= 32u) {
+		return false;
+	}
+	return (st->stellarUsedTypeMask[side] & (1u << moveType)) == 0u;
+}
+
+static int8_t SimCalcMovePriority(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	const struct PoketopiaSimMon* atk,
+	uint16_t moveId,
+	bool isDmax) {
+	const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, moveId);
+	if (!mm) {
+		return 0;
+	}
+	if (isDmax && mm->category == POKE_AI_CAT_STATUS) {
+		return 4; /* MOVE_MAX_GUARD priority +4 */
+	}
+	int8_t prio = mm->priority;
+	/* Dynamax suppresses Prankster +1 and Grassy Glide +1 priority modifiers. */
+	if (!isDmax) {
+		uint64_t abFlags = SimGetAbilityFlags(bdb, atk->ability);
+		bool isPrankster = ((abFlags & POKE_AI_AFLAG_PRANKSTER) != 0ULL)
+			|| (bdb && SimIsAbility(atk->ability, bdb->simAbilities.prankster));
+		if (isPrankster && mm->category == POKE_AI_CAT_STATUS) {
+			prio = (int8_t) (prio + 1);
+		}
+		if (moveId == SIM_MOVE_GRASSY_GLIDE
+				&& st->terrain == POKE_SIM_TERRAIN_GRASSY
+				&& SimIsGrounded(bdb, st, atk)) {
+			prio = (int8_t) (prio + 1);
+		}
+	}
+	return prio;
+}
+
+static uint32_t SimCalcStabQ12(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	const struct PoketopiaSimMon* atk,
+	uint8_t moveType,
+	bool isTera) {
+	bool isBase = SimMonHasBaseType(atk, moveType);
+	bool isAdapt = bdb && SimIsAbility(atk->ability, bdb->simAbilities.adaptability);
+	if (isTera && atk->teraType != SIM_T_NONE) {
+		if (atk->teraType == SIM_T_STELLAR) {
+			bool boosted = SimIsStellarTypeBoosted(st, atkSide, moveType);
+			if (isBase) {
+				return boosted ? 8192u : 6144u; /* 2.0x / 1.5x */
+			}
+			return boosted ? 4915u : 4096u; /* 1.2x / 1.0x */
+		}
+		bool isTeraMatch = (moveType == atk->teraType);
+		if (isBase && isTeraMatch) {
+			return isAdapt ? 9216u : 8192u; /* 2.25x / 2.0x */
+		}
+		if (isTeraMatch) {
+			return isAdapt ? 8192u : 6144u; /* 2.0x / 1.5x */
+		}
+		if (isBase) {
+			return 6144u; /* Adaptability does not apply to non-Tera base type. */
+		}
+		return 4096u;
+	}
+	if (isBase) {
+		return isAdapt ? 8192u : 6144u; /* 2.0x / 1.5x */
+	}
+	return 4096u;
+}
+
+static uint16_t SimCalcProtectScale256(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimMon* atk,
+	const struct PoketopiaSimMon* def,
+	uint16_t moveId,
+	const struct PoketopiaAiMoveMeta* mm,
+	int8_t effPriority,
+	bool isZMove,
+	bool isMaxMove) {
+	uint16_t prot = def->protectedMove;
+	if (prot == 0u) {
+		return 256u;
+	}
+	if (prot == SIM_MOVE_MAX_GUARD) {
+		return 0u; /* Max Guard fully blocks Z-Moves, Max Moves, Unseen Fist, and Piercing Drill. */
+	}
+	if (prot == SIM_MOVE_WIDE_GUARD) {
+		bool isSpread = mm && (mm->targetKind == POKE_AI_MTARGET_ALL_FOES
+			|| mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY
+			|| (mm->flags & POKE_AI_MFLAG_SPREAD_ATK) != 0ULL);
+		return (isSpread && !isZMove && !isMaxMove) ? 0u : 256u;
+	}
+	if (prot == SIM_MOVE_QUICK_GUARD) {
+		return (effPriority > 0) ? 0u : 256u;
+	}
+	if (SimIsSingleProtectMove(bdb, prot)) {
+		if (isZMove || isMaxMove) {
+			return 64u; /* Exact 0.25x bleed through single-target Protect. */
+		}
+		bool hasUnseenOrDrill = false;
+		if (bdb) {
+			uint64_t af = SimGetAbilityFlags(bdb, atk->ability);
+			hasUnseenOrDrill = ((af & POKE_AI_AFLAG_UNSEEN_FIST) != 0ULL)
+				|| SimIsAbility(atk->ability, bdb->simAbilities.unseenFist)
+				|| SimIsAbility(atk->ability, bdb->simAbilities.piercingDrill);
+		}
+		if (hasUnseenOrDrill && mm && mm->category == POKE_AI_CAT_PHYSICAL) {
+			return 64u; /* Champions rule: 0.25x bleed through single Protect. */
+		}
+		(void) moveId;
+		return 0u;
+	}
+	return 256u;
+}
+
+static uint8_t SimCountLivingTargets(
+	const struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint8_t targetKind) {
+	uint8_t count = 0u;
+	if (st->format != POKE_AI_FORMAT_DOUBLES) {
+		return 1u;
+	}
+	if (targetKind == POKE_AI_MTARGET_ALL_FOES) {
+		uint8_t foeSide = (uint8_t) (atkSide ^ 1u);
+		for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+			if (SimGetActiveMon(st, foeSide, f)) {
+				count++;
+			}
+		}
+	} else if (targetKind == POKE_AI_MTARGET_FOES_AND_ALLY) {
+		for (uint8_t s = 0; s < 2u; ++s) {
+			for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+				if (s == atkSide && f == atkFlank) {
+					continue;
+				}
+				if (SimGetActiveMon(st, s, f)) {
+					count++;
+				}
+			}
+		}
+	} else {
+		return 1u;
+	}
+	return count;
+}
+
+static uint16_t SimComputeRollDamage(
+	uint32_t baseDmg,
+	uint32_t rollPct,
+	uint32_t spreadQ12,
+	uint32_t weatherQ12,
+	bool isCrit,
+	uint32_t stabQ12,
+	uint8_t typeEffX4,
+	bool applyBurn,
+	uint32_t screenQ12,
+	uint32_t terrainQ12,
+	uint32_t miscQ12,
+	uint16_t protectScale256) {
+	uint32_t d = baseDmg;
+	if (spreadQ12 != 4096u) {
+		d = SimMulQ12(d, spreadQ12);
+	}
+	if (weatherQ12 != 4096u) {
+		d = SimMulQ12(d, weatherQ12);
+	}
+	if (isCrit) {
+		d = (d * 3u) / 2u;
+	}
+	d = (d * rollPct) / 100u;
+	if (stabQ12 != 4096u) {
+		d = SimMulQ12(d, stabQ12);
+	}
+	d = (d * (uint32_t) typeEffX4) / 4u;
+	if (applyBurn) {
+		d /= 2u;
+	}
+	if (!isCrit && screenQ12 != 4096u) {
+		d = SimMulQ12(d, screenQ12);
+	}
+	if (terrainQ12 != 4096u) {
+		d = SimMulQ12(d, terrainQ12);
+	}
+	if (miscQ12 != 4096u) {
+		d = SimMulQ12(d, miscQ12);
+	}
+	if (protectScale256 != 256u) {
+		d = (d * (uint32_t) protectScale256) / 256u;
+	}
+	if (typeEffX4 > 0u && protectScale256 > 0u && d == 0u) {
+		d = 1u;
+	}
+	return (uint16_t) (d > 0xFFFFu ? 0xFFFFu : d);
+}
+
+static void SimCalcDamageCore(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint8_t defSide,
+	uint8_t defFlank,
+	uint16_t moveId,
+	uint8_t gimmickReq,
+	bool forceCrit,
+	uint32_t sampleRollPct,
+	uint16_t* outRolledDmg,
+	struct PoketopiaSimDamageResult* out) {
+	memset(out, 0, sizeof(*out));
+	if (outRolledDmg) {
+		*outRolledDmg = 0u;
+	}
+	const struct PoketopiaSimMon* atk = SimGetActiveMon(st, atkSide, atkFlank);
+	const struct PoketopiaSimMon* def = SimGetActiveMon(st, defSide, defFlank);
+	const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, moveId);
+	if (!atk || !def || !mm || mm->category == POKE_AI_CAT_STATUS || mm->category == POKE_AI_CAT_NONE) {
+		return;
+	}
+
+	bool isDmax = (atk->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX)
+		|| (gimmickReq == POKE_AIB_ROM_GIMMICK_DYNAMAX);
+	bool isZMove = (gimmickReq == POKE_AIB_ROM_GIMMICK_Z_MOVE);
+	bool isTera = (atk->activeGimmick == POKE_AIB_ROM_GIMMICK_TERA)
+		|| (gimmickReq == POKE_AIB_ROM_GIMMICK_TERA);
+	bool defIsTera = (def->activeGimmick == POKE_AIB_ROM_GIMMICK_TERA);
+	if (isZMove) isDmax = false;
+
+	uint8_t moveType = SimCalcMoveType(bdb, atk, moveId, isTera);
+	uint16_t rawPower = mm->power;
+	uint16_t effPower = rawPower;
+
+	if (isZMove) {
+		effPower = PoketopiaSimGetZMovePower(rawPower, SimIsOhkoMove(moveId));
+	} else if (isDmax) {
+		effPower = PoketopiaSimGetMaxMovePower(rawPower, moveType);
+	} else {
+		if (moveId == SIM_MOVE_TERA_BLAST && isTera && atk->teraType == SIM_T_STELLAR) {
+			effPower = 100u;
+		}
+		if (effPower == 0u) {
+			effPower = 1u;
+		}
+		/* Terastal <60 BP boost for matching Tera / unexpended Stellar attacks. */
+		bool teraBoostEligible = false;
+		if (isTera && atk->teraType != SIM_T_NONE) {
+			if (moveType == atk->teraType) {
+				teraBoostEligible = true;
+			} else if (atk->teraType == SIM_T_STELLAR
+					&& SimIsStellarTypeBoosted(st, atkSide, moveType)) {
+				teraBoostEligible = true;
+			}
+		}
+		if (teraBoostEligible && effPower < 60u && rawPower > 1u
+				&& (mm->flags & POKE_AI_MFLAG_MULTI_HIT) == 0ULL
+				&& mm->priority <= 0
+				&& !SimIsHpDependentMove(moveId)) {
+			effPower = 60u;
+		}
+		if (bdb && SimIsAbility(atk->ability, bdb->simAbilities.technician) && effPower <= 60u) {
+			effPower = (uint16_t) ((effPower * 3u) / 2u);
+		}
+	}
+
+	uint8_t effX4 = 4u;
+	if (moveId == SIM_MOVE_TERA_BLAST && isTera && atk->teraType == SIM_T_STELLAR && defIsTera) {
+		effX4 = 8u; /* Stellar Tera Blast is always super effective (2.0x) vs Terastallized target. */
+	} else {
+		effX4 = PoketopiaAiTypeEffX4(moveType, def->type1, def->type2);
+	}
+	/* Scrappy / Mind's Eye bypass Ghost immunity for Normal/Fighting attacks. */
+	if (effX4 == 0u && bdb && (moveType == SIM_T_NORMAL || moveType == SIM_T_FIGHTING)
+			&& (SimIsAbility(atk->ability, bdb->simAbilities.scrappy)
+				|| SimIsAbility(atk->ability, bdb->simAbilities.mindsEye))
+			&& SimMonHasType(def, SIM_T_GHOST)) {
+		uint8_t otherType = (def->type1 == SIM_T_GHOST) ? def->type2 : def->type1;
+		effX4 = (otherType == SIM_T_GHOST) ? 4u : PoketopiaAiTypeEffX4(moveType, otherType, otherType);
+	}
+	/* Ability type immunity (e.g. Levitate, Water Absorb, Flash Fire). */
+	if (effX4 > 0u) {
+		uint8_t immType = SimGetAbilityImmuneType(bdb, def->ability);
+		if (immType != 0u && immType == moveType && !(moveType == SIM_T_GROUND && st->gravityTurns > 0u)) {
+			effX4 = 0u;
+		}
+		if (moveType == SIM_T_GROUND && !SimIsGrounded(bdb, st, def)) {
+			effX4 = 0u;
+		}
+	}
+
+	int8_t effPrio = SimCalcMovePriority(bdb, st, atk, moveId, isDmax);
+	uint16_t protScale = SimCalcProtectScale256(bdb, atk, def, moveId, mm, effPrio, isZMove, isDmax);
+	bool isCrit = forceCrit || ((mm->flags & POKE_AI_MFLAG_ALWAYS_CRIT) != 0ULL);
+
+	out->typeEffX4 = effX4;
+	out->protectScale256 = protScale;
+	out->effectivePower = effPower;
+	out->isCrit = isCrit ? 1u : 0u;
+	out->hits = (uint8_t) ((!isZMove && !isDmax && (mm->flags & POKE_AI_MFLAG_MULTI_HIT)) ? 2u : 1u);
+
+	if (effX4 == 0u || protScale == 0u) {
+		return;
+	}
+
+	bool isPhys = (mm->category == POKE_AI_CAT_PHYSICAL);
+	bool ignoreDefStages = isCrit || (bdb && SimIsAbility(atk->ability, bdb->simAbilities.unaware));
+	bool ignoreAtkStages = bdb && SimIsAbility(def->ability, bdb->simAbilities.unaware);
+
+	uint32_t atkStat = isPhys ? atk->stats[0] : atk->stats[2];
+	uint32_t defStat = isPhys ? def->stats[1] : def->stats[3];
+	if (mm->flags & POKE_AI_MFLAG_BODY_PRESS) {
+		atkStat = atk->stats[1];
+	} else if (mm->flags & POKE_AI_MFLAG_FOUL_PLAY) {
+		atkStat = def->stats[0];
+	}
+	if (atkStat == 0u) atkStat = 1u;
+	if (defStat == 0u) defStat = 1u;
+
+	int8_t atkStage = 0;
+	if (!ignoreAtkStages) {
+		atkStage = (mm->flags & POKE_AI_MFLAG_BODY_PRESS) ? atk->statStages[1]
+			: ((mm->flags & POKE_AI_MFLAG_FOUL_PLAY) ? def->statStages[0]
+				: (isPhys ? atk->statStages[0] : atk->statStages[2]));
+		if (isCrit && atkStage < 0) atkStage = 0;
+	}
+	int8_t defStage = 0;
+	if (!ignoreDefStages) {
+		defStage = isPhys ? def->statStages[1] : def->statStages[3];
+	} else if (isCrit && def->statStages[isPhys ? 1 : 3] < 0) {
+		defStage = def->statStages[isPhys ? 1 : 3];
+	}
+
+	uint32_t effAtk = SimApplyStage(atkStat, atkStage);
+	uint32_t effDef = SimApplyStage(defStat, defStage);
+
+	uint32_t atkItemFlags = SimGetItemFlags(bdb, atk->item);
+	uint32_t defItemFlags = SimGetItemFlags(bdb, def->item);
+
+	/* Choice Band/Specs and Gorilla Tactics disabled during Dynamax. */
+	if (isPhys && !isDmax && (atkItemFlags & POKE_AI_IFLAG_CHOICE_BAND)) {
+		effAtk = (effAtk * 3u) / 2u;
+	}
+	if (!isPhys && !isDmax && (atkItemFlags & POKE_AI_IFLAG_CHOICE_SPECS)) {
+		effAtk = (effAtk * 3u) / 2u;
+	}
+	if (bdb) {
+		const struct PoketopiaAiSimAbilityIds* sa = &bdb->simAbilities;
+		if (isPhys && !isDmax && SimIsAbility(atk->ability, sa->gorillaTactics)) {
+			effAtk = (effAtk * 3u) / 2u;
+		}
+		if (isPhys && (SimIsAbility(atk->ability, sa->hugePower)
+				|| SimIsAbility(atk->ability, sa->purePower))) {
+			effAtk *= 2u;
+		}
+		if (isPhys && (atk->status1 & POKE_SIM_STATUS1_BURN) && SimIsAbility(atk->ability, sa->guts)) {
+			effAtk = (effAtk * 3u) / 2u;
+		}
+		if (!isPhys && st->weather == POKE_SIM_WEATHER_SUN && SimIsAbility(atk->ability, sa->solarPower)) {
+			effAtk = (effAtk * 3u) / 2u;
+		}
+		if (isPhys && SimIsAbility(def->ability, sa->furCoat)) {
+			effDef *= 2u;
+		}
+		if (!isPhys && SimIsAbility(def->ability, sa->iceScales)) {
+			effDef *= 2u;
+		}
+	}
+	if (!isPhys && (defItemFlags & POKE_AI_IFLAG_ASSAULT_VEST)) {
+		effDef = (effDef * 3u) / 2u;
+	}
+	if (defItemFlags & POKE_AI_IFLAG_EVIOLITE) {
+		effDef = (effDef * 3u) / 2u;
+	}
+	if (isPhys && st->weather == POKE_SIM_WEATHER_SNOW && SimMonHasType(def, SIM_T_ICE)) {
+		effDef = (effDef * 3u) / 2u; /* Gen 9 Snow boosts Ice-type Defense by 1.5x. */
+	}
+	if (!isPhys && st->weather == POKE_SIM_WEATHER_SAND && SimMonHasType(def, SIM_T_ROCK)) {
+		effDef = (effDef * 3u) / 2u;
+	}
+
+	uint8_t lv = atk->level ? atk->level : 50u;
+	uint32_t baseDmg = (((2u * (uint32_t) lv) / 5u + 2u) * (uint32_t) effPower * effAtk) / effDef;
+	baseDmg = (baseDmg / 50u) + 2u;
+
+	uint32_t spreadQ12 = 4096u;
+	bool isSpread = (mm->targetKind == POKE_AI_MTARGET_ALL_FOES
+		|| mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY
+		|| (mm->flags & POKE_AI_MFLAG_SPREAD_ATK) != 0ULL);
+	if (st->format == POKE_AI_FORMAT_DOUBLES && isSpread && !isZMove && !isDmax) {
+		if (SimCountLivingTargets(st, atkSide, atkFlank, mm->targetKind) >= 2u) {
+			spreadQ12 = 3072u; /* Exact 0.75x spread modifier. */
+		}
+	}
+
+	uint32_t weatherQ12 = 4096u;
+	if (st->weather == POKE_SIM_WEATHER_SUN) {
+		if (moveType == SIM_T_FIRE) weatherQ12 = 6144u;
+		else if (moveType == SIM_T_WATER) weatherQ12 = 2048u;
+	} else if (st->weather == POKE_SIM_WEATHER_RAIN) {
+		if (moveType == SIM_T_WATER) weatherQ12 = 6144u;
+		else if (moveType == SIM_T_FIRE) weatherQ12 = 2048u;
+	}
+
+	uint32_t stabQ12 = SimCalcStabQ12(bdb, st, atkSide, atk, moveType, isTera);
+	bool applyBurn = isPhys && ((atk->status1 & POKE_SIM_STATUS1_BURN) != 0u)
+		&& !(bdb && SimIsAbility(atk->ability, bdb->simAbilities.guts));
+
+	uint32_t screenQ12 = 4096u;
+	bool bypassScreens = bdb && SimIsAbility(atk->ability, bdb->simAbilities.infiltrator);
+	if (!bypassScreens) {
+		bool hasScreen = (st->sideAuroraVeil[defSide] > 0u)
+			|| (isPhys && st->sideReflect[defSide] > 0u)
+			|| (!isPhys && st->sideLightScreen[defSide] > 0u);
+		if (hasScreen) {
+			screenQ12 = (st->format == POKE_AI_FORMAT_DOUBLES) ? 2732u : 2048u; /* ~0.667x / 0.5x */
+		}
+	}
+
+	uint32_t terrainQ12 = 4096u;
+	if (st->terrain == POKE_SIM_TERRAIN_ELECTRIC && moveType == SIM_T_ELECTRIC && SimIsGrounded(bdb, st, atk)) {
+		terrainQ12 = 5325u; /* 1.3x */
+	} else if (st->terrain == POKE_SIM_TERRAIN_GRASSY && SimIsGrounded(bdb, st, atk) && moveType == SIM_T_GRASS) {
+		terrainQ12 = 5325u;
+	} else if (st->terrain == POKE_SIM_TERRAIN_PSYCHIC && SimIsGrounded(bdb, st, atk) && moveType == SIM_T_PSYCHIC) {
+		terrainQ12 = 5325u;
+	} else if (st->terrain == POKE_SIM_TERRAIN_MISTY && moveType == SIM_T_DRAGON && SimIsGrounded(bdb, st, def)) {
+		terrainQ12 = 2048u;
+	} else if (st->terrain == POKE_SIM_TERRAIN_GRASSY && moveId == SIM_MOVE_EARTHQUAKE && SimIsGrounded(bdb, st, def)) {
+		terrainQ12 = 2048u;
+	}
+
+	uint32_t miscQ12 = 4096u;
+	if (atkItemFlags & POKE_AI_IFLAG_LIFE_ORB) {
+		miscQ12 = SimMulQ12(miscQ12, 5324u); /* ~1.3x */
+	}
+	if (bdb && def->curHp == def->maxHp) {
+		const struct PoketopiaAiSimAbilityIds* sa = &bdb->simAbilities;
+		if (SimIsAbility(def->ability, sa->multiscale)
+				|| SimIsAbility(def->ability, sa->shadowShield)
+				|| SimIsAbility(def->ability, sa->teraShell)) {
+			miscQ12 = SimMulQ12(miscQ12, 2048u);
+		}
+	}
+
+	if (sampleRollPct >= 85u && sampleRollPct <= 100u && outRolledDmg) {
+		uint16_t d = SimComputeRollDamage(
+			baseDmg, sampleRollPct, spreadQ12, weatherQ12, isCrit, stabQ12, effX4,
+			applyBurn, screenQ12, terrainQ12, miscQ12, protScale);
+		*outRolledDmg = d;
+		out->minDamage = d;
+		out->expectedDamage = d;
+		out->maxDamage = d;
+		return;
+	}
+
+	uint32_t sum = 0u;
+	uint16_t minD = 0xFFFFu;
+	uint16_t maxD = 0u;
+	for (uint32_t r = 85u; r <= 100u; ++r) {
+		uint16_t d = SimComputeRollDamage(
+			baseDmg, r, spreadQ12, weatherQ12, isCrit, stabQ12, effX4,
+			applyBurn, screenQ12, terrainQ12, miscQ12, protScale);
+		if (d < minD) minD = d;
+		if (d > maxD) maxD = d;
+		sum += d;
+	}
+	out->minDamage = minD;
+	out->expectedDamage = (uint16_t) (sum / 16u);
+	out->maxDamage = maxD;
+}
+
+void PoketopiaSimCalcDamage(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint8_t defSide,
+	uint8_t defFlank,
+	uint16_t moveId,
+	uint8_t gimmickReq,
+	struct PoketopiaSimDamageResult* out) {
+	if (!out) {
+		return;
+	}
+	SimCalcDamageCore(bdb, st, atkSide, atkFlank, defSide, defFlank, moveId, gimmickReq, false, 0u, NULL, out);
+}
+
+/* ---------- Form changes, Dynamax, Terastal, and switch-in lifecycle ---------- */
+
+static uint16_t SimScaleStatForFormChange(
+	uint16_t oldStat,
+	uint8_t oldBase,
+	uint8_t newBase,
+	uint8_t level) {
+	uint8_t lv = level ? level : 50u;
+	int32_t delta = ((2 * ((int32_t) newBase - (int32_t) oldBase)) * (int32_t) lv) / 100;
+	int32_t neutralMax = ((2 * (int32_t) oldBase + 31 + 63) * (int32_t) lv) / 100 + 5;
+	int32_t next;
+	if ((int32_t) oldStat > neutralMax) {
+		/* +10% nature inferred: unscale, apply raw base delta, rescale. */
+		int32_t unscaled = ((int32_t) oldStat * 100 + 55) / 110;
+		next = ((unscaled + delta) * 110) / 100;
+	} else {
+		next = (int32_t) oldStat + delta;
+	}
+	if (next < 1) next = 1;
+	if (next > 65535) next = 65535;
+	return (uint16_t) next;
+}
+
+static bool SimApplyFormEntry(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimMon* mon,
+	const struct PoketopiaAiFormMeta* fm) {
+	const struct PoketopiaAiSpeciesMeta* oldSp = SimGetSpeciesMeta(bdb, mon->species);
+	const struct PoketopiaAiSpeciesMeta* newSp = SimGetSpeciesMeta(bdb, fm->targetSpecies);
+	if (!newSp) {
+		return false;
+	}
+	mon->species = fm->targetSpecies;
+	if (newSp->type1 != 0u) {
+		mon->type1 = newSp->type1;
+		mon->type2 = newSp->type2 ? newSp->type2 : newSp->type1;
+		mon->baseType1 = mon->type1;
+		mon->baseType2 = mon->type2;
+	}
+	if (newSp->abilities[0] != 0u) {
+		mon->ability = newSp->abilities[0];
+	}
+	if (oldSp) {
+		for (uint8_t s = 0; s < 5u; ++s) {
+			/* B_MEGA_EVO_SPEED_SWAP (GEN_CHAMPIONS): keep Speed Stat if swapped. */
+			if (s == 4u && mon->speedSwapped) {
+				continue;
+			}
+			mon->stats[s] = SimScaleStatForFormChange(
+				mon->stats[s], oldSp->baseStats[s + 1u], newSp->baseStats[s + 1u], mon->level);
+		}
+	}
+	return true;
+}
+
+static bool SimTryPrimalReversion(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimMon* mon) {
+	if (!bdb || !bdb->baseDb || !mon || mon->fainted) {
+		return false;
+	}
+	for (uint16_t i = 0; i < bdb->baseDb->formCount; ++i) {
+		const struct PoketopiaAiFormMeta* fm = &bdb->baseDb->forms[i];
+		if (fm->kind == POKE_AI_FORM_PRIMAL
+				&& fm->baseSpecies == mon->species
+				&& fm->triggerId == mon->item) {
+			return SimApplyFormEntry(bdb, mon, fm);
+		}
+	}
+	return false;
+}
+
+static bool SimTryMegaOrUltraBurst(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	struct PoketopiaSimMon* mon,
+	uint8_t reqGimmick) {
+	if (!bdb || !bdb->baseDb || !mon || mon->fainted) {
+		return false;
+	}
+	uint32_t itFlags = SimGetItemFlags(bdb, mon->item);
+
+	if (reqGimmick == POKE_AIB_ROM_GIMMICK_MEGA) {
+		if ((st->gimmickUsedMask[side] & POKE_AIB_GIMMICK_MEGA) != 0u) return false;
+		if (mon->hasUsedGimmick != 0u) return false;
+		if ((mon->canGimmickMask & POKE_AIB_GIMMICK_MEGA) == 0u) return false;
+		if ((itFlags & POKE_AI_IFLAG_Z_CRYSTAL) != 0u) return false; /* Z-Crystal blocks Mega. */
+		for (uint16_t i = 0; i < bdb->baseDb->formCount; ++i) {
+			const struct PoketopiaAiFormMeta* fm = &bdb->baseDb->forms[i];
+			if (fm->baseSpecies != mon->species) continue;
+			bool match = (fm->kind == POKE_AI_FORM_MEGA_ITEM && fm->triggerId == mon->item)
+				|| (fm->kind == POKE_AI_FORM_MEGA_MOVE && MovesContain(mon->moves, fm->triggerId));
+			if (match && SimApplyFormEntry(bdb, mon, fm)) {
+				mon->activeGimmick = POKE_AIB_ROM_GIMMICK_MEGA;
+				mon->hasUsedGimmick |= POKE_AIB_GIMMICK_MEGA;
+				st->gimmickUsedMask[side] |= POKE_AIB_GIMMICK_MEGA;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	if (reqGimmick == POKE_AIB_ROM_GIMMICK_ULTRA_BURST) {
+		if ((st->gimmickUsedMask[side] & POKE_AIB_GIMMICK_ULTRA_BURST) != 0u) return false;
+		if ((mon->hasUsedGimmick & POKE_AIB_GIMMICK_ULTRA_BURST) != 0u) return false;
+		if (mon->hasUsedGimmick != 0u && mon->hasUsedGimmick != POKE_AIB_GIMMICK_ZMOVE) return false;
+		if ((mon->canGimmickMask & POKE_AIB_GIMMICK_ULTRA_BURST) == 0u) return false;
+		for (uint16_t i = 0; i < bdb->baseDb->formCount; ++i) {
+			const struct PoketopiaAiFormMeta* fm = &bdb->baseDb->forms[i];
+			if (fm->kind == POKE_AI_FORM_ULTRA_BURST
+					&& fm->baseSpecies == mon->species
+					&& fm->triggerId == mon->item) {
+				if (SimApplyFormEntry(bdb, mon, fm)) {
+					mon->activeGimmick = POKE_AIB_ROM_GIMMICK_ULTRA_BURST;
+					mon->hasUsedGimmick |= POKE_AIB_GIMMICK_ULTRA_BURST;
+					st->gimmickUsedMask[side] |= POKE_AIB_GIMMICK_ULTRA_BURST;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	return false;
+}
+
+static bool SimTryActivateDynamax(
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	struct PoketopiaSimMon* mon) {
+	if (!mon || mon->fainted) return false;
+	if ((st->gimmickUsedMask[side] & POKE_AIB_GIMMICK_DYNAMAX) != 0u) return false;
+	if (mon->hasUsedGimmick != 0u) return false;
+	if ((mon->canGimmickMask & POKE_AIB_GIMMICK_DYNAMAX) == 0u) return false;
+
+	mon->activeGimmick = POKE_AIB_ROM_GIMMICK_DYNAMAX;
+	mon->hasUsedGimmick |= POKE_AIB_GIMMICK_DYNAMAX;
+	st->gimmickUsedMask[side] |= POKE_AIB_GIMMICK_DYNAMAX;
+	mon->dynamaxTurns = POKE_SIM_DYNAMAX_TURNS;
+	mon->substituteHp = 0u;
+	mon->choicedMove = 0u;
+	if (mon->baseMaxHp == 0u) {
+		mon->baseMaxHp = mon->maxHp;
+	}
+	if (mon->baseSpecies == SIM_SPECIES_SHEDINJA || mon->species == SIM_SPECIES_SHEDINJA || mon->maxHp <= 1u) {
+		mon->maxHp = 1u;
+		mon->curHp = (mon->curHp > 0u) ? 1u : 0u;
+	} else {
+		uint32_t lvl = (mon->dynamaxLevel <= 10u) ? mon->dynamaxLevel : 10u;
+		uint32_t factorNum = 30u + lvl; /* (1.5 + 0.05 * lvl) = (30 + lvl) / 20 */
+		uint32_t newMax = ((uint32_t) mon->baseMaxHp * factorNum) / 20u;
+		uint32_t newCur = ((uint32_t) mon->curHp * factorNum) / 20u;
+		if (newMax > 65535u) newMax = 65535u;
+		if (mon->curHp > 0u && newCur == 0u) newCur = 1u;
+		if (newCur > newMax) newCur = newMax;
+		mon->maxHp = (uint16_t) newMax;
+		mon->curHp = (uint16_t) newCur;
+	}
+	return true;
+}
+
+static void SimUndoDynamax(struct PoketopiaSimMon* mon) {
+	if (!mon || mon->activeGimmick != POKE_AIB_ROM_GIMMICK_DYNAMAX) {
+		return;
+	}
+	if (mon->baseSpecies != 0u) {
+		mon->species = mon->baseSpecies;
+	}
+	if (mon->baseSpecies == SIM_SPECIES_SHEDINJA || mon->species == SIM_SPECIES_SHEDINJA || mon->baseMaxHp <= 1u) {
+		mon->maxHp = 1u;
+		mon->curHp = (mon->curHp > 0u) ? 1u : 0u;
+	} else if (mon->baseMaxHp > 0u && mon->maxHp > 0u) {
+		uint32_t oldMax = mon->maxHp;
+		uint32_t newMax = mon->baseMaxHp;
+		uint32_t newCur = 0u;
+		if (mon->curHp > 0u) {
+			newCur = ((uint32_t) mon->curHp * newMax + oldMax - 1u) / oldMax;
+			if (newCur > newMax) newCur = newMax;
+		}
+		mon->maxHp = (uint16_t) newMax;
+		mon->curHp = (uint16_t) newCur;
+	}
+	mon->activeGimmick = POKE_AIB_ROM_GIMMICK_NONE;
+	mon->dynamaxTurns = 0u;
+}
+
+static bool SimTryActivateTera(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	struct PoketopiaSimMon* mon) {
+	if (!mon || mon->fainted || mon->teraType == SIM_T_NONE) return false;
+	if ((st->gimmickUsedMask[side] & POKE_AIB_GIMMICK_TERA) != 0u) return false;
+	if (mon->hasUsedGimmick != 0u) return false;
+	if ((mon->canGimmickMask & POKE_AIB_GIMMICK_TERA) == 0u) return false;
+	uint32_t itFlags = SimGetItemFlags(bdb, mon->item);
+	if ((itFlags & (POKE_AI_IFLAG_MEGA_STONE | POKE_AI_IFLAG_Z_CRYSTAL)) != 0u) {
+		return false; /* Mega Stone or Z-Crystal blocks Terastallization. */
+	}
+	if (mon->baseType1 == 0u) {
+		mon->baseType1 = mon->type1;
+		mon->baseType2 = mon->type2;
+	}
+	if (mon->teraType != SIM_T_STELLAR) {
+		mon->type1 = mon->teraType;
+		mon->type2 = mon->teraType;
+	}
+	mon->activeGimmick = POKE_AIB_ROM_GIMMICK_TERA;
+	mon->hasUsedGimmick |= POKE_AIB_GIMMICK_TERA;
+	st->gimmickUsedMask[side] |= POKE_AIB_GIMMICK_TERA;
+	return true;
+}
+
+static bool SimCanUseZMove(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t side,
+	const struct PoketopiaSimMon* mon) {
+	if (!mon || mon->fainted) return false;
+	if ((st->gimmickUsedMask[side] & POKE_AIB_GIMMICK_ZMOVE) != 0u) return false;
+	if ((mon->canGimmickMask & POKE_AIB_GIMMICK_ZMOVE) == 0u) return false;
+	/* Only Ultra Burst exception may combine Z-Move with another gimmick. */
+	if (mon->hasUsedGimmick != 0u && mon->hasUsedGimmick != POKE_AIB_GIMMICK_ULTRA_BURST) {
+		return false;
+	}
+	return (SimGetItemFlags(bdb, mon->item) & POKE_AI_IFLAG_Z_CRYSTAL) != 0u;
+}
+
+static void SimApplySwitchInEffects(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank) {
+	struct PoketopiaSimMon* mon = SimGetActiveMonMut(st, side, flank);
+	if (!mon) {
+		return;
+	}
+	/* Primal Reversion runs automatically on switch-in without consuming gimmick bits. */
+	SimTryPrimalReversion(bdb, mon);
+
+	/* Entry hazards (skipped if holding Heavy-Duty Boots). */
+	if (mon->item != SIM_ITEM_HEAVY_DUTY_BOOTS) {
+		uint16_t refHp = mon->baseMaxHp ? mon->baseMaxHp : mon->maxHp;
+		if (st->sideStealthRock[side] > 0u) {
+			uint8_t effX4 = PoketopiaAiTypeEffX4(SIM_T_ROCK, mon->type1, mon->type2);
+			uint16_t srDmg = (uint16_t) (((uint32_t) refHp * (uint32_t) effX4) / 32u);
+			if (srDmg == 0u && effX4 > 0u) srDmg = 1u;
+			SimDealDirectDamage(mon, srDmg);
+		}
+		if (!mon->fainted && SimIsGrounded(bdb, st, mon)) {
+			if (st->sideSpikes[side] > 0u) {
+				uint32_t div = (st->sideSpikes[side] == 1u) ? 8u : ((st->sideSpikes[side] == 2u) ? 6u : 4u);
+				uint16_t spDmg = (uint16_t) (refHp / div);
+				if (spDmg == 0u) spDmg = 1u;
+				SimDealDirectDamage(mon, spDmg);
+			}
+			if (!mon->fainted && st->sideToxicSpikes[side] > 0u) {
+				if (SimMonHasType(mon, SIM_T_POISON)) {
+					st->sideToxicSpikes[side] = 0u;
+				} else if (!SimMonHasType(mon, SIM_T_STEEL) && mon->status1 == 0u) {
+					if (st->sideToxicSpikes[side] >= 2u) {
+						mon->status1 = POKE_SIM_STATUS1_TOXIC_POISON;
+						mon->toxicCounter = 1u;
+					} else {
+						mon->status1 = POKE_SIM_STATUS1_POISON;
+					}
+				}
+			}
+			if (!mon->fainted && st->sideStickyWeb[side] > 0u) {
+				SimApplyStatStageChange(bdb, mon, 4u, -1, false);
+			}
+		}
+	}
+	if (mon->fainted) {
+		return;
+	}
+
+	uint64_t abFlags = SimGetAbilityFlags(bdb, mon->ability);
+	if ((abFlags & POKE_AI_AFLAG_INTIMIDATE)
+			|| (bdb && SimIsAbility(mon->ability, bdb->simAbilities.intimidate))) {
+		uint8_t oppSide = (uint8_t) (side ^ 1u);
+		for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+			struct PoketopiaSimMon* foe = SimGetActiveMonMut(st, oppSide, f);
+			if (!foe) continue;
+			if (bdb && (SimIsAbility(foe->ability, bdb->simAbilities.innerFocus)
+					|| SimIsAbility(foe->ability, bdb->simAbilities.oblivious)
+					|| SimIsAbility(foe->ability, bdb->simAbilities.ownTempo))) {
+				continue;
+			}
+			SimApplyStatStageChange(bdb, foe, 0u, -1, false);
+		}
+	}
+	if (abFlags & POKE_AI_AFLAG_SUN_SETTER) { st->weather = POKE_SIM_WEATHER_SUN; st->weatherTurns = 5u; }
+	else if (abFlags & POKE_AI_AFLAG_RAIN_SETTER) { st->weather = POKE_SIM_WEATHER_RAIN; st->weatherTurns = 5u; }
+	else if (abFlags & POKE_AI_AFLAG_SAND_SETTER) { st->weather = POKE_SIM_WEATHER_SAND; st->weatherTurns = 5u; }
+	else if (abFlags & POKE_AI_AFLAG_SNOW_SETTER) { st->weather = POKE_SIM_WEATHER_SNOW; st->weatherTurns = 5u; }
+
+	if (abFlags & POKE_AI_AFLAG_ETERR_SETTER) { st->terrain = POKE_SIM_TERRAIN_ELECTRIC; st->terrainTurns = 5u; }
+	else if (abFlags & POKE_AI_AFLAG_GTERR_SETTER) { st->terrain = POKE_SIM_TERRAIN_GRASSY; st->terrainTurns = 5u; }
+	else if (abFlags & POKE_AI_AFLAG_PTERR_SETTER) { st->terrain = POKE_SIM_TERRAIN_PSYCHIC; st->terrainTurns = 5u; }
+	else if (abFlags & POKE_AI_AFLAG_MTERR_SETTER) { st->terrain = POKE_SIM_TERRAIN_MISTY; st->terrainTurns = 5u; }
+}
+
+static bool SimPerformSwitch(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank,
+	uint8_t dstPartySlot,
+	bool countVoluntary) {
+	if (!SimIsFlankValid(st, side, flank) || dstPartySlot >= POKE_AIB_MAX_PARTY) {
+		return false;
+	}
+	struct PoketopiaSimMon* incoming = &st->party[side][dstPartySlot];
+	if (incoming->species == 0u || incoming->fainted || incoming->curHp == 0u) {
+		return false;
+	}
+	for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+		if (st->activeIdx[side][f] == dstPartySlot) {
+			return false;
+		}
+	}
+	uint8_t oldSlot = st->activeIdx[side][flank];
+	if (oldSlot < POKE_AIB_MAX_PARTY) {
+		struct PoketopiaSimMon* outgoing = &st->party[side][oldSlot];
+		if (outgoing->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX) {
+			SimUndoDynamax(outgoing);
+		}
+		memset(outgoing->statStages, 0, sizeof(outgoing->statStages));
+		outgoing->choicedMove = 0u;
+		outgoing->encoreTurns = 0u;
+		outgoing->encoredMove = 0u;
+		outgoing->disableTurns = 0u;
+		outgoing->disabledMove = 0u;
+		outgoing->tauntTurns = 0u;
+		outgoing->protectStreak = 0u;
+		outgoing->protectedMove = 0u;
+		outgoing->flinched = 0u;
+		outgoing->substituteHp = 0u;
+		outgoing->turnsOnField = 0u;
+	}
+	st->activeIdx[side][flank] = dstPartySlot;
+	incoming->turnsOnField = 0u;
+	incoming->protectedMove = 0u;
+	incoming->flinched = 0u;
+	if (countVoluntary) {
+		st->consecutiveSwitches[side]++;
+		st->totalSwitches[side]++;
+	}
+	SimApplySwitchInEffects(bdb, st, side, flank);
+	return true;
+}
+
+static uint8_t SimFindBenchReplacement(const struct PoketopiaSimState* st, uint8_t side) {
+	for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
+		const struct PoketopiaSimMon* m = &st->party[side][i];
+		if (m->species == 0u || m->fainted || m->curHp == 0u) {
+			continue;
+		}
+		bool active = false;
+		for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+			if (st->activeIdx[side][f] == i) {
+				active = true;
+				break;
+			}
+		}
+		if (!active) {
+			return i;
+		}
+	}
+	return POKE_SIM_SLOT_NONE;
+}
+
+/* ---------- Move execution helpers ---------- */
+
+static void SimRecordDamageLog(
+	struct PoketopiaSimStepTrace* trace,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint8_t defSide,
+	uint8_t defFlank,
+	uint16_t moveId,
+	uint16_t dmg,
+	uint8_t effX4,
+	uint16_t protScale,
+	uint16_t effPow,
+	bool blocked) {
+	if (!trace || trace->damageLogCount >= POKE_SIM_MAX_TRACE_LOG) {
+		return;
+	}
+	struct PoketopiaSimDamageLogEntry* e = &trace->damageLog[trace->damageLogCount++];
+	e->atkSide = atkSide;
+	e->atkFlank = atkFlank;
+	e->defSide = defSide;
+	e->defFlank = defFlank;
+	e->moveId = moveId;
+	e->damage = dmg;
+	e->typeEffX4 = effX4;
+	e->protectScale256 = protScale;
+	e->effectivePower = effPow;
+	e->blocked = blocked ? 1u : 0u;
+}
+
+static void SimApplyMaxMoveSecondary(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t moveType) {
+	uint8_t foeSide = (uint8_t) (atkSide ^ 1u);
+	switch (moveType) {
+	case SIM_T_FIRE:     st->weather = POKE_SIM_WEATHER_SUN; st->weatherTurns = 5u; break;
+	case SIM_T_WATER:    st->weather = POKE_SIM_WEATHER_RAIN; st->weatherTurns = 5u; break;
+	case SIM_T_ROCK:     st->weather = POKE_SIM_WEATHER_SAND; st->weatherTurns = 5u; break;
+	case SIM_T_ICE:      st->weather = POKE_SIM_WEATHER_SNOW; st->weatherTurns = 5u; break;
+	case SIM_T_ELECTRIC: st->terrain = POKE_SIM_TERRAIN_ELECTRIC; st->terrainTurns = 5u; break;
+	case SIM_T_GRASS:    st->terrain = POKE_SIM_TERRAIN_GRASSY; st->terrainTurns = 5u; break;
+	case SIM_T_PSYCHIC:  st->terrain = POKE_SIM_TERRAIN_PSYCHIC; st->terrainTurns = 5u; break;
+	case SIM_T_FAIRY:    st->terrain = POKE_SIM_TERRAIN_MISTY; st->terrainTurns = 5u; break;
+	case SIM_T_FIGHTING:
+	case SIM_T_POISON:
+	case SIM_T_GROUND:
+	case SIM_T_FLYING:
+	case SIM_T_STEEL: {
+		uint8_t idx = (moveType == SIM_T_FIGHTING) ? 0u
+			: ((moveType == SIM_T_STEEL) ? 1u
+				: ((moveType == SIM_T_POISON) ? 2u
+					: ((moveType == SIM_T_GROUND) ? 3u : 4u)));
+		for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+			SimApplyStatStageChange(bdb, SimGetActiveMonMut(st, atkSide, f), idx, 1, true);
+		}
+		break;
+	}
+	case SIM_T_DRAGON:
+	case SIM_T_GHOST:
+	case SIM_T_BUG:
+	case SIM_T_DARK:
+	case SIM_T_NORMAL: {
+		uint8_t idx = (moveType == SIM_T_DRAGON) ? 0u
+			: ((moveType == SIM_T_GHOST) ? 1u
+				: ((moveType == SIM_T_BUG) ? 2u
+					: ((moveType == SIM_T_DARK) ? 3u : 4u)));
+		for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+			SimApplyStatStageChange(bdb, SimGetActiveMonMut(st, foeSide, f), idx, -1, false);
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+static bool SimCheckProtectRoll(struct PoketopiaSimMon* mon, uint32_t* rng) {
+	if (mon->protectStreak == 0u) {
+		mon->protectStreak = 1u;
+		return true;
+	}
+	uint32_t denom = 1u;
+	for (uint8_t i = 0; i < mon->protectStreak && denom < 256u; ++i) {
+		denom *= 3u;
+	}
+	bool ok = (NextXorshift32(rng) % denom) == 0u;
+	if (ok) {
+		if (mon->protectStreak < 6u) mon->protectStreak++;
+	} else {
+		mon->protectStreak = 0u;
+	}
+	return ok;
+}
+
+static void SimTrySitrusBerry(struct PoketopiaSimMon* mon) {
+	if (!mon || mon->fainted || mon->item != SIM_ITEM_SITRUS_BERRY) {
+		return;
+	}
+	if ((uint32_t) mon->curHp * 2u <= (uint32_t) mon->maxHp) {
+		uint16_t heal = (uint16_t) (mon->maxHp / 4u);
+		if (heal == 0u) heal = 1u;
+		SimHealHp(mon, heal);
+		mon->item = 0u;
+	}
+}
+
+static void SimExecuteStatusMove(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint8_t tgtSide,
+	uint8_t tgtFlank,
+	uint16_t moveId,
+	bool isMaxGuard,
+	uint32_t* rng) {
+	struct PoketopiaSimMon* atk = SimGetActiveMonMut(st, atkSide, atkFlank);
+	if (!atk) {
+		return;
+	}
+	if (isMaxGuard || SimIsSingleProtectMove(bdb, moveId)
+			|| moveId == SIM_MOVE_WIDE_GUARD || moveId == SIM_MOVE_QUICK_GUARD) {
+		if (SimCheckProtectRoll(atk, rng)) {
+			atk->protectedMove = isMaxGuard ? SIM_MOVE_MAX_GUARD : moveId;
+		}
+		return;
+	}
+	atk->protectStreak = 0u;
+	uint8_t foeSide = (uint8_t) (atkSide ^ 1u);
+	struct PoketopiaSimMon* def = SimGetActiveMonMut(st, tgtSide, tgtFlank);
+
+	if (SimIsPhazeMove(moveId)) {
+		if (!def || def->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX) {
+			return; /* Phazing fails against Dynamaxed targets. */
+		}
+		uint8_t repl = SimFindBenchReplacement(st, tgtSide);
+		if (repl != POKE_SIM_SLOT_NONE) {
+			SimPerformSwitch(bdb, st, tgtSide, tgtFlank, repl, false);
+		}
+		return;
+	}
+
+	switch (moveId) {
+	case SIM_MOVE_STEALTH_ROCK: st->sideStealthRock[foeSide] = 1u; break;
+	case SIM_MOVE_SPIKES: if (st->sideSpikes[foeSide] < 3u) st->sideSpikes[foeSide]++; break;
+	case SIM_MOVE_TOXIC_SPIKES: if (st->sideToxicSpikes[foeSide] < 2u) st->sideToxicSpikes[foeSide]++; break;
+	case SIM_MOVE_STICKY_WEB: st->sideStickyWeb[foeSide] = 1u; break;
+	case SIM_MOVE_REFLECT: st->sideReflect[atkSide] = (SimGetItemFlags(bdb, atk->item) & POKE_AI_IFLAG_LIGHT_CLAY) ? 8u : 5u; break;
+	case SIM_MOVE_LIGHT_SCREEN: st->sideLightScreen[atkSide] = (SimGetItemFlags(bdb, atk->item) & POKE_AI_IFLAG_LIGHT_CLAY) ? 8u : 5u; break;
+	case SIM_MOVE_AURORA_VEIL:
+		if (st->weather == POKE_SIM_WEATHER_SNOW) {
+			st->sideAuroraVeil[atkSide] = (SimGetItemFlags(bdb, atk->item) & POKE_AI_IFLAG_LIGHT_CLAY) ? 8u : 5u;
+		}
+		break;
+	case SIM_MOVE_TAILWIND: st->sideTailwind[atkSide] = 4u; break;
+	case SIM_MOVE_TRICK_ROOM: st->trickRoomTurns = st->trickRoomTurns > 0u ? 0u : 5u; break;
+	case SIM_MOVE_GRAVITY: st->gravityTurns = 5u; break;
+	case SIM_MOVE_SWORDS_DANCE: SimApplyStatStageChange(bdb, atk, 0u, 2, true); break;
+	case SIM_MOVE_NASTY_PLOT: SimApplyStatStageChange(bdb, atk, 2u, 2, true); break;
+	case SIM_MOVE_IRON_DEFENSE: SimApplyStatStageChange(bdb, atk, 1u, 2, true); break;
+	case SIM_MOVE_AMNESIA: SimApplyStatStageChange(bdb, atk, 3u, 2, true); break;
+	case SIM_MOVE_AGILITY: SimApplyStatStageChange(bdb, atk, 4u, 2, true); break;
+	case SIM_MOVE_CALM_MIND:
+		SimApplyStatStageChange(bdb, atk, 2u, 1, true);
+		SimApplyStatStageChange(bdb, atk, 3u, 1, true);
+		break;
+	case SIM_MOVE_BULK_UP:
+		SimApplyStatStageChange(bdb, atk, 0u, 1, true);
+		SimApplyStatStageChange(bdb, atk, 1u, 1, true);
+		break;
+	case SIM_MOVE_DRAGON_DANCE:
+		SimApplyStatStageChange(bdb, atk, 0u, 1, true);
+		SimApplyStatStageChange(bdb, atk, 4u, 1, true);
+		break;
+	case SIM_MOVE_RECOVER:
+	case SIM_MOVE_ROOST:
+	case SIM_MOVE_SLACK_OFF:
+	case SIM_MOVE_SOFT_BOILED:
+	case SIM_MOVE_SYNTHESIS:
+	case SIM_MOVE_MOONLIGHT:
+	case SIM_MOVE_MORNING_SUN:
+		SimHealHp(atk, (uint16_t) (atk->maxHp / 2u));
+		break;
+	case SIM_MOVE_SUBSTITUTE: {
+		uint16_t cost = (uint16_t) (atk->maxHp / 4u);
+		if (atk->substituteHp == 0u && cost > 0u && atk->curHp > cost) {
+			atk->curHp = (uint16_t) (atk->curHp - cost);
+			atk->substituteHp = cost;
+		}
+		break;
+	}
+	case SIM_MOVE_HAZE:
+		for (uint8_t s = 0; s < 2u; ++s) {
+			for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+				struct PoketopiaSimMon* m = SimGetActiveMonMut(st, s, f);
+				if (m) memset(m->statStages, 0, sizeof(m->statStages));
+			}
+		}
+		break;
+	case SIM_MOVE_DEFOG:
+		for (uint8_t s = 0; s < 2u; ++s) {
+			st->sideStealthRock[s] = 0u;
+			st->sideSpikes[s] = 0u;
+			st->sideToxicSpikes[s] = 0u;
+			st->sideStickyWeb[s] = 0u;
+		}
+		st->sideReflect[foeSide] = 0u;
+		st->sideLightScreen[foeSide] = 0u;
+		st->sideAuroraVeil[foeSide] = 0u;
+		break;
+	case SIM_MOVE_TAUNT:
+		if (def && def->protectedMove == 0u) def->tauntTurns = 3u;
+		break;
+	case SIM_MOVE_ENCORE:
+		if (def && def->protectedMove == 0u && def->lastMove != 0u) {
+			def->encoreTurns = 3u;
+			def->encoredMove = def->lastMove;
+		}
+		break;
+	case SIM_MOVE_DISABLE:
+		if (def && def->protectedMove == 0u && def->lastMove != 0u) {
+			def->disableTurns = 4u;
+			def->disabledMove = def->lastMove;
+		}
+		break;
+	case SIM_MOVE_WILL_O_WISP:
+		if (def && def->protectedMove == 0u && def->status1 == 0u && !SimMonHasType(def, SIM_T_FIRE)) {
+			def->status1 = POKE_SIM_STATUS1_BURN;
+		}
+		break;
+	case SIM_MOVE_TOXIC:
+		if (def && def->protectedMove == 0u && def->status1 == 0u
+				&& !SimMonHasType(def, SIM_T_POISON) && !SimMonHasType(def, SIM_T_STEEL)) {
+			def->status1 = POKE_SIM_STATUS1_TOXIC_POISON;
+			def->toxicCounter = 1u;
+		}
+		break;
+	case SIM_MOVE_THUNDER_WAVE:
+		if (def && def->protectedMove == 0u && def->status1 == 0u
+				&& !SimMonHasType(def, SIM_T_GROUND) && !SimMonHasType(def, SIM_T_ELECTRIC)) {
+			def->status1 = POKE_SIM_STATUS1_PARALYSIS;
+		}
+		break;
+	case SIM_MOVE_SPORE:
+	case SIM_MOVE_SLEEP_POWDER:
+		if (def && def->protectedMove == 0u && def->status1 == 0u && !SimMonHasType(def, SIM_T_GRASS)) {
+			def->status1 = 2u;
+		}
+		break;
+	case SIM_MOVE_PARTING_SHOT:
+		if (def && def->protectedMove == 0u) {
+			SimApplyStatStageChange(bdb, def, 0u, -1, false);
+			SimApplyStatStageChange(bdb, def, 2u, -1, false);
+			uint8_t repl = SimFindBenchReplacement(st, atkSide);
+			if (repl != POKE_SIM_SLOT_NONE) {
+				SimPerformSwitch(bdb, st, atkSide, atkFlank, repl, false);
+			}
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+static void SimExecuteHitOnTarget(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint8_t defSide,
+	uint8_t defFlank,
+	uint16_t moveId,
+	uint8_t moveType,
+	const struct PoketopiaAiMoveMeta* mm,
+	bool isZMove,
+	bool isMaxMove,
+	uint32_t* rng,
+	struct PoketopiaSimStepTrace* trace) {
+	struct PoketopiaSimMon* atk = SimGetActiveMonMut(st, atkSide, atkFlank);
+	struct PoketopiaSimMon* def = SimGetActiveMonMut(st, defSide, defFlank);
+	if (!atk || !def || !mm) {
+		return;
+	}
+
+	uint8_t gimmickArg = isZMove ? POKE_AIB_ROM_GIMMICK_Z_MOVE
+		: (isMaxMove ? POKE_AIB_ROM_GIMMICK_DYNAMAX : POKE_AIB_ROM_GIMMICK_NONE);
+	uint32_t rollPct = 85u + (NextXorshift32(rng) % 16u);
+	uint16_t dmg = 0u;
+	struct PoketopiaSimDamageResult calc;
+	SimCalcDamageCore(bdb, st, atkSide, atkFlank, defSide, defFlank, moveId, gimmickArg, false, rollPct, &dmg, &calc);
+
+	if (calc.typeEffX4 == 0u || calc.protectScale256 == 0u) {
+		SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
+			0u, calc.typeEffX4, calc.protectScale256, calc.effectivePower, true);
+		return;
+	}
+
+	/* Accuracy check skipped for Z-Moves and Max Moves (both always hit). */
+	if (!isZMove && !isMaxMove && mm->accuracy > 0u && mm->accuracy < 100u) {
+		if ((NextXorshift32(rng) % 100u) >= mm->accuracy) {
+			SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
+				0u, calc.typeEffX4, calc.protectScale256, calc.effectivePower, true);
+			return;
+		}
+	}
+
+	if (dmg == 0u) {
+		dmg = 1u;
+	}
+
+	bool hitSub = false;
+	if (def->substituteHp > 0u) {
+		hitSub = true;
+		if (dmg >= def->substituteHp) {
+			def->substituteHp = 0u;
+		} else {
+			def->substituteHp = (uint16_t) (def->substituteHp - dmg);
+		}
+	} else {
+		uint32_t defItemFlags = SimGetItemFlags(bdb, def->item);
+		bool hasSash = ((defItemFlags & POKE_AI_IFLAG_FOCUS_SASH) != 0u)
+			|| (bdb && SimIsAbility(def->ability, bdb->simAbilities.sturdy));
+		if (hasSash && def->curHp == def->maxHp && def->maxHp > 1u && dmg >= def->curHp) {
+			dmg = (uint16_t) (def->curHp - 1u);
+			if (defItemFlags & POKE_AI_IFLAG_FOCUS_SASH) {
+				def->item = 0u;
+			}
+		}
+		SimDealDirectDamage(def, dmg);
+	}
+
+	SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
+		dmg, calc.typeEffX4, calc.protectScale256, calc.effectivePower, false);
+
+	/* Life Orb 10% recoil on damaging attack. */
+	if ((SimGetItemFlags(bdb, atk->item) & POKE_AI_IFLAG_LIFE_ORB) != 0u
+			&& !(bdb && SimIsAbility(atk->ability, bdb->simAbilities.magicGuard))) {
+		uint16_t recoil = (uint16_t) (atk->maxHp / 10u);
+		if (recoil == 0u) recoil = 1u;
+		SimDealDirectDamage(atk, recoil);
+	}
+
+	/* Secondary effects on non-substitute hit against living defender. */
+	if (!hitSub && !def->fainted) {
+		/* Weakness Policy: +2 Atk / +2 SpA and consumed on SE hit (works on ally!). */
+		if (calc.typeEffX4 >= 8u && (SimGetItemFlags(bdb, def->item) & POKE_AI_IFLAG_WEAKNESS_POLICY)) {
+			SimApplyStatStageChange(bdb, def, 0u, 2, true);
+			SimApplyStatStageChange(bdb, def, 2u, 2, true);
+			def->item = 0u;
+		}
+		SimTrySitrusBerry(def);
+
+		/* Fake Out flinches on turn 0 unless target is anti-flinch. */
+		if (!isZMove && !isMaxMove && ((mm->flags & POKE_AI_MFLAG_FAKE_OUT) != 0ULL || moveId == SIM_MOVE_FAKE_OUT)) {
+			uint64_t defAbFlags = SimGetAbilityFlags(bdb, def->ability);
+			bool antiFlinch = ((defAbFlags & POKE_AI_AFLAG_ANTI_FLINCH) != 0ULL)
+				|| (bdb && SimIsAbility(def->ability, bdb->simAbilities.innerFocus));
+			if (!antiFlinch) {
+				def->flinched = 1u;
+			}
+		}
+
+		if (!isZMove && !isMaxMove && moveId == SIM_MOVE_KNOCK_OFF && def->item != 0u) {
+			uint32_t dif = SimGetItemFlags(bdb, def->item);
+			if ((dif & (POKE_AI_IFLAG_MEGA_STONE | POKE_AI_IFLAG_Z_CRYSTAL)) == 0u) {
+				def->item = 0u;
+			}
+		}
+		if (!isZMove && !isMaxMove && moveId == SIM_MOVE_RAPID_SPIN) {
+			st->sideStealthRock[atkSide] = 0u;
+			st->sideSpikes[atkSide] = 0u;
+			st->sideToxicSpikes[atkSide] = 0u;
+			st->sideStickyWeb[atkSide] = 0u;
+			SimApplyStatStageChange(bdb, atk, 4u, 1, true);
+		}
+		if (!isZMove && !isMaxMove && SimIsPhazeMove(moveId)
+				&& def->activeGimmick != POKE_AIB_ROM_GIMMICK_DYNAMAX) {
+			uint8_t repl = SimFindBenchReplacement(st, defSide);
+			if (repl != POKE_SIM_SLOT_NONE) {
+				SimPerformSwitch(bdb, st, defSide, defFlank, repl, false);
+			}
+		}
+		if (!isZMove && !isMaxMove && def->item == SIM_ITEM_RED_CARD
+				&& atk->activeGimmick != POKE_AIB_ROM_GIMMICK_DYNAMAX && !atk->fainted) {
+			def->item = 0u;
+			uint8_t repl = SimFindBenchReplacement(st, atkSide);
+			if (repl != POKE_SIM_SLOT_NONE) {
+				SimPerformSwitch(bdb, st, atkSide, atkFlank, repl, false);
+			}
+		}
+	}
+
+	if (isMaxMove) {
+		SimApplyMaxMoveSecondary(bdb, st, atkSide, moveType);
+	}
+}
+
+struct SimOrderSlot {
+	uint8_t side;
+	uint8_t flank;
+	int8_t priority;
+	uint16_t speed;
+	uint32_t tieRoll;
+	bool valid;
+	bool useZMove;
+	uint16_t moveId;
+};
+
+static void SimSortTurnOrder(struct SimOrderSlot order[4], uint8_t count, bool trickRoom) {
+	for (uint8_t i = 0; i < count; ++i) {
+		for (uint8_t j = (uint8_t) (i + 1u); j < count; ++j) {
+			bool swap = false;
+			if (order[j].priority != order[i].priority) {
+				swap = order[j].priority > order[i].priority;
+			} else if (order[j].speed != order[i].speed) {
+				swap = trickRoom
+					? (order[j].speed < order[i].speed)
+					: (order[j].speed > order[i].speed);
+			} else if (order[j].tieRoll > order[i].tieRoll) {
+				swap = true;
+			}
+			if (swap) {
+				struct SimOrderSlot tmp = order[i];
+				order[i] = order[j];
+				order[j] = tmp;
+			}
+		}
+	}
+}
+
+static void SimApplyEndOfTurn(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st) {
+	/* Per-mon EoT healing, status/weather chip, Dynamax countdown, volatile decay. */
+	for (uint8_t s = 0; s < 2u; ++s) {
+		for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+			struct PoketopiaSimMon* mon = SimGetActiveMonMut(st, s, f);
+			if (!mon) continue;
+
+			if (mon->item == SIM_ITEM_LEFTOVERS) {
+				uint16_t h = (uint16_t) (mon->maxHp / 16u);
+				SimHealHp(mon, h ? h : 1u);
+			} else if (mon->item == SIM_ITEM_BLACK_SLUDGE) {
+				uint16_t amt = (uint16_t) (mon->maxHp / (SimMonHasType(mon, SIM_T_POISON) ? 16u : 8u));
+				if (amt == 0u) amt = 1u;
+				if (SimMonHasType(mon, SIM_T_POISON)) SimHealHp(mon, amt);
+				else SimDealDirectDamage(mon, amt);
+			}
+
+			bool magicGuard = bdb && SimIsAbility(mon->ability, bdb->simAbilities.magicGuard);
+			if (!mon->fainted && !magicGuard) {
+				if (mon->status1 & POKE_SIM_STATUS1_BURN) {
+					uint16_t chip = (uint16_t) (mon->maxHp / 16u);
+					SimDealDirectDamage(mon, chip ? chip : 1u);
+				} else if (mon->status1 & POKE_SIM_STATUS1_POISON) {
+					uint16_t chip = (uint16_t) (mon->maxHp / 8u);
+					SimDealDirectDamage(mon, chip ? chip : 1u);
+				} else if (mon->status1 & POKE_SIM_STATUS1_TOXIC_POISON) {
+					uint8_t c = mon->toxicCounter ? mon->toxicCounter : 1u;
+					uint16_t chip = (uint16_t) (((uint32_t) mon->maxHp * c) / 16u);
+					SimDealDirectDamage(mon, chip ? chip : 1u);
+					if (mon->toxicCounter < 15u) mon->toxicCounter++;
+				}
+				if (!mon->fainted && st->weather == POKE_SIM_WEATHER_SAND
+						&& !SimMonHasType(mon, SIM_T_ROCK)
+						&& !SimMonHasType(mon, SIM_T_GROUND)
+						&& !SimMonHasType(mon, SIM_T_STEEL)) {
+					uint16_t chip = (uint16_t) (mon->maxHp / 16u);
+					SimDealDirectDamage(mon, chip ? chip : 1u);
+				}
+			}
+
+			if (!mon->fainted) {
+				if (mon->tauntTurns > 0u) mon->tauntTurns--;
+				if (mon->encoreTurns > 0u && --mon->encoreTurns == 0u) mon->encoredMove = 0u;
+				if (mon->disableTurns > 0u && --mon->disableTurns == 0u) mon->disabledMove = 0u;
+				if (mon->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX && mon->dynamaxTurns > 0u) {
+					mon->dynamaxTurns--;
+					if (mon->dynamaxTurns == 0u) {
+						SimUndoDynamax(mon);
+					}
+				}
+				mon->protectedMove = 0u;
+				mon->flinched = 0u;
+				if (mon->turnsOnField < 255u) mon->turnsOnField++;
+			}
+		}
+	}
+
+	if (st->weatherTurns > 0u && --st->weatherTurns == 0u) st->weather = POKE_SIM_WEATHER_NONE;
+	if (st->terrainTurns > 0u && --st->terrainTurns == 0u) st->terrain = POKE_SIM_TERRAIN_NONE;
+	if (st->trickRoomTurns > 0u) st->trickRoomTurns--;
+	if (st->gravityTurns > 0u) st->gravityTurns--;
+	for (uint8_t s = 0; s < 2u; ++s) {
+		if (st->sideReflect[s] > 0u) st->sideReflect[s]--;
+		if (st->sideLightScreen[s] > 0u) st->sideLightScreen[s]--;
+		if (st->sideAuroraVeil[s] > 0u) st->sideAuroraVeil[s]--;
+		if (st->sideTailwind[s] > 0u) st->sideTailwind[s]--;
+	}
+}
+
+bool PoketopiaSimStepTurnTrace(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	const struct PoketopiaSimJointAction* act,
+	uint32_t* rngState,
+	struct PoketopiaSimStepTrace* trace) {
+	if (!bdb || !st || !act) {
+		return false;
+	}
+	if (st->format != POKE_AI_FORMAT_SINGLES && st->format != POKE_AI_FORMAT_DOUBLES) {
+		return false;
+	}
+	if (trace) {
+		memset(trace, 0, sizeof(*trace));
+	}
+
+	uint32_t localRng = (uint32_t) st->turnNumber * 2654435761u + 0x9E3779B9u;
+	uint32_t* rng = rngState ? rngState : &localRng;
+	uint8_t maxFlanks = (st->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
+
+	/* Clear turn-local protection/flinch flags before processing turn actions. */
+	for (uint8_t s = 0; s < 2u; ++s) {
+		for (uint8_t f = 0; f < maxFlanks; ++f) {
+			struct PoketopiaSimMon* m = SimGetActiveMonMut(st, s, f);
+			if (m) {
+				m->protectedMove = 0u;
+				m->flinched = 0u;
+			}
+		}
+	}
+
+	/* Phase 0a: Execute switches before gimmick activation and moves. */
+	for (uint8_t s = 0; s < 2u; ++s) {
+		for (uint8_t f = 0; f < maxFlanks; ++f) {
+			const struct PoketopiaSimSlotAction* sa = &act->actions[s][f];
+			if (sa->actionType == POKE_SIM_ACT_SWITCH) {
+				SimPerformSwitch(bdb, st, s, f, sa->switchPartySlot, true);
+			}
+		}
+	}
+
+	/* Phase 0b: Activate Mega/Ultra Burst/Dynamax/Tera BEFORE sorting Speed! */
+	struct SimOrderSlot order[4];
+	uint8_t orderCount = 0u;
+	for (uint8_t s = 0; s < 2u; ++s) {
+		for (uint8_t f = 0; f < maxFlanks; ++f) {
+			const struct PoketopiaSimSlotAction* sa = &act->actions[s][f];
+			if (sa->actionType != POKE_SIM_ACT_MOVE) {
+				continue;
+			}
+			struct PoketopiaSimMon* mon = SimGetActiveMonMut(st, s, f);
+			if (!mon) {
+				continue;
+			}
+			bool useZ = false;
+			if (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_MEGA
+					|| sa->gimmickReq == POKE_AIB_ROM_GIMMICK_ULTRA_BURST) {
+				SimTryMegaOrUltraBurst(bdb, st, s, mon, sa->gimmickReq);
+			} else if (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_DYNAMAX) {
+				SimTryActivateDynamax(st, s, mon);
+			} else if (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_TERA) {
+				SimTryActivateTera(bdb, st, s, mon);
+			} else if (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_Z_MOVE) {
+				if (SimCanUseZMove(bdb, st, s, mon)) {
+					useZ = true;
+					st->gimmickUsedMask[s] |= POKE_AIB_GIMMICK_ZMOVE;
+					mon->hasUsedGimmick |= POKE_AIB_GIMMICK_ZMOVE;
+				}
+			}
+
+			uint16_t mvId = (sa->moveSlot < POKE_AIB_MAX_MOVES) ? mon->moves[sa->moveSlot] : 0u;
+			if (mvId == 0u) {
+				continue;
+			}
+			/* Enforce Encore redirect when not bypassed by Z-Move or Dynamax. */
+			bool isDmax = (mon->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX);
+			if (!useZ && !isDmax && mon->encoreTurns > 0u && mon->encoredMove != 0u) {
+				mvId = mon->encoredMove;
+			}
+
+			struct SimOrderSlot* slot = &order[orderCount++];
+			slot->side = s;
+			slot->flank = f;
+			slot->priority = SimCalcMovePriority(bdb, st, mon, mvId, isDmax);
+			slot->speed = PoketopiaSimCalcEffectiveSpeed(bdb, st, s, f);
+			slot->tieRoll = NextXorshift32(rng);
+			slot->valid = true;
+			slot->useZMove = useZ;
+			slot->moveId = mvId;
+		}
+	}
+
+	/* Phase 1: Sort move execution order using post-Mega/post-Dynamax effective Speed. */
+	SimSortTurnOrder(order, orderCount, st->trickRoomTurns > 0u);
+
+	if (trace) {
+		trace->turnOrderCount = orderCount;
+		for (uint8_t i = 0; i < orderCount; ++i) {
+			const struct PoketopiaSimMon* m = SimGetActiveMon(st, order[i].side, order[i].flank);
+			trace->turnOrder[i].side = order[i].side;
+			trace->turnOrder[i].flank = order[i].flank;
+			trace->turnOrder[i].species = m ? m->species : 0u;
+			trace->turnOrder[i].speed = order[i].speed;
+			trace->turnOrder[i].priority = order[i].priority;
+			trace->turnOrder[i].actionType = POKE_SIM_ACT_MOVE;
+			trace->turnOrder[i].moveId = order[i].moveId;
+		}
+	}
+
+	/* Phase 2: Execute sorted move actions. */
+	for (uint8_t i = 0; i < orderCount; ++i) {
+		uint8_t s = order[i].side;
+		uint8_t f = order[i].flank;
+		struct PoketopiaSimMon* atk = SimGetActiveMonMut(st, s, f);
+		if (!atk || atk->flinched) {
+			continue;
+		}
+		if ((atk->status1 & POKE_SIM_STATUS1_SLEEP_MASK) != 0u) {
+			uint8_t rem = (uint8_t) (atk->status1 & POKE_SIM_STATUS1_SLEEP_MASK);
+			if (rem > 1u) {
+				atk->status1 = (atk->status1 & ~POKE_SIM_STATUS1_SLEEP_MASK) | (uint32_t) (rem - 1u);
+				continue;
+			}
+			atk->status1 &= ~POKE_SIM_STATUS1_SLEEP_MASK;
+		}
+		if (atk->status1 & POKE_SIM_STATUS1_FREEZE) {
+			if ((NextXorshift32(rng) % 5u) != 0u) continue;
+			atk->status1 &= ~POKE_SIM_STATUS1_FREEZE;
+		}
+		if ((atk->status1 & POKE_SIM_STATUS1_PARALYSIS) && (NextXorshift32(rng) % 4u) == 0u) {
+			continue;
+		}
+
+		uint16_t mvId = order[i].moveId;
+		bool useZ = order[i].useZMove;
+		bool isDmax = (atk->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX);
+		const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, mvId);
+		if (!mm) {
+			continue;
+		}
+		/* Executing a move resets the voluntary switch streak. */
+		st->consecutiveSwitches[s] = 0u;
+
+		/* Enforce Taunt, Disable, Choice Lock, and Assault Vest (Z-Move bypasses all except AV). */
+		uint32_t atkItFlags = SimGetItemFlags(bdb, atk->item);
+		bool isStatus = (mm->category == POKE_AI_CAT_STATUS);
+		if (!useZ) {
+			if (atk->disableTurns > 0u && atk->disabledMove == mvId) {
+				continue;
+			}
+			if (!isDmax && atk->choicedMove != 0u && mvId != atk->choicedMove
+					&& ((atkItFlags & (POKE_AI_IFLAG_CHOICE_BAND | POKE_AI_IFLAG_CHOICE_SPECS | POKE_AI_IFLAG_CHOICE_SCARF))
+						|| (bdb && SimIsAbility(atk->ability, bdb->simAbilities.gorillaTactics)))) {
+				continue;
+			}
+			/* Taunt or Assault Vest blocks status moves including MOVE_MAX_GUARD. */
+			if (isStatus && (atk->tauntTurns > 0u || (atkItFlags & POKE_AI_IFLAG_ASSAULT_VEST) != 0u)) {
+				continue;
+			}
+		}
+
+		const struct PoketopiaSimSlotAction* sa = &act->actions[s][f];
+		if (sa->moveSlot < POKE_AIB_MAX_MOVES && atk->pp[sa->moveSlot] > 0u) {
+			atk->pp[sa->moveSlot]--;
+		}
+		atk->lastMove = mvId;
+		if (!isDmax && !useZ && ((atkItFlags & (POKE_AI_IFLAG_CHOICE_BAND | POKE_AI_IFLAG_CHOICE_SPECS | POKE_AI_IFLAG_CHOICE_SCARF))
+				|| (bdb && SimIsAbility(atk->ability, bdb->simAbilities.gorillaTactics)))) {
+			atk->choicedMove = mvId;
+		}
+
+		if (isStatus) {
+			SimExecuteStatusMove(bdb, st, s, f, sa->targetSide, sa->targetFlank, mvId, isDmax, rng);
+			continue;
+		}
+
+		/* Fake Out only succeeds on turnsOnField == 0. */
+		if (!useZ && !isDmax && ((mm->flags & POKE_AI_MFLAG_FAKE_OUT) != 0ULL || mvId == SIM_MOVE_FAKE_OUT)
+				&& atk->turnsOnField > 0u) {
+			continue;
+		}
+
+		atk->protectStreak = 0u;
+		bool isTera = (atk->activeGimmick == POKE_AIB_ROM_GIMMICK_TERA);
+		uint8_t moveType = SimCalcMoveType(bdb, atk, mvId, isTera);
+
+		bool isSpread = (st->format == POKE_AI_FORMAT_DOUBLES) && !useZ && !isDmax
+			&& (mm->targetKind == POKE_AI_MTARGET_ALL_FOES
+				|| mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY
+				|| (mm->flags & POKE_AI_MFLAG_SPREAD_ATK) != 0ULL);
+
+		if (isSpread) {
+			if (mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY) {
+				for (uint8_t ts = 0; ts < 2u; ++ts) {
+					for (uint8_t tf = 0; tf < maxFlanks; ++tf) {
+						if (ts == s && tf == f) continue;
+						if (SimGetActiveMon(st, ts, tf)) {
+							SimExecuteHitOnTarget(bdb, st, s, f, ts, tf, mvId, moveType, mm, false, false, rng, trace);
+						}
+					}
+				}
+			} else {
+				uint8_t foeSide = (uint8_t) (s ^ 1u);
+				for (uint8_t tf = 0; tf < maxFlanks; ++tf) {
+					if (SimGetActiveMon(st, foeSide, tf)) {
+						SimExecuteHitOnTarget(bdb, st, s, f, foeSide, tf, mvId, moveType, mm, false, false, rng, trace);
+					}
+				}
+			}
+		} else {
+			uint8_t ts = (sa->targetSide < 2u) ? sa->targetSide : (uint8_t) (s ^ 1u);
+			uint8_t tf = (sa->targetFlank < maxFlanks) ? sa->targetFlank : 0u;
+			if (!SimGetActiveMon(st, ts, tf)) {
+				/* Retarget to surviving foe flank if original target already fainted. */
+				uint8_t foeSide = (uint8_t) (s ^ 1u);
+				for (uint8_t alt = 0; alt < maxFlanks; ++alt) {
+					if (SimGetActiveMon(st, foeSide, alt)) {
+						ts = foeSide;
+						tf = alt;
+						break;
+					}
+				}
+			}
+			SimExecuteHitOnTarget(bdb, st, s, f, ts, tf, mvId, moveType, mm, useZ, isDmax, rng, trace);
+		}
+
+		/* Consume Stellar Tera type boost AFTER damage (Terapagos Stellar excluded). */
+		if (isTera && atk->teraType == SIM_T_STELLAR
+				&& atk->species != SIM_SPECIES_TERAPAGOS_STELLAR
+				&& moveType < 32u) {
+			st->stellarUsedTypeMask[s] |= (1u << moveType);
+		}
+
+		/* Damaging pivot moves switch attacker out after hitting. */
+		if (!useZ && !isDmax && !atk->fainted
+				&& (mvId == SIM_MOVE_U_TURN || mvId == SIM_MOVE_VOLT_SWITCH || mvId == SIM_MOVE_FLIP_TURN)) {
+			uint8_t repl = SimFindBenchReplacement(st, s);
+			if (repl != POKE_SIM_SLOT_NONE) {
+				SimPerformSwitch(bdb, st, s, f, repl, false);
+			}
+		}
+	}
+
+	/* Phase 3: End-of-turn timers, weather/status chip, Dynamax expiry. */
+	SimApplyEndOfTurn(bdb, st);
+	st->turnNumber++;
+	st->turnsSimulated++;
+	return true;
+}
+
+bool PoketopiaSimStepTurn(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	const struct PoketopiaSimJointAction* act,
+	uint32_t* rngState) {
+	return PoketopiaSimStepTurnTrace(bdb, st, act, rngState, NULL);
 }

@@ -184,6 +184,52 @@ struct PoketopiaAiSpeciesBuildEntry {
 };
 
 /*
+ * Dynamically resolved ability IDs loaded optionally from abilities_symbols.tsv
+ * so the simulator never hardcodes brittle numeric ability indices.
+ */
+struct PoketopiaAiSimAbilityIds {
+	uint16_t unseenFist;
+	uint16_t piercingDrill;
+	uint16_t adaptability;
+	uint16_t gorillaTactics;
+	uint16_t multiscale;
+	uint16_t shadowShield;
+	uint16_t teraShell;
+	uint16_t guts;
+	uint16_t hugePower;
+	uint16_t purePower;
+	uint16_t furCoat;
+	uint16_t iceScales;
+	uint16_t technician;
+	uint16_t toughClaws;
+	uint16_t sheerForce;
+	uint16_t magicGuard;
+	uint16_t unaware;
+	uint16_t levitate;
+	uint16_t chlorophyll;
+	uint16_t swiftSwim;
+	uint16_t sandRush;
+	uint16_t slushRush;
+	uint16_t surgeSurfer;
+	uint16_t quickFeet;
+	uint16_t innerFocus;
+	uint16_t oblivious;
+	uint16_t ownTempo;
+	uint16_t scrappy;
+	uint16_t mindsEye;
+	uint16_t infiltrator;
+	uint16_t sturdy;
+	uint16_t flashFire;
+	uint16_t ironFist;
+	uint16_t solarPower;
+	uint16_t sandForce;
+	uint16_t prankster;
+	uint16_t intimidate;
+	uint16_t contrary;
+	uint16_t simple;
+};
+
+/*
  * Loaded 3-layer Battle AI knowledge database.
  * Ownership: baseDb is borrowed and must outlive bdb. All dynamic arrays are
  * owned by bdb and freed by PoketopiaAiBattleDbDeinit().
@@ -214,6 +260,7 @@ struct PoketopiaAiBattleDatabase {
 
 	struct PoketopiaAiBattleWeights weightsSingles;
 	struct PoketopiaAiBattleWeights weightsDoubles;
+	struct PoketopiaAiSimAbilityIds simAbilities;
 };
 
 /* One weighted candidate set hypothesis for an opponent party slot. */
@@ -464,6 +511,284 @@ void PoketopiaAiBattleBuildDeterminizedSample(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	uint32_t* rngState,
 	struct PoketopiaSimOppMon outOpp[POKE_AIB_MAX_PARTY]);
+
+/* =========================================================================
+ * 4-Gimmick ROM-Parity Battle Simulator (zero heap allocation, value-copyable)
+ * ========================================================================= */
+
+#define POKE_SIM_MAX_FLANKS      2u
+#define POKE_SIM_SLOT_NONE       0xFFu
+#define POKE_SIM_DYNAMAX_TURNS   3u
+#define POKE_SIM_MAX_TRACE_LOG   16u
+
+/* Action types for PoketopiaSimSlotAction.actionType. */
+#define POKE_SIM_ACT_MOVE        0u
+#define POKE_SIM_ACT_SWITCH      1u
+#define POKE_SIM_ACT_NONE        2u
+
+/* Weather values matching Poketopia AI select engine. */
+#define POKE_SIM_WEATHER_NONE    0u
+#define POKE_SIM_WEATHER_SUN     1u
+#define POKE_SIM_WEATHER_RAIN    2u
+#define POKE_SIM_WEATHER_SAND    3u
+#define POKE_SIM_WEATHER_SNOW    4u
+
+/* Terrain values matching Poketopia AI select engine. */
+#define POKE_SIM_TERRAIN_NONE     0u
+#define POKE_SIM_TERRAIN_ELECTRIC 1u
+#define POKE_SIM_TERRAIN_GRASSY   2u
+#define POKE_SIM_TERRAIN_PSYCHIC  3u
+#define POKE_SIM_TERRAIN_MISTY    4u
+
+/* Status1 bitfield matching emerald-poketopia include/constants/battle.h. */
+#define POKE_SIM_STATUS1_SLEEP_MASK   0x07u
+#define POKE_SIM_STATUS1_POISON       (1u << 3)
+#define POKE_SIM_STATUS1_BURN         (1u << 4)
+#define POKE_SIM_STATUS1_FREEZE       (1u << 5)
+#define POKE_SIM_STATUS1_PARALYSIS    (1u << 6)
+#define POKE_SIM_STATUS1_TOXIC_POISON (1u << 7)
+
+/*
+ * Complete fixed-size simulation state for one party Pokemon.
+ * stats[] holds {Atk, Def, SpA, SpD, Spe}; statStages[] holds signed -6..+6
+ * stages for {Atk, Def, SpA, SpD, Spe, Acc, Eva} (0 = neutral).
+ * canGimmickMask and hasUsedGimmick use POKE_AIB_GIMMICK_* bitflags.
+ * activeGimmick uses POKE_AIB_ROM_GIMMICK_* values.
+ */
+struct PoketopiaSimMon {
+	uint16_t species;
+	uint16_t baseSpecies;
+	uint16_t ability;
+	uint16_t item;
+	uint16_t moves[POKE_AIB_MAX_MOVES];
+	uint8_t pp[POKE_AIB_MAX_MOVES];
+	uint8_t type1;
+	uint8_t type2;
+	uint8_t baseType1;
+	uint8_t baseType2;
+	uint8_t level;
+	uint16_t curHp;
+	uint16_t maxHp;
+	uint16_t baseMaxHp;
+	uint16_t stats[5];
+	int8_t statStages[7];
+	uint32_t status1;
+	uint8_t teraType;
+	uint8_t activeGimmick;
+	uint8_t dynamaxTurns;
+	uint8_t dynamaxLevel;
+	uint8_t protectStreak;
+	uint8_t tauntTurns;
+	uint8_t encoreTurns;
+	uint8_t disableTurns;
+	uint16_t choicedMove;
+	uint16_t substituteHp;
+	uint8_t turnsOnField;
+	uint8_t flinched;
+	uint16_t protectedMove;
+	uint8_t fainted;
+	uint8_t canGimmickMask;
+	uint8_t hasUsedGimmick;
+	uint16_t encoredMove;
+	uint16_t disabledMove;
+	uint16_t lastMove;
+	uint8_t toxicCounter;
+	uint8_t speedSwapped;
+};
+
+/*
+ * Value-copyable battle simulator state containing zero pointers or heap buffers.
+ * Side 0 is the AI side; side 1 is the opposing side.
+ */
+struct PoketopiaSimState {
+	uint8_t format; /* POKE_AI_FORMAT_SINGLES (0) or POKE_AI_FORMAT_DOUBLES (1) */
+	uint16_t turnNumber;
+	uint16_t turnsSimulated;
+	uint8_t weather;
+	uint8_t weatherTurns;
+	uint8_t terrain;
+	uint8_t terrainTurns;
+	uint8_t trickRoomTurns;
+	uint8_t gravityTurns;
+	uint8_t sideReflect[2];
+	uint8_t sideLightScreen[2];
+	uint8_t sideAuroraVeil[2];
+	uint8_t sideTailwind[2];
+	uint8_t sideStealthRock[2];
+	uint8_t sideSpikes[2];
+	uint8_t sideToxicSpikes[2];
+	uint8_t sideStickyWeb[2];
+	uint8_t gimmickUsedMask[2];
+	uint32_t stellarUsedTypeMask[2];
+	uint8_t consecutiveSwitches[2];
+	uint8_t totalSwitches[2];
+	uint8_t activeIdx[2][POKE_SIM_MAX_FLANKS]; /* POKE_SIM_SLOT_NONE (0xFF) if empty */
+	uint8_t partyCount[2];
+	struct PoketopiaSimMon party[2][POKE_AIB_MAX_PARTY];
+};
+
+/* Single active flank decision (move or switch) for one turn. */
+struct PoketopiaSimSlotAction {
+	uint8_t actionType; /* POKE_SIM_ACT_* */
+	uint8_t moveSlot;   /* 0..3 */
+	uint8_t targetSide; /* 0..1 */
+	uint8_t targetFlank;/* 0..1 */
+	uint8_t switchPartySlot; /* 0..5 */
+	uint8_t gimmickReq; /* POKE_AIB_ROM_GIMMICK_* */
+};
+
+/* Joint turn actions indexed by [side][flank]. */
+struct PoketopiaSimJointAction {
+	struct PoketopiaSimSlotAction actions[2][POKE_SIM_MAX_FLANKS];
+};
+
+/* Damage calculation output summary using exact Gen 9 integer floor math. */
+struct PoketopiaSimDamageResult {
+	uint16_t minDamage;
+	uint16_t expectedDamage;
+	uint16_t maxDamage;
+	uint8_t typeEffX4;        /* 0, 1, 2, 4, 8, 16 */
+	uint16_t protectScale256; /* 256 = 1.0x, 64 = 0.25x, 0 = 0x */
+	uint16_t effectivePower;
+	uint8_t isCrit;
+	uint8_t hits;
+};
+
+/* Diagnostic trace entry for turn execution order (not stored in PoketopiaSimState). */
+struct PoketopiaSimTurnOrderEntry {
+	uint8_t side;
+	uint8_t flank;
+	uint16_t species;
+	uint16_t speed;
+	int8_t priority;
+	uint8_t actionType;
+	uint16_t moveId;
+};
+
+/* Diagnostic trace entry for one executed hit or blocked attempt. */
+struct PoketopiaSimDamageLogEntry {
+	uint8_t atkSide;
+	uint8_t atkFlank;
+	uint8_t defSide;
+	uint8_t defFlank;
+	uint16_t moveId;
+	uint16_t damage;
+	uint8_t typeEffX4;
+	uint16_t protectScale256;
+	uint16_t effectivePower;
+	uint8_t blocked;
+};
+
+/* Optional per-turn trace populated by PoketopiaSimStepTurnTrace(). */
+struct PoketopiaSimStepTrace {
+	uint8_t turnOrderCount;
+	struct PoketopiaSimTurnOrderEntry turnOrder[4];
+	uint8_t damageLogCount;
+	struct PoketopiaSimDamageLogEntry damageLog[POKE_SIM_MAX_TRACE_LOG];
+};
+
+/*
+ * Computes the ROM-parity Z-Move base power from a damaging move's base power.
+ * Matches emerald-poketopia GetZMovePower() in src/battle_z_move.c.
+ *
+ * Args:
+ *   basePower: Original move base power.
+ *   isOhko: true for OHKO moves (always returns 180).
+ * Returns:
+ *   Z-Move base power (100..200).
+ */
+uint16_t PoketopiaSimGetZMovePower(uint16_t basePower, bool isOhko);
+
+/*
+ * Computes the ROM-parity Max Move base power from base power and move type.
+ * Matches emerald-poketopia GetMaxMovePower() single-hit tiers in src/battle_dynamax.c.
+ *
+ * Args:
+ *   basePower: Original move base power.
+ *   moveType: Type ID (Fighting/Poison use reduced 70..100 tiers; others 90..150).
+ * Returns:
+ *   Max Move base power (70..150).
+ */
+uint16_t PoketopiaSimGetMaxMovePower(uint16_t basePower, uint8_t moveType);
+
+/*
+ * Computes effective battle Speed for the active Pokemon at (side, flank),
+ * accounting for stat stages, Choice Scarf (disabled during Dynamax),
+ * Paralysis (0.5x), Tailwind (2x), and weather/terrain speed abilities.
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database (used for item/ability metadata; NULL-safe fallback).
+ *   st: Current immutable battle state.
+ *   side: Side index (0 or 1).
+ *   flank: Flank index (0 or 1).
+ * Returns:
+ *   Effective Speed (>= 1) for a living active Pokemon, or 0 if slot is empty/fainted.
+ */
+uint16_t PoketopiaSimCalcEffectiveSpeed(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank);
+
+/*
+ * Evaluates Gen 9 floor-arithmetic damage range for (atkSide, atkFlank) using
+ * moveId (with optional gimmickReq preview) against (defSide, defFlank).
+ * Zero heap allocation; does not mutate st.
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database (must be loaded for full ROM parity).
+ *   st: Current battle state.
+ *   atkSide, atkFlank: Attacker slot indices (0..1).
+ *   defSide, defFlank: Defender slot indices (0..1).
+ *   moveId: Base move ID being evaluated.
+ *   gimmickReq: Optional POKE_AIB_ROM_GIMMICK_* preview (e.g. Z_MOVE/DYNAMAX/TERA).
+ *   out: Output buffer receiving min/expected/max damage, effX4, protectScale256, and effPower.
+ * Preconditions:
+ *   out != NULL.
+ * Postconditions:
+ *   *out is completely overwritten; invalid/fainted slots zero *out.
+ */
+void PoketopiaSimCalcDamage(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint8_t defSide,
+	uint8_t defFlank,
+	uint16_t moveId,
+	uint8_t gimmickReq,
+	struct PoketopiaSimDamageResult* out);
+
+/*
+ * Advances battle state *st by one complete turn (switches, gimmick activation,
+ * speed-sorted action execution, secondary effects, and end-of-turn lifecycle).
+ * Zero heap allocation; deterministic given *rngState.
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database.
+ *   st: Mutable battle state updated in place.
+ *   act: Joint turn actions for both sides and flanks.
+ *   rngState: Mutable xorshift32 state (NULL uses a deterministic seed derived from turnNumber).
+ * Returns:
+ *   true when the turn executed cleanly; false on NULL bdb/st/act or invalid format.
+ */
+bool PoketopiaSimStepTurn(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	const struct PoketopiaSimJointAction* act,
+	uint32_t* rngState);
+
+/*
+ * Same as PoketopiaSimStepTurn(), while additionally filling optional *trace
+ * with turn execution order and hit/block damage records for CLI verification.
+ * Passing trace == NULL is identical to PoketopiaSimStepTurn().
+ */
+bool PoketopiaSimStepTurnTrace(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	const struct PoketopiaSimJointAction* act,
+	uint32_t* rngState,
+	struct PoketopiaSimStepTrace* trace);
 
 #ifdef __cplusplus
 }

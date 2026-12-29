@@ -4,6 +4,7 @@
  *
  * Usage:
  *   poketopia_battle_cli --assets <dir> --belief-dump < scenario.txt
+ *   poketopia_battle_cli --assets <dir> --sim-step < scenario.txt
  *   poketopia_battle_cli --assets <dir> --weights-dump <default-singles|default-doubles|path>
  *
  * Stdin scenario commands (--belief-dump):
@@ -150,16 +151,326 @@ static void PrintBeliefDumpJson(
 	printf("}\n");
 }
 
+#define CLI_MAX_SIM_STEPS 8u
+#define CLI_MAX_CALC_DMG  16u
+
+struct CliCalcDmgReq {
+	uint8_t atkSide;
+	uint8_t atkFlank;
+	uint8_t defSide;
+	uint8_t defFlank;
+	uint16_t moveId;
+	uint8_t gimmickReq;
+};
+
+static void PrintStepTraceJson(const struct PoketopiaSimStepTrace* tr) {
+	printf("\"turnOrder\": [");
+	for (uint8_t i = 0; i < tr->turnOrderCount; ++i) {
+		const struct PoketopiaSimTurnOrderEntry* e = &tr->turnOrder[i];
+		printf("%s{\"side\": %u, \"flank\": %u, \"species\": %u, \"speed\": %u, \"priority\": %d, \"actionType\": %u, \"moveId\": %u}",
+			i > 0u ? ", " : "",
+			e->side, e->flank, e->species, e->speed, (int) e->priority, e->actionType, e->moveId);
+	}
+	printf("], \"damageLog\": [");
+	for (uint8_t i = 0; i < tr->damageLogCount; ++i) {
+		const struct PoketopiaSimDamageLogEntry* d = &tr->damageLog[i];
+		printf("%s{\"atkSide\": %u, \"atkFlank\": %u, \"defSide\": %u, \"defFlank\": %u, \"moveId\": %u, \"damage\": %u, \"typeEffX4\": %u, \"protectScale256\": %u, \"effectivePower\": %u, \"blocked\": %s}",
+			i > 0u ? ", " : "",
+			d->atkSide, d->atkFlank, d->defSide, d->defFlank, d->moveId,
+			d->damage, d->typeEffX4, d->protectScale256, d->effectivePower,
+			d->blocked ? "true" : "false");
+	}
+	printf("]");
+}
+
+static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
+	struct PoketopiaSimState st;
+	memset(&st, 0, sizeof(st));
+	st.activeIdx[0][0] = POKE_SIM_SLOT_NONE;
+	st.activeIdx[0][1] = POKE_SIM_SLOT_NONE;
+	st.activeIdx[1][0] = POKE_SIM_SLOT_NONE;
+	st.activeIdx[1][1] = POKE_SIM_SLOT_NONE;
+
+	struct PoketopiaSimJointAction stepActs[CLI_MAX_SIM_STEPS];
+	for (size_t k = 0; k < CLI_MAX_SIM_STEPS; ++k) {
+		memset(&stepActs[k], 0, sizeof(stepActs[k]));
+		for (uint8_t s = 0; s < 2u; ++s) {
+			for (uint8_t f = 0; f < POKE_SIM_MAX_FLANKS; ++f) {
+				stepActs[k].actions[s][f].actionType = POKE_SIM_ACT_NONE;
+			}
+		}
+	}
+
+	struct CliCalcDmgReq calcReqs[CLI_MAX_CALC_DMG];
+	size_t calcCount = 0u;
+	size_t curActStep = 0u;
+	uint32_t stepsToRun = 1u;
+	uint32_t rng = 1u;
+
+	char line[512];
+	while (fgets(line, sizeof(line), stdin)) {
+		if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') {
+			continue;
+		}
+		unsigned u[22];
+		int i[8];
+		memset(u, 0, sizeof(u));
+		memset(i, 0, sizeof(i));
+
+		if (sscanf(line, "FORMAT %u", &u[0]) == 1) {
+			st.format = (uint8_t) u[0];
+		} else if (sscanf(line, "SEED %u", &u[0]) == 1) {
+			rng = (uint32_t) u[0];
+		} else if (sscanf(line, "STEPS %u", &u[0]) == 1) {
+			stepsToRun = (u[0] <= CLI_MAX_SIM_STEPS) ? u[0] : CLI_MAX_SIM_STEPS;
+		} else if (strncmp(line, "NEXT_STEP", 9) == 0) {
+			if (curActStep + 1u < CLI_MAX_SIM_STEPS) {
+				curActStep++;
+			}
+		} else if (sscanf(line, "WEATHER %u %u", &u[0], &u[1]) == 2) {
+			st.weather = (uint8_t) u[0];
+			st.weatherTurns = (uint8_t) u[1];
+		} else if (sscanf(line, "TERRAIN %u %u", &u[0], &u[1]) == 2) {
+			st.terrain = (uint8_t) u[0];
+			st.terrainTurns = (uint8_t) u[1];
+		} else if (sscanf(line, "TR %u", &u[0]) == 1) {
+			st.trickRoomTurns = (uint8_t) u[0];
+		} else if (sscanf(line, "GRAVITY %u", &u[0]) == 1) {
+			st.gravityTurns = (uint8_t) u[0];
+		} else if (sscanf(line, "SIDE_SCREEN %u %u %u %u %u", &u[0], &u[1], &u[2], &u[3], &u[4]) == 5) {
+			if (u[0] < 2u) {
+				st.sideReflect[u[0]] = (uint8_t) u[1];
+				st.sideLightScreen[u[0]] = (uint8_t) u[2];
+				st.sideAuroraVeil[u[0]] = (uint8_t) u[3];
+				st.sideTailwind[u[0]] = (uint8_t) u[4];
+			}
+		} else if (sscanf(line, "SIDE_HAZARD %u %u %u %u %u", &u[0], &u[1], &u[2], &u[3], &u[4]) == 5) {
+			if (u[0] < 2u) {
+				st.sideStealthRock[u[0]] = (uint8_t) u[1];
+				st.sideSpikes[u[0]] = (uint8_t) u[2];
+				st.sideToxicSpikes[u[0]] = (uint8_t) u[3];
+				st.sideStickyWeb[u[0]] = (uint8_t) u[4];
+			}
+		} else if (sscanf(line, "GIMMICK_USED %u %u", &u[0], &u[1]) == 2) {
+			if (u[0] < 2u) st.gimmickUsedMask[u[0]] = (uint8_t) u[1];
+		} else if (sscanf(line, "STELLAR_USED %u %u", &u[0], &u[1]) == 2) {
+			if (u[0] < 2u) st.stellarUsedTypeMask[u[0]] = (uint32_t) u[1];
+		} else if (strncmp(line, "MON_STATUS ", 11) == 0
+				&& sscanf(line + 11, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				st.party[u[0]][u[1]].status1 = (uint32_t) u[2];
+				if (u[2] & POKE_SIM_STATUS1_TOXIC_POISON) st.party[u[0]][u[1]].toxicCounter = 1u;
+			}
+		} else if (strncmp(line, "MON_STAGES ", 11) == 0
+				&& sscanf(line + 11, "%u %u %d %d %d %d %d %d %d",
+					&u[0], &u[1], &i[0], &i[1], &i[2], &i[3], &i[4], &i[5], &i[6]) == 9) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				for (uint8_t s = 0; s < 7u; ++s) {
+					st.party[u[0]][u[1]].statStages[s] = (int8_t) i[s];
+				}
+			}
+		} else if (strncmp(line, "MON_VOLATILE ", 13) == 0
+				&& sscanf(line + 13, "%u %u %u %u %u %u %u %u %u %u %u",
+					&u[0], &u[1], &u[2], &u[3], &u[4], &u[5], &u[6], &u[7], &u[8], &u[9], &u[10]) == 11) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				struct PoketopiaSimMon* m = &st.party[u[0]][u[1]];
+				m->turnsOnField = (uint8_t) u[2];
+				m->tauntTurns = (uint8_t) u[3];
+				m->encoreTurns = (uint8_t) u[4];
+				m->encoredMove = (uint16_t) u[5];
+				m->disableTurns = (uint8_t) u[6];
+				m->disabledMove = (uint16_t) u[7];
+				m->choicedMove = (uint16_t) u[8];
+				m->substituteHp = (uint16_t) u[9];
+				m->protectStreak = (uint8_t) u[10];
+			}
+		} else if (strncmp(line, "MON_GIMMICK ", 12) == 0
+				&& sscanf(line + 12, "%u %u %u %u %u %u",
+					&u[0], &u[1], &u[2], &u[3], &u[4], &u[5]) == 6) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				struct PoketopiaSimMon* m = &st.party[u[0]][u[1]];
+				m->activeGimmick = (uint8_t) u[2];
+				m->dynamaxTurns = (uint8_t) u[3];
+				m->baseMaxHp = (uint16_t) u[4];
+				m->hasUsedGimmick = (uint8_t) u[5];
+			}
+		} else if (strncmp(line, "MON_SWAPPED ", 12) == 0
+				&& sscanf(line + 12, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				st.party[u[0]][u[1]].speedSwapped = (uint8_t) u[2];
+			}
+		} else if (strncmp(line, "MON ", 4) == 0) {
+			int n = sscanf(line + 4,
+				"%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
+				&u[0], &u[1], &u[2], &u[3], &u[4], &u[5], &u[6], &u[7], &u[8], &u[9], &u[10],
+				&u[11], &u[12], &u[13], &u[14], &u[15], &u[16], &u[17], &u[18], &u[19], &u[20], &u[21]);
+			if (n >= 22 && u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				struct PoketopiaSimMon* m = &st.party[u[0]][u[1]];
+				memset(m, 0, sizeof(*m));
+				m->species = (uint16_t) u[2];
+				m->baseSpecies = (uint16_t) u[2];
+				m->ability = (uint16_t) u[3];
+				m->item = (uint16_t) u[4];
+				for (uint8_t k = 0; k < POKE_AIB_MAX_MOVES; ++k) {
+					m->moves[k] = (uint16_t) u[5u + k];
+					m->pp[k] = m->moves[k] ? 10u : 0u;
+				}
+				m->level = (uint8_t) u[9];
+				m->curHp = (uint16_t) u[10];
+				m->maxHp = (uint16_t) u[11];
+				m->baseMaxHp = (uint16_t) u[11];
+				for (uint8_t k = 0; k < 5u; ++k) {
+					m->stats[k] = (uint16_t) u[12u + k];
+				}
+				m->type1 = (uint8_t) u[17];
+				m->type2 = (uint8_t) u[18];
+				m->baseType1 = (uint8_t) u[17];
+				m->baseType2 = (uint8_t) u[18];
+				m->teraType = (uint8_t) u[19];
+				m->dynamaxLevel = (uint8_t) u[20];
+				m->canGimmickMask = (uint8_t) u[21];
+				m->fainted = (m->curHp == 0u) ? 1u : 0u;
+				if ((uint8_t) (u[1] + 1u) > st.partyCount[u[0]]) {
+					st.partyCount[u[0]] = (uint8_t) (u[1] + 1u);
+				}
+			}
+		} else if (sscanf(line, "ACTIVE %u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_SIM_MAX_FLANKS) {
+				st.activeIdx[u[0]][u[1]] = (uint8_t) u[2];
+			}
+		} else if (strncmp(line, "ACTION ", 7) == 0
+				&& sscanf(line + 7, "%u %u %u %u %u %u %u %u",
+					&u[0], &u[1], &u[2], &u[3], &u[4], &u[5], &u[6], &u[7]) == 8) {
+			if (u[0] < 2u && u[1] < POKE_SIM_MAX_FLANKS) {
+				struct PoketopiaSimSlotAction* sa = &stepActs[curActStep].actions[u[0]][u[1]];
+				sa->actionType = (uint8_t) u[2];
+				sa->moveSlot = (uint8_t) u[3];
+				sa->targetSide = (uint8_t) u[4];
+				sa->targetFlank = (uint8_t) u[5];
+				sa->switchPartySlot = (uint8_t) u[6];
+				sa->gimmickReq = (uint8_t) u[7];
+			}
+		} else if (strncmp(line, "CALC_DMG ", 9) == 0
+				&& sscanf(line + 9, "%u %u %u %u %u %u",
+					&u[0], &u[1], &u[2], &u[3], &u[4], &u[5]) == 6) {
+			if (calcCount < CLI_MAX_CALC_DMG) {
+				struct CliCalcDmgReq* r = &calcReqs[calcCount++];
+				r->atkSide = (uint8_t) u[0];
+				r->atkFlank = (uint8_t) u[1];
+				r->defSide = (uint8_t) u[2];
+				r->defFlank = (uint8_t) u[3];
+				r->moveId = (uint16_t) u[4];
+				r->gimmickReq = (uint8_t) u[5];
+			}
+		}
+	}
+
+	/* Evaluate CALC_DMG requests on pre-step state so scenarios preview before mutating. */
+	struct PoketopiaSimDamageResult calcOut[CLI_MAX_CALC_DMG];
+	for (size_t k = 0; k < calcCount; ++k) {
+		PoketopiaSimCalcDamage(
+			bdb, &st,
+			calcReqs[k].atkSide, calcReqs[k].atkFlank,
+			calcReqs[k].defSide, calcReqs[k].defFlank,
+			calcReqs[k].moveId, calcReqs[k].gimmickReq,
+			&calcOut[k]);
+	}
+
+	struct PoketopiaSimStepTrace traces[CLI_MAX_SIM_STEPS];
+	memset(traces, 0, sizeof(traces));
+	bool ok = true;
+	for (uint32_t step = 0; step < stepsToRun; ++step) {
+		if (!PoketopiaSimStepTurnTrace(bdb, &st, &stepActs[step], &rng, &traces[step])) {
+			ok = false;
+			break;
+		}
+	}
+
+	const struct PoketopiaSimStepTrace* lastTrace = (stepsToRun > 0u) ? &traces[stepsToRun - 1u] : &traces[0];
+	printf("{\n");
+	printf("  \"ok\": %s,\n", ok ? "true" : "false");
+	printf("  \"format\": %u, \"turnNumber\": %u, \"turnsSimulated\": %u,\n",
+		st.format, st.turnNumber, st.turnsSimulated);
+	printf("  \"weather\": %u, \"weatherTurns\": %u, \"terrain\": %u, \"terrainTurns\": %u, \"trickRoomTurns\": %u,\n",
+		st.weather, st.weatherTurns, st.terrain, st.terrainTurns, st.trickRoomTurns);
+	printf("  \"gimmickUsedMask\": [%u, %u],\n", st.gimmickUsedMask[0], st.gimmickUsedMask[1]);
+	printf("  \"stellarUsedTypeMask\": [%u, %u],\n", st.stellarUsedTypeMask[0], st.stellarUsedTypeMask[1]);
+	printf("  \"consecutiveSwitches\": [%u, %u],\n", st.consecutiveSwitches[0], st.consecutiveSwitches[1]);
+	printf("  \"totalSwitches\": [%u, %u],\n", st.totalSwitches[0], st.totalSwitches[1]);
+	printf("  \"activeIdx\": [[%u, %u], [%u, %u]],\n",
+		st.activeIdx[0][0], st.activeIdx[0][1], st.activeIdx[1][0], st.activeIdx[1][1]);
+
+	printf("  \"calcDamage\": [");
+	for (size_t k = 0; k < calcCount; ++k) {
+		const struct PoketopiaSimDamageResult* c = &calcOut[k];
+		printf("%s{\"minDamage\": %u, \"expectedDamage\": %u, \"maxDamage\": %u, \"typeEffX4\": %u, \"protectScale256\": %u, \"effectivePower\": %u, \"isCrit\": %u, \"hits\": %u}",
+			k > 0u ? ", " : "",
+			c->minDamage, c->expectedDamage, c->maxDamage,
+			c->typeEffX4, c->protectScale256, c->effectivePower, c->isCrit, c->hits);
+	}
+	printf("],\n");
+
+	printf("  ");
+	PrintStepTraceJson(lastTrace);
+	printf(",\n");
+
+	printf("  \"steps\": [");
+	for (uint32_t step = 0; step < stepsToRun; ++step) {
+		printf("%s{", step > 0u ? ", " : "");
+		PrintStepTraceJson(&traces[step]);
+		printf("}");
+	}
+	printf("],\n");
+
+	printf("  \"party\": [\n");
+	for (uint8_t s = 0; s < 2u; ++s) {
+		printf("    [");
+		bool first = true;
+		for (uint8_t idx = 0; idx < POKE_AIB_MAX_PARTY; ++idx) {
+			const struct PoketopiaSimMon* m = &st.party[s][idx];
+			if (m->species == 0u) continue;
+			printf("%s{\"slot\": %u, \"species\": %u, \"baseSpecies\": %u, \"ability\": %u, \"item\": %u, "
+				"\"type1\": %u, \"type2\": %u, \"baseType1\": %u, \"baseType2\": %u, "
+				"\"curHp\": %u, \"maxHp\": %u, \"baseMaxHp\": %u, "
+				"\"stats\": [%u, %u, %u, %u, %u], "
+				"\"statStages\": [%d, %d, %d, %d, %d, %d, %d], "
+				"\"status1\": %u, \"teraType\": %u, \"activeGimmick\": %u, "
+				"\"dynamaxTurns\": %u, \"dynamaxLevel\": %u, \"turnsOnField\": %u, "
+				"\"flinched\": %u, \"protectedMove\": %u, \"fainted\": %s, "
+				"\"hasUsedGimmick\": %u, \"choicedMove\": %u, \"substituteHp\": %u}",
+				first ? "" : ", ",
+				idx, m->species, m->baseSpecies, m->ability, m->item,
+				m->type1, m->type2, m->baseType1, m->baseType2,
+				m->curHp, m->maxHp, m->baseMaxHp,
+				m->stats[0], m->stats[1], m->stats[2], m->stats[3], m->stats[4],
+				(int) m->statStages[0], (int) m->statStages[1], (int) m->statStages[2],
+				(int) m->statStages[3], (int) m->statStages[4], (int) m->statStages[5], (int) m->statStages[6],
+				m->status1, m->teraType, m->activeGimmick,
+				m->dynamaxTurns, m->dynamaxLevel, m->turnsOnField,
+				m->flinched, m->protectedMove, m->fainted ? "true" : "false",
+				m->hasUsedGimmick, m->choicedMove, m->substituteHp);
+			first = false;
+		}
+		printf("]%s\n", (s == 0u) ? "," : "");
+	}
+	printf("  ]\n");
+	printf("}\n");
+	return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
 	const char* assetsDir = NULL;
 	const char* weightsDump = NULL;
 	bool beliefDump = false;
+	bool simStep = false;
 
 	for (int i = 1; i < argc; ++i) {
 		if (strcmp(argv[i], "--assets") == 0 && i + 1 < argc) {
 			assetsDir = argv[++i];
 		} else if (strcmp(argv[i], "--belief-dump") == 0) {
 			beliefDump = true;
+		} else if (strcmp(argv[i], "--sim-step") == 0) {
+			simStep = true;
 		} else if (strcmp(argv[i], "--weights-dump") == 0 && i + 1 < argc) {
 			weightsDump = argv[++i];
 		}
@@ -179,8 +490,8 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 
-	if (!assetsDir || !beliefDump) {
-		fprintf(stderr, "Usage: %s --assets <dir> --belief-dump | --weights-dump <arg>\n", argv[0]);
+	if (!assetsDir || (!beliefDump && !simStep)) {
+		fprintf(stderr, "Usage: %s --assets <dir> --belief-dump | --sim-step | --weights-dump <arg>\n", argv[0]);
 		return 2;
 	}
 
@@ -194,6 +505,13 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "Failed to load 3-layer battle AI database from %s\n", assetsDir);
 		PoketopiaAiDbDeinit(&baseDb);
 		return 1;
+	}
+
+	if (simStep) {
+		int rc = RunSimStepCli(&bdb);
+		PoketopiaAiBattleDbDeinit(&bdb);
+		PoketopiaAiDbDeinit(&baseDb);
+		return rc;
 	}
 
 	struct PoketopiaAiBattleInitReq req;
