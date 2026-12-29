@@ -2244,7 +2244,7 @@ def main() -> int:
         ("SPECIES_PARASECT", "TYPE_NONE", "TYPE_NONE", 0),
         ("SPECIES_FARFETCHD", "TYPE_NONE", "TYPE_NONE", 0),
         ("SPECIES_PACHIRISU", "TYPE_NONE", "TYPE_NONE", 0),
-        ("SPECIES_SNORLAX", "TYPE_NONE", "TYPE_NONE", 0),
+        ("SPECIES_MEWTWO", "TYPE_NONE", "TYPE_NONE", 0),
     ]
     r48_opp_00 = run_scenario(
         cli_bin, assets_dir, env, fmt="doubles", pick=4,
