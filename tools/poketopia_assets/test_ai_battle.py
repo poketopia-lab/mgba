@@ -10,10 +10,20 @@ real compiled ROM enum IDs from emerald-poketopia.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
-from ai_meta_gen import find_cpp, parse_enum_values, run_cpp
+from ai_meta_gen import (
+    TYPE_CHART_IMMUNE,
+    TYPE_CHART_RESIST,
+    TYPE_CHART_WEAKNESS,
+    eval_c_expr,
+    extract_designated_entries,
+    find_cpp,
+    parse_enum_values,
+    run_cpp,
+)
 
 NPC_SETS_HEADER = (
     "species_id\tpool_id\tformat_mask\tability_id\titem_id\tnature_id\t"
@@ -192,6 +202,117 @@ def _load_rom_enums(emerald_root: Path) -> dict[str, dict[str, int]]:
         "moves": parse_enum_values(pp, "MOVE_"),
         "types": parse_enum_values(pp, "TYPE_"),
     }
+
+
+def _type_mult(atk_type: str, def_types: tuple[str, str]) -> float:
+    """Compute attacking type effectiveness multiplier against a defending type pair.
+
+    Args:
+        atk_type: Attacking ``TYPE_*`` symbol.
+        def_types: Defending ``(type1, type2)`` symbols.
+
+    Returns:
+        Multiplier in ``{0.0, 0.25, 0.5, 1.0, 2.0, 4.0}``.
+    """
+    mult = 1.0
+    seen: set[str] = set()
+    for dt in def_types:
+        if dt in seen:
+            continue
+        seen.add(dt)
+        if atk_type in TYPE_CHART_IMMUNE.get(dt, ()):
+            return 0.0
+        if atk_type in TYPE_CHART_WEAKNESS.get(dt, ()):
+            mult *= 2.0
+        elif atk_type in TYPE_CHART_RESIST.get(dt, ()):
+            mult *= 0.5
+    return mult
+
+
+def _load_rom_types_and_moves(
+    emerald_root: Path,
+    sp_ids: dict[str, int],
+    mv_ids: dict[str, int],
+    ty_ids: dict[str, int],
+) -> tuple[dict[int, tuple[str, str]], dict[int, tuple[str, int]]]:
+    """Load species base types and damaging move (type, power) from ROM headers.
+
+    Args:
+        emerald_root: Root path of emerald-poketopia repository.
+        sp_ids: Resolved ``SPECIES_*`` enum map.
+        mv_ids: Resolved ``MOVE_*`` enum map.
+        ty_ids: Resolved ``TYPE_*`` enum map.
+
+    Returns:
+        Tuple ``(species_types_by_id, move_type_power_by_id)`` where
+        ``move_type_power_by_id`` stores ``(type_sym, power)`` for non-status moves.
+    """
+    cpp = find_cpp()
+    str_defs = ["-D_(x)=__STR__(x)", "-DCOMPOUND_STRING(x)=__STR__(x)", "-DITEM_NAME(x)=__STR__(x)"]
+    sp_pp = run_cpp(
+        cpp,
+        emerald_root,
+        """
+        #include "config/general.h"
+        #include "config/pokemon.h"
+        #include "config/battle.h"
+        #include "config/overworld.h"
+        #include "constants/global.h"
+        #include "constants/pokemon.h"
+        #include "constants/species.h"
+        #include "constants/pokedex.h"
+        #include "constants/items.h"
+        #include "constants/moves.h"
+        #include "constants/abilities.h"
+        #include "constants/cries.h"
+        #include "data/pokemon/species_info.h"
+        """,
+        extra_defs=str_defs,
+    )
+    sp_types: dict[int, tuple[str, str]] = {}
+    for sp_sym, block in extract_designated_entries(sp_pp, "SPECIES_"):
+        sid = sp_ids.get(sp_sym, 0)
+        if sid <= 0:
+            continue
+        tm = re.search(r"\.types\s*=\s*\{([^}]*)\}", block)
+        t_names = re.findall(r"\b(TYPE_[A-Z0-9_]+)\b", tm.group(1)) if tm else []
+        if len(t_names) == 1:
+            sp_types[sid] = (t_names[0], t_names[0])
+        elif len(t_names) >= 2:
+            sp_types[sid] = (t_names[0], t_names[1])
+
+    mv_pp = run_cpp(
+        cpp,
+        emerald_root,
+        """
+        #include "config/general.h"
+        #include "config/battle.h"
+        #include "config/pokemon.h"
+        #include "constants/moves.h"
+        #include "constants/battle.h"
+        #include "constants/pokemon.h"
+        #include "data/moves_info.h"
+        """,
+        extra_defs=str_defs,
+    )
+    mv_info: dict[int, tuple[str, int]] = {}
+    for mv_sym, block in extract_designated_entries(mv_pp, "MOVE_"):
+        mid = mv_ids.get(mv_sym, 0)
+        if mid <= 0:
+            continue
+        if "DAMAGE_CATEGORY_STATUS" in block:
+            continue
+        tm = re.search(r"\.type\s*=\s*(TYPE_[A-Z0-9_]+)", block)
+        pm = re.search(r"\.power\s*=\s*([^,\n}]+)", block)
+        if not tm or not pm:
+            continue
+        try:
+            power = eval_c_expr(pm.group(1), ty_ids)
+        except Exception:
+            power = 0
+        if power > 0:
+            mv_info[mid] = (tm.group(1), power)
+    return sp_types, mv_info
 
 
 def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
@@ -437,6 +558,66 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
             illegal_l2 == 0,
             f"illegal={illegal_l2}",
         )
+
+        # 3c. Regression: non-Sun species must not pick 2-turn charging / Focus Punch spam moves.
+        banned_spam_ids = {
+            mv_ids[m]
+            for m in ("MOVE_SKULL_BASH", "MOVE_SKY_ATTACK", "MOVE_FOCUS_PUNCH", "MOVE_SOLAR_BEAM")
+            if m in mv_ids
+        }
+        spam_check_species = {
+            sp_ids[s]: s
+            for s in (
+                "SPECIES_BULBASAUR",
+                "SPECIES_CHARIZARD",
+                "SPECIES_PIDGEOT",
+                "SPECIES_PIKACHU",
+                "SPECIES_SQUIRTLE",
+            )
+        }
+        bad_spam: list[str] = []
+        mv_rev = {v: k for k, v in mv_ids.items()}
+        for line in rows:
+            parts = line.split("\t")
+            if len(parts) != 10:
+                continue
+            sid = int(parts[0])
+            if sid in spam_check_species:
+                chosen = [int(parts[i]) for i in range(5, 9)]
+                hits = [mv_rev.get(m, str(m)) for m in chosen if m in banned_spam_ids]
+                if hits:
+                    bad_spam.append(f"{spam_check_species[sid]}(fmt={parts[1]}):{hits}")
+        check(
+            "3c. Layer 3 excludes charging/Focus Punch/non-Sun Solar Beam",
+            not bad_spam,
+            "ok" if not bad_spam else "; ".join(bad_spam),
+        )
+
+        # 3d. Regression: form-species learnset fallback uses closest existing parent form.
+        ursh_gmax_ls = learnset_by_sp.get(sp_ids["SPECIES_URSHIFU_RAPID_STRIKE_GMAX"], set())
+        ursh_gmax_ok = (
+            mv_ids["MOVE_SURGING_STRIKES"] in ursh_gmax_ls
+            and mv_ids["MOVE_WICKED_BLOW"] not in ursh_gmax_ls
+        )
+        marowak_totem_eq = (
+            learnset_by_sp.get(sp_ids["SPECIES_MAROWAK_ALOLA_TOTEM"], set())
+            == learnset_by_sp.get(sp_ids["SPECIES_MAROWAK_ALOLA"], set())
+            and len(learnset_by_sp.get(sp_ids["SPECIES_MAROWAK_ALOLA"], set())) > 0
+        )
+        raticate_totem_eq = (
+            learnset_by_sp.get(sp_ids["SPECIES_RATICATE_ALOLA_TOTEM"], set())
+            == learnset_by_sp.get(sp_ids["SPECIES_RATICATE_ALOLA"], set())
+        )
+        tox_lowkey_eq = (
+            learnset_by_sp.get(sp_ids["SPECIES_TOXTRICITY_LOW_KEY_GMAX"], set())
+            == learnset_by_sp.get(sp_ids["SPECIES_TOXTRICITY_LOW_KEY"], set())
+        )
+        check(
+            "3d. Layer 3 form learnset fallback resolves closest parent form",
+            ursh_gmax_ok and marowak_totem_eq and raticate_totem_eq and tox_lowkey_eq,
+            f"urshifu_rs_gmax={ursh_gmax_ok} marowak_a_totem={marowak_totem_eq} "
+            f"raticate_a_totem={raticate_totem_eq} tox_lk_gmax={tox_lowkey_eq}",
+        )
     except Exception as exc:
         check("3. ai_battle_species_builds.tsv (Layer 3)", False, str(exc))
 
@@ -462,6 +643,47 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
         )
     except Exception as exc:
         check("4. battle_weights_{singles,doubles}.tsv", False, str(exc))
+
+    # 5. Layer 2 Weakness Policy self-proc sanity against ROM type chart
+    try:
+        sp_types, mv_type_pow = _load_rom_types_and_moves(emerald_root, sp_ids, mv_ids, ty_ids)
+        _, arch_rows = _read_data_lines(arch_path)
+        sp_rev = {v: k for k, v in sp_ids.items() if v > 0}
+        mv_rev = {v: k for k, v in mv_ids.items() if v > 0}
+        wp_id = it_ids["ITEM_WEAKNESS_POLICY"]
+        wp_checked = 0
+        wp_bad: list[str] = []
+        for line in arch_rows:
+            parts = line.split("\t")
+            if len(parts) != 11 or parts[0] != "PARTNER_COMBO":
+                continue
+            if int(parts[9]) != wp_id:
+                continue
+            wp_checked += 1
+            sid, psid = int(parts[1]), int(parts[2])
+            ptypes = sp_types.get(psid)
+            if not ptypes:
+                wp_bad.append(f"{sp_rev.get(sid)}+{sp_rev.get(psid)}: missing partner types")
+                continue
+            mvs = _parse_int_csv(parts[7], allow_empty=False) + _parse_int_csv(parts[8], allow_empty=True)
+            best_mult = 0.0
+            for m in mvs:
+                info = mv_type_pow.get(m)
+                if not info:
+                    continue
+                mult = _type_mult(info[0], ptypes)
+                if mult > best_mult:
+                    best_mult = mult
+            if best_mult <= 1.0:
+                mv_names = [mv_rev.get(m, str(m)) for m in mvs]
+                wp_bad.append(f"{sp_rev.get(sid)}+{sp_rev.get(psid)}({ptypes}): max={best_mult}x moves={mv_names}")
+        check(
+            "5. Layer 2 WP partner combos have super-effective trigger move",
+            wp_checked >= 1 and not wp_bad,
+            f"checked={wp_checked}" + ("" if not wp_bad else f" bad={wp_bad}"),
+        )
+    except Exception as exc:
+        check("5. Layer 2 WP partner combos have super-effective trigger move", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

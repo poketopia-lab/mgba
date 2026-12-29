@@ -778,12 +778,89 @@ def _parse_generated_learnables(
     return out
 
 
+# Abilities that grant instant Solar Beam (matching gen_species_rank.py).
+_SUN_SETTER_ABS = frozenset({
+    "ABILITY_DROUGHT", "ABILITY_ORICHALCUM_PULSE",
+    "ABILITY_DESOLATE_LAND", "ABILITY_MEGA_SOL",
+})
+
+# Form suffixes stripped iteratively (longest first) to locate the closest parent
+# learnset in generated_learnables.h before falling back to formSpeciesIdTable[0].
+_FORM_LEARNSET_SUFFIXES: tuple[tuple[str, str], ...] = (
+    ("_BUSTED_TOTEM", "_DISGUISED"),
+    ("_MEGA_X", ""),
+    ("_MEGA_Y", ""),
+    ("_MEGA_Z", ""),
+    ("_GMAX", ""),
+    ("_MEGA", ""),
+    ("_TOTEM", ""),
+    ("_TERASTAL", ""),
+    ("_STELLAR", ""),
+    ("_ZEN", ""),
+    ("_PRIMAL", ""),
+    ("_ULTRA", ""),
+    ("_LOW_KEY", ""),
+    ("_BUSTED", "_DISGUISED"),
+    ("_CROWNED", ""),
+)
+
+
+def _resolve_learnset_for_species(
+    rec: Any,
+    gl_map: dict[str, list[str]],
+    alias_map: dict[str, str],
+    form_base_map: dict[str, str],
+) -> list[str] | None:
+    """Resolve the closest legal learnset for ``rec`` from ``generated_learnables.h``.
+
+    Tries direct symbol, transitive alias, iteratively stripped parent forms
+    (so e.g. ``SPECIES_URSHIFU_RAPID_STRIKE_GMAX`` resolves to
+    ``SPECIES_URSHIFU_RAPID_STRIKE`` and ``SPECIES_MAROWAK_ALOLA_TOTEM`` resolves
+    to ``SPECIES_MAROWAK_ALOLA``), and finally ``formSpeciesIdTable[0]``.
+
+    Args:
+        rec: ``SpeciesRecord`` from ``gen_species_rank``.
+        gl_map: Parsed ``generated_learnables.h`` symbol-to-moves map.
+        alias_map: Transitive ``SPECIES_*`` alias map from ``constants/species.h``.
+        form_base_map: ``formSpeciesIdTable`` symbol to first base entry map.
+
+    Returns:
+        List of ``MOVE_*`` symbols, or ``None`` if no learnset is found.
+    """
+    canon = alias_map.get(rec.symbol, rec.symbol)
+    raw = gl_map.get(rec.symbol) or gl_map.get(canon)
+    if raw:
+        return raw
+
+    cand = rec.symbol
+    for _ in range(4):
+        stripped = False
+        for suf, repl in _FORM_LEARNSET_SUFFIXES:
+            if cand.endswith(suf):
+                nxt = cand[:-len(suf)] + repl
+                nxt_canon = alias_map.get(nxt, nxt)
+                raw = gl_map.get(nxt) or gl_map.get(nxt_canon)
+                if raw:
+                    return raw
+                cand = nxt
+                stripped = True
+                break
+        if not stripped:
+            break
+
+    if rec.form_species_table in form_base_map:
+        base_sp = form_base_map[rec.form_species_table]
+        return gl_map.get(base_sp) or gl_map.get(alias_map.get(base_sp, base_sp))
+    return None
+
+
 def _score_attack_move(
     mi: Any,
     rec: Any,
     ab: str,
     is_doubles: bool,
     prefer_phys: bool,
+    excluded_spam_effects: frozenset[str] = frozenset(),
 ) -> float:
     """Estimate single-slot competitive score for a damaging move.
 
@@ -793,12 +870,18 @@ def _score_attack_move(
         ab: Selected ability symbol.
         is_doubles: True for Doubles scoring, False for Singles.
         prefer_phys: True when the species leans physical over special.
+        excluded_spam_effects: Move effect names to exclude from auto-selection
+            (sourced from ``gen_species_rank._EXCLUDED_SPAM_EFFECTS`` minus
+            ``EFFECT_SUCKER_PUNCH``; ``EFFECT_SOLAR_BEAM`` remains allowed under Sun).
 
     Returns:
-        Relative floating-point score (higher is better).
+        Relative floating-point score (higher is better; ``-1000.0`` if excluded).
     """
     if mi.category == "DAMAGE_CATEGORY_STATUS" or mi.power <= 0:
         return -1000.0
+    if mi.effect in excluded_spam_effects:
+        if not (mi.effect == "EFFECT_SOLAR_BEAM" and ab in _SUN_SETTER_ABS):
+            return -1000.0
     if mi.recharge:
         return -50.0
     eff_pow = float(mi.power)
@@ -831,6 +914,9 @@ def _score_attack_move(
         score *= 0.88
     if mi.self_off_drop and ab != "ABILITY_CONTRARY":
         score *= 0.90
+    if mi.thrash:
+        # Lock-in moves (Outrage, Petal Dance, Thrash) risk confusion and Fairy/Steel traps.
+        score *= 0.65
     if mi.explosion:
         score *= 0.25
     if mi.sheer_force and ab == "ABILITY_SHEER_FORCE":
@@ -856,6 +942,7 @@ def _synthesize_4moves_and_item(
     item_ids: dict[str, int],
     type_ids: dict[str, int],
     is_doubles: bool,
+    excluded_spam_effects: frozenset[str] = frozenset(),
 ) -> tuple[list[str], int, int]:
     """Synthesize a legal 4-move build, held item, and Tera type for one species.
 
@@ -888,13 +975,16 @@ def _synthesize_4moves_and_item(
     if not usable:
         usable = list(pool_syms)
 
-    # Rank damaging attacks by STAB/stat-alignment/format synergy.
+    # Rank damaging attacks by STAB/stat-alignment/format synergy, excluding spam effects.
     ranked_atk: list[tuple[float, str]] = []
     for ms in usable:
         mi = move_infos.get(ms)
         if mi is None or mi.category == "DAMAGE_CATEGORY_STATUS" or mi.power <= 0:
             continue
-        ranked_atk.append((_score_attack_move(mi, rec, ab, is_doubles, prefer_phys), ms))
+        sc = _score_attack_move(mi, rec, ab, is_doubles, prefer_phys, excluded_spam_effects)
+        if sc <= -900.0:
+            continue
+        ranked_atk.append((sc, ms))
     ranked_atk.sort(key=lambda pair: (-pair[0], pair[1]))
 
     # Choose up to 2 best distinct-type STAB/primary attacks first, then utility slots.
@@ -1092,6 +1182,7 @@ def _generate_layer3_species_builds(
             sys.path.remove(rank_dir)
 
     _, move_infos = gsr._parse_moves_info(cpp, emerald_root, str_defs)
+    excluded_spam_effects = frozenset(gsr._EXCLUDED_SPAM_EFFECTS) - {"EFFECT_SUCKER_PUNCH"}
     records = gsr.extract_species_records(cpp, emerald_root, species_ids, type_ids, str_defs)
     _, alias_map = parse_species_aliases(emerald_root / "include" / "constants" / "species.h")
     form_base_map = parse_form_table_base_species(emerald_root)
@@ -1113,12 +1204,8 @@ def _generate_layer3_species_builds(
         if sid <= 0 or rec.symbol == "SPECIES_EGG" or rec.base_hp <= 0:
             continue
 
-        # Resolve learnset directly, via alias, or via formSpeciesIdTable base entry.
-        canon = alias_map.get(rec.symbol, rec.symbol)
-        raw_moves = gl_map.get(rec.symbol) or gl_map.get(canon)
-        if not raw_moves and rec.form_species_table in form_base_map:
-            base_sp = form_base_map[rec.form_species_table]
-            raw_moves = gl_map.get(base_sp) or gl_map.get(alias_map.get(base_sp, base_sp))
+        # Resolve learnset directly, via alias, closest parent form, or formSpeciesIdTable base entry.
+        raw_moves = _resolve_learnset_for_species(rec, gl_map, alias_map, form_base_map)
         if not raw_moves:
             missing_learnsets.append(rec.symbol)
             continue
@@ -1162,7 +1249,14 @@ def _generate_layer3_species_builds(
             (FMT_DOUBLES, True, best_ab_d),
         ):
             chosen_syms, item_id, tera_id = _synthesize_4moves_and_item(
-                rec, best_ab, pool_syms, move_infos, item_ids, type_ids, is_doubles
+                rec,
+                best_ab,
+                pool_syms,
+                move_infos,
+                item_ids,
+                type_ids,
+                is_doubles,
+                excluded_spam_effects,
             )
             chosen_ids = [move_ids[ms] for ms in chosen_syms]
             while len(chosen_ids) < 4:
