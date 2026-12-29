@@ -10,8 +10,11 @@ real compiled ROM enum IDs from emerald-poketopia.
 from __future__ import annotations
 
 import argparse
+import json
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from ai_meta_gen import (
@@ -689,6 +692,521 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
     return 0 if failed == 0 else 1
 
 
+def _build_battle_cli(mgba_root: Path) -> Path:
+    """Compile standalone poketopia_battle_cli with strict C11 warning flags.
+
+    Args:
+        mgba_root: Root path of mgba-poketopia repository.
+
+    Returns:
+        Path to the compiled CLI binary under ``build/``.
+
+    Raises:
+        RuntimeError: If compilation fails.
+    """
+    out_bin = mgba_root / "build" / "poketopia_battle_cli"
+    out_bin.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "cc",
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        f"-I{mgba_root / 'include'}",
+        str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+        str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+        str(mgba_root / "tools" / "poketopia_assets" / "poketopia_battle_cli.c"),
+        "-o",
+        str(out_bin),
+    ]
+    proc = subprocess.run(cmd, text=True, capture_output=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"battle CLI compile failed:\n{proc.stderr}")
+    return out_bin
+
+
+def _run_belief_dump(cli_bin: Path, assets_dir: Path, lines: list[str]) -> dict:
+    """Execute one belief-state scenario against ``poketopia_battle_cli``.
+
+    Args:
+        cli_bin: Compiled ``poketopia_battle_cli`` binary path.
+        assets_dir: Directory containing generated TSV assets.
+        lines: Scenario commands written to stdin.
+
+    Returns:
+        Parsed JSON response emitted by ``--belief-dump``.
+
+    Raises:
+        RuntimeError: If the CLI returns a non-zero exit code.
+    """
+    cmd = [str(cli_bin), "--assets", str(assets_dir), "--belief-dump"]
+    proc = subprocess.run(
+        cmd,
+        input="\n".join(lines) + "\n",
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"battle CLI failed ({proc.returncode}):\n{proc.stderr}")
+    return json.loads(proc.stdout)
+
+
+def _move_prob(slot_obj: dict, move_id: int) -> int:
+    """Sum posterior permille across hypotheses containing ``move_id``."""
+    return sum(
+        h["posteriorPermille"]
+        for h in slot_obj["hypotheses"]
+        if move_id in h["moves"]
+    )
+
+
+def _item_prob(slot_obj: dict, item_id: int) -> int:
+    """Sum posterior permille across hypotheses holding ``item_id``."""
+    return sum(
+        h["posteriorPermille"]
+        for h in slot_obj["hypotheses"]
+        if h["item"] == item_id
+    )
+
+
+def _slot_by_idx(data: dict, idx: int) -> dict:
+    """Locate an opponent belief slot object by its party slot index."""
+    for entry in data["oppSlots"]:
+        if entry["slot"] == idx:
+            return entry
+    raise KeyError(f"opp slot {idx} not found in CLI response")
+
+
+def _load_learnset_for_species(assets_dir: Path, species_id: int, fmt_mask: int) -> list[int]:
+    """Read Layer 3 legal learnset CSV for ``(species_id, fmt_mask)``."""
+    _, rows = _read_data_lines(assets_dir / "ai_battle_species_builds.tsv")
+    for line in rows:
+        parts = line.split("\t")
+        if len(parts) == 10 and int(parts[0]) == species_id and int(parts[1]) == fmt_mask:
+            return _parse_int_csv(parts[9], allow_empty=False)
+    raise KeyError(f"learnset missing for species={species_id} fmt={fmt_mask}")
+
+
+def verify_belief(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
+    """Verify 3-layer set knowledge loader and Bayesian belief updates via CLI.
+
+    Covers:
+      1. Incineroar Doubles mandatory + flex prior & Protect Bayesian update.
+      2. Partner-conditioned combo boost (Hitmonchan + Terapagos WP, Comfey + Moltres-Galar WP)
+         and absence control.
+      3. Out-of-distribution surprise move / ability / item Layer 3 fallback preserving reveals.
+      4. ITEM_LOST, ABILITY_REVEALED, GIMMICK_USED, eventSeq deduplication, self-side filtering,
+         and species == 0 holes in SessionInit & multi-chunk SessionSyncSelf.
+      5. Determinized sampling legality, stat validity, item clearance, and posterior weighting.
+      6. PoketopiaAiBattleLoadWeightsTsv & SetDefaultWeights across all 38 keys + bad-file rejection.
+
+    Args:
+        mgba_root: Root path of mgba-poketopia repository.
+        emerald_root: Root path of emerald-poketopia repository.
+        assets_dir: Directory containing generated assets.
+
+    Returns:
+        Process exit code (0 on full pass, 1 on any failure).
+    """
+    passed = 0
+    failed = 0
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal passed, failed
+        if ok:
+            passed += 1
+            print(f"[PASS] {name}" + (f" ({detail})" if detail else ""))
+        else:
+            failed += 1
+            print(f"[FAIL] {name}" + (f" ({detail})" if detail else ""))
+
+    try:
+        cli_bin = _build_battle_cli(mgba_root)
+        check("0. Compile poketopia_battle_cli (-std=c11 -O2 -Wall -Wextra -Werror)", True, str(cli_bin))
+    except Exception as exc:
+        check("0. Compile poketopia_battle_cli (-std=c11 -O2 -Wall -Wextra -Werror)", False, str(exc))
+        print(f"SUMMARY: {passed} passed, {failed} failed")
+        return 1
+
+    try:
+        enums = _load_rom_enums(emerald_root)
+    except Exception as exc:
+        check("0b. Load ROM enums from emerald-poketopia", False, str(exc))
+        print(f"SUMMARY: {passed} passed, {failed} failed")
+        return 1
+
+    sp = enums["species"]
+    it = enums["items"]
+    ab = enums["abilities"]
+    mv = enums["moves"]
+    ty = enums["types"]
+
+    # 1. Incineroar mandatory + flex prior & Protect update
+    try:
+        incin = sp["SPECIES_INCINEROAR"]
+        fake_out = mv["MOVE_FAKE_OUT"]
+        parting = mv["MOVE_PARTING_SHOT"]
+        knock_off = mv["MOVE_KNOCK_OFF"]
+        protect = mv["MOVE_PROTECT"]
+        helping_hand = mv["MOVE_HELPING_HAND"]
+        flare_blitz = mv["MOVE_FLARE_BLITZ"]
+        fire_t, dark_t = ty["TYPE_FIRE"], ty["TYPE_DARK"]
+
+        prior = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {incin} 50 {fire_t} {dark_t} 0",
+        ])
+        s0 = _slot_by_idx(prior, 0)
+        p_fake = _move_prob(s0, fake_out)
+        p_part = _move_prob(s0, parting)
+        p_knock = _move_prob(s0, knock_off)
+        p_prot = _move_prob(s0, protect)
+        p_hh = _move_prob(s0, helping_hand)
+        p_fb = _move_prob(s0, flare_blitz)
+        prior_ok = (
+            prior["ok"]
+            and s0["posteriorSum"] == 1000
+            and p_fake >= 650
+            and p_part >= 650
+            and p_knock >= 650
+            and 120 <= p_prot <= 400
+            and 100 <= p_hh <= 400
+            and 100 <= p_fb <= 400
+        )
+        check(
+            "1a. Incineroar Doubles prior favors core moves and splits flex slot",
+            prior_ok,
+            f"sum={s0['posteriorSum']} fake={p_fake} part={p_part} knock={p_knock} "
+            f"prot={p_prot} hh={p_hh} fb={p_fb} hyps={len(s0['hypotheses'])}",
+        )
+
+        post = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {incin} 50 {fire_t} {dark_t} 0",
+            f"OBS 1 2 0 0 {protect} 0 0",
+        ])
+        ps0 = _slot_by_idx(post, 0)
+        bad_surv = [h for h in ps0["hypotheses"] if h["posteriorPermille"] > 0 and protect not in h["moves"]]
+        surv_cnt = sum(1 for h in ps0["hypotheses"] if h["posteriorPermille"] > 0)
+        post_ok = (
+            post["ok"]
+            and ps0["posteriorSum"] == 1000
+            and surv_cnt >= 1
+            and not bad_surv
+            and protect in ps0["revealedMoves"]
+            and _move_prob(ps0, protect) == 1000
+            and len(ps0["hypotheses"]) > surv_cnt
+        )
+        check(
+            "1b. Incineroar Protect observation zeroes non-Protect hyps and renormalizes to 1000",
+            post_ok,
+            f"sum={ps0['posteriorSum']} surviving={surv_cnt}/{len(ps0['hypotheses'])} bad_surv={len(bad_surv)}",
+        )
+    except Exception as exc:
+        check("1. Incineroar prior and Protect update", False, str(exc))
+
+    # 2. Partner-conditioned combo prior (Hitmonchan + Terapagos, Comfey + Moltres-Galar)
+    try:
+        hitmon = sp["SPECIES_HITMONCHAN"]
+        terapagos = sp["SPECIES_TERAPAGOS"]
+        pikachu = sp["SPECIES_PIKACHU"]
+        comfey = sp["SPECIES_COMFEY"]
+        moltres_g = sp["SPECIES_MOLTRES_GALAR"]
+        vac_wave = mv["MOVE_VACUUM_WAVE"]
+        floral = mv["MOVE_FLORAL_HEALING"]
+        wp = it["ITEM_WEAKNESS_POLICY"]
+
+        with_tp = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {hitmon} 50 {ty['TYPE_FIGHTING']} {ty['TYPE_FIGHTING']} 0",
+            f"OPP 1 {terapagos} 50 {ty['TYPE_NORMAL']} {ty['TYPE_NORMAL']} 0",
+        ])
+        without_tp = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {hitmon} 50 {ty['TYPE_FIGHTING']} {ty['TYPE_FIGHTING']} 0",
+            f"OPP 1 {pikachu} 50 {ty['TYPE_ELECTRIC']} {ty['TYPE_ELECTRIC']} 0",
+        ])
+        solo_tp = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {terapagos} 50 {ty['TYPE_NORMAL']} {ty['TYPE_NORMAL']} 0",
+            f"OPP 1 {pikachu} 50 {ty['TYPE_ELECTRIC']} {ty['TYPE_ELECTRIC']} 0",
+        ])
+
+        vw_with = _move_prob(_slot_by_idx(with_tp, 0), vac_wave)
+        vw_without = _move_prob(_slot_by_idx(without_tp, 0), vac_wave)
+        tp_wp_with = _item_prob(_slot_by_idx(with_tp, 1), wp)
+        tp_wp_without = _item_prob(_slot_by_idx(solo_tp, 0), wp)
+
+        combo_ok = (
+            _slot_by_idx(with_tp, 0)["posteriorSum"] == 1000
+            and _slot_by_idx(with_tp, 1)["posteriorSum"] == 1000
+            and vw_with >= 500
+            and vw_with >= vw_without + 350
+            and tp_wp_with >= 300
+            and tp_wp_with > tp_wp_without + 200
+        )
+        check(
+            "2a. Hitmonchan + Terapagos partner combo boosts Vacuum Wave and WP only when paired",
+            combo_ok,
+            f"vw_with={vw_with} vw_without={vw_without} tp_wp_with={tp_wp_with} tp_wp_without={tp_wp_without}",
+        )
+
+        with_mg = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {comfey} 50 {ty['TYPE_FAIRY']} {ty['TYPE_FAIRY']} 0",
+            f"OPP 1 {moltres_g} 50 {ty['TYPE_DARK']} {ty['TYPE_FLYING']} 0",
+        ])
+        solo_mg = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {moltres_g} 50 {ty['TYPE_DARK']} {ty['TYPE_FLYING']} 0",
+            f"OPP 1 {pikachu} 50 {ty['TYPE_ELECTRIC']} {ty['TYPE_ELECTRIC']} 0",
+        ])
+        comfey_fh = _move_prob(_slot_by_idx(with_mg, 0), floral)
+        mg_wp_with = _item_prob(_slot_by_idx(with_mg, 1), wp)
+        mg_wp_without = _item_prob(_slot_by_idx(solo_mg, 0), wp)
+        check(
+            "2b. Comfey + Moltres-Galar partner combo boosts Floral Healing and WP only when paired",
+            comfey_fh >= 500 and mg_wp_with >= 300 and mg_wp_with > mg_wp_without + 200,
+            f"comfey_fh={comfey_fh} mg_wp_with={mg_wp_with} mg_wp_without={mg_wp_without}",
+        )
+    except Exception as exc:
+        check("2. Partner-conditioned combo prior", False, str(exc))
+
+    # 3. Out-of-distribution surprise move / ability / item Layer 3 fallback
+    try:
+        incin = sp["SPECIES_INCINEROAR"]
+        learnset = set(_load_learnset_for_species(assets_dir, incin, 2))
+        prior = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {incin} 50 {ty['TYPE_FIRE']} {ty['TYPE_DARK']} 0",
+        ])
+        prior_moves = {m for h in _slot_by_idx(prior, 0)["hypotheses"] for m in h["moves"]}
+        ood_candidates = sorted(learnset - prior_moves)
+        ood_move = ood_candidates[0]
+        surprise_item = it["ITEM_CHOICE_BAND"]
+        surprise_ability = ab["ABILITY_BLAZE"]
+
+        ood = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {incin} 50 {ty['TYPE_FIRE']} {ty['TYPE_DARK']} 0",
+            f"OBS 1 2 0 0 {mv['MOVE_FAKE_OUT']} 0 0",
+            f"OBS 2 2 0 0 {ood_move} 0 0",
+            f"OBS 3 3 0 0 {surprise_ability} 0 0",
+            f"OBS 4 4 0 0 {surprise_item} 0 0",
+            "SAMPLE 42",
+        ])
+        os0 = _slot_by_idx(ood, 0)
+        samp0 = ood["samples"][0]["opp"][0]
+        ood_ok = (
+            os0["fallbackTriggered"]
+            and os0["posteriorSum"] == 1000
+            and len(os0["hypotheses"]) >= 1
+            and all(
+                mv["MOVE_FAKE_OUT"] in h["moves"]
+                and ood_move in h["moves"]
+                and h["ability"] == surprise_ability
+                and h["item"] == surprise_item
+                for h in os0["hypotheses"]
+                if h["posteriorPermille"] > 0
+            )
+            and mv["MOVE_FAKE_OUT"] in samp0["moves"]
+            and ood_move in samp0["moves"]
+            and samp0["ability"] == surprise_ability
+            and samp0["item"] == surprise_item
+            and len({m for m in samp0["moves"] if m > 0}) == 4
+        )
+        check(
+            "3. Out-of-distribution move/ability/item triggers Layer 3 fallback preserving all reveals",
+            ood_ok,
+            f"ood_move={ood_move} fallback={os0['fallbackTriggered']} sum={os0['posteriorSum']} "
+            f"hyps={len(os0['hypotheses'])}",
+        )
+    except Exception as exc:
+        check("3. Out-of-distribution Layer 3 fallback", False, str(exc))
+
+    # 4. ITEM_LOST, ABILITY_REVEALED, GIMMICK_USED, eventSeq dedup, self-side filter, species==0 hole
+    try:
+        incin = sp["SPECIES_INCINEROAR"]
+        fake_out = mv["MOVE_FAKE_OUT"]
+        intimidate = ab["ABILITY_INTIMIDATE"]
+        sitrus = it["ITEM_SITRUS_BERRY"]
+        gimmick_tera = 5  # ROM enum Gimmick::GIMMICK_TERA
+        tera_ghost = ty["TYPE_GHOST"]
+
+        ev_data = _run_belief_dump(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            "ACTING_SIDE 1",
+            f"OPP 0 0 50 0 0 0",
+            f"OPP 1 {incin} 50 {ty['TYPE_FIRE']} {ty['TYPE_DARK']} 0",
+            f"SELF_SYNC 0 2",
+            f"SELF 0 0 0 0 0 0 0 50 0 0 0 0",
+            f"SELF {sp['SPECIES_PIKACHU']} {it['ITEM_LIGHT_BALL']} {ab['ABILITY_STATIC']} "
+            f"{mv['MOVE_THUNDERBOLT']} {mv['MOVE_FAKE_OUT']} {mv['MOVE_PROTECT']} {mv['MOVE_VOLT_SWITCH']} 50 14 10 0 1",
+            f"SELF_SYNC 2 2",
+            f"SELF {sp['SPECIES_RILLABOOM']} {it['ITEM_ASSAULT_VEST']} {ab['ABILITY_GRASSY_SURGE']} "
+            f"{mv['MOVE_FAKE_OUT']} {mv['MOVE_GRASSY_GLIDE']} {mv['MOVE_WOOD_HAMMER']} {mv['MOVE_U_TURN']} 50 11 3 0 3",
+            f"SELF 0 0 0 0 0 0 0 50 0 0 0 0",
+            f"OBS 1 2 0 1 {fake_out} 0 0",
+            f"OBS 2 3 0 1 {intimidate} 0 0",
+            f"OBS 3 4 0 1 {sitrus} 0 0",
+            f"OBS 4 5 0 1 0 0 0",
+            # Duplicate and stale eventSeq must be ignored idempotently.
+            f"OBS 4 2 0 1 {mv['MOVE_HYPER_BEAM']} 0 0",
+            f"OBS 2 2 0 1 {mv['MOVE_FLAMETHROWER']} 0 0",
+            # Self-side battler=1 event must NOT pollute opponent slot 1.
+            f"OBS 5 2 1 1 {mv['MOVE_THUNDERBOLT']} 0 0",
+            # Passive ability flag (flags=1) must NOT overwrite primary Intimidate.
+            f"OBS 6 3 0 1 {ab['ABILITY_STATIC']} 0 0 1",
+            # Tera gimmick event (arg0=GIMMICK_TERA, arg1=TYPE_GHOST).
+            f"OBS 7 6 0 1 {gimmick_tera} {tera_ghost} 0",
+            "SAMPLE 101",
+            "SAMPLE 202",
+        ])
+        s1 = _slot_by_idx(ev_data, 1)
+        samp = ev_data["samples"][0]["opp"]
+        self_by_slot = {m["slot"]: m for m in ev_data["selfSlots"]}
+        ev_ok = (
+            ev_data["lastEventSeq"] == 7
+            and not any(x["slot"] == 0 and x["species"] != 0 for x in ev_data["oppSlots"])
+            and s1["itemKnockedOrLost"]
+            and s1["revealedItem"] == 0
+            and s1["revealedAbility"] == intimidate
+            and s1["revealedTeraType"] == tera_ghost
+            and (s1["revealedGimmickMask"] & (1 << 3)) != 0
+            and fake_out in s1["revealedMoves"]
+            and mv["MOVE_HYPER_BEAM"] not in s1["revealedMoves"]
+            and mv["MOVE_FLAMETHROWER"] not in s1["revealedMoves"]
+            and mv["MOVE_THUNDERBOLT"] not in s1["revealedMoves"]
+            and s1["posteriorSum"] == 1000
+            and samp[0]["species"] == 0
+            and samp[1]["item"] == 0
+            and samp[1]["ability"] == intimidate
+            and samp[1]["teraType"] == tera_ghost
+            and fake_out in samp[1]["moves"]
+            and self_by_slot[0]["species"] == 0
+            and self_by_slot[1]["species"] == sp["SPECIES_PIKACHU"]
+            and self_by_slot[2]["species"] == sp["SPECIES_RILLABOOM"]
+            and self_by_slot[3]["species"] == 0
+        )
+        check(
+            "4. ITEM_LOST, ABILITY_REVEALED, GIMMICK_USED, eventSeq dedup, self filter, species==0 holes, multi-chunk SYNC_SELF",
+            ev_ok,
+            f"lastSeq={ev_data['lastEventSeq']} lost={s1['itemKnockedOrLost']} item={samp[1]['item']} "
+            f"ab={samp[1]['ability']} tera={samp[1]['teraType']} gmask={s1['revealedGimmickMask']} "
+            f"moves={s1['revealedMoves']}",
+        )
+    except Exception as exc:
+        check("4. Events, dedup, holes, and multi-chunk SYNC_SELF", False, str(exc))
+
+    # 5. Determinized sampling distribution, stats, and reveal invariants
+    try:
+        incin = sp["SPECIES_INCINEROAR"]
+        fake_out = mv["MOVE_FAKE_OUT"]
+        sample_cmds = [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            f"OPP 0 {incin} 50 {ty['TYPE_FIRE']} {ty['TYPE_DARK']} 0",
+            f"OBS 1 2 0 0 {fake_out} 0 0",
+        ] + [f"SAMPLE {seed}" for seed in range(1, 201)]
+        sd = _run_belief_dump(cli_bin, assets_dir, sample_cmds)
+        s0 = _slot_by_idx(sd, 0)
+        expected_fb = _move_prob(s0, mv["MOVE_FLARE_BLITZ"])
+        seen_moves: set[tuple[int, ...]] = set()
+        fb_hits = 0
+        stats_ok = True
+        reveal_ok = True
+        for sample in sd["samples"]:
+            mon = sample["opp"][0]
+            seen_moves.add(tuple(sorted(mon["moves"])))
+            if mv["MOVE_FLARE_BLITZ"] in mon["moves"]:
+                fb_hits += 1
+            if fake_out not in mon["moves"] or mon["level"] != 50 or len(mon["stats"]) != 6:
+                reveal_ok = False
+            if any(st_val <= 0 for st_val in mon["stats"]) or mon["stats"][0] < 100:
+                stats_ok = False
+        # Observed frequency across 200 draws should track posterior permille within generous tolerance.
+        obs_permille = fb_hits * 5
+        dist_ok = (
+            len(seen_moves) >= 3
+            and 100 <= expected_fb <= 500
+            and abs(obs_permille - expected_fb) <= 180
+        )
+        check(
+            "5. Determinized sampling produces valid Lv50 stats, preserves reveals, and tracks posteriors",
+            stats_ok and reveal_ok and dist_ok,
+            f"unique_sets={len(seen_moves)} fb_obs={obs_permille}/1000 expected={expected_fb}/1000 "
+            f"stats_ok={stats_ok} reveal_ok={reveal_ok}",
+        )
+    except Exception as exc:
+        check("5. Determinized sampling invariants", False, str(exc))
+
+    # 6. PoketopiaAiBattleLoadWeightsTsv & SetDefaultWeights across all 38 keys
+    try:
+        ws_path = assets_dir / "battle_weights_singles.tsv"
+        wd_path = assets_dir / "battle_weights_doubles.tsv"
+        exp_s = _parse_weights_tsv(ws_path)
+        exp_d = _parse_weights_tsv(wd_path)
+
+        def dump_weights(extra_args: list[str]) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [str(cli_bin), "--assets", str(assets_dir)] + extra_args,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+        p_def_s = dump_weights(["--weights-dump", "default-singles"])
+        p_def_d = dump_weights(["--weights-dump", "default-doubles"])
+        p_tsv_s = dump_weights(["--weights-dump", str(ws_path)])
+        p_tsv_d = dump_weights(["--weights-dump", str(wd_path)])
+        p_miss = dump_weights(["--weights-dump", str(assets_dir / "does_not_exist.tsv")])
+
+        def_s = json.loads(p_def_s.stdout) if p_def_s.returncode == 0 else {}
+        def_d = json.loads(p_def_d.stdout) if p_def_d.returncode == 0 else {}
+        tsv_s = json.loads(p_tsv_s.stdout) if p_tsv_s.returncode == 0 else {}
+        tsv_d = json.loads(p_tsv_d.stdout) if p_tsv_d.returncode == 0 else {}
+
+        with tempfile.NamedTemporaryFile("w", suffix=".tsv", delete=False, encoding="utf-8") as tf:
+            tf.write("ko_value\t999\n")
+            trunc_path = Path(tf.name)
+        try:
+            p_trunc = dump_weights(["--weights-dump", str(trunc_path)])
+        finally:
+            trunc_path.unlink(missing_ok=True)
+
+        w_ok = (
+            p_def_s.returncode == 0 and def_s == exp_s
+            and p_def_d.returncode == 0 and def_d == exp_d
+            and p_tsv_s.returncode == 0 and tsv_s == exp_s
+            and p_tsv_d.returncode == 0 and tsv_d == exp_d
+            and p_miss.returncode != 0
+            and p_trunc.returncode != 0
+        )
+        check(
+            "6. LoadWeightsTsv and SetDefaultWeights match all 38 Singles/Doubles keys and reject bad files",
+            w_ok,
+            f"def_s={def_s == exp_s} def_d={def_d == exp_d} tsv_s={tsv_s == exp_s} "
+            f"tsv_d={tsv_d == exp_d} miss_rc={p_miss.returncode} trunc_rc={p_trunc.returncode}",
+        )
+    except Exception as exc:
+        check("6. Weights loader and defaults", False, str(exc))
+
+    print(f"SUMMARY: {passed} passed, {failed} failed")
+    return 0 if failed == 0 else 1
+
+
 def main() -> int:
     """CLI entrypoint for Poketopia battle AI verification."""
     repo_root = Path(__file__).resolve().parents[2]
@@ -714,11 +1232,21 @@ def main() -> int:
         action="store_true",
         help="Verify only generated 3-layer metadata TSVs and weight configs.",
     )
+    parser.add_argument(
+        "--belief-only",
+        action="store_true",
+        help="Verify only 3-layer set knowledge loader and Bayesian belief engine.",
+    )
     args = parser.parse_args()
 
     if args.meta_only:
         return verify_meta(args.emerald.resolve(), args.assets.resolve())
-    return verify_meta(args.emerald.resolve(), args.assets.resolve())
+    if args.belief_only:
+        return verify_belief(repo_root, args.emerald.resolve(), args.assets.resolve())
+    rc = verify_meta(args.emerald.resolve(), args.assets.resolve())
+    if rc != 0:
+        return rc
+    return verify_belief(repo_root, args.emerald.resolve(), args.assets.resolve())
 
 
 if __name__ == "__main__":
