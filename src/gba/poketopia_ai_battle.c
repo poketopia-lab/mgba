@@ -5739,6 +5739,15 @@ static void SearchFillThinkDecision(
 		dst->targetBattler = 0u;
 		dst->switchPartySlot = sa->switchPartySlot;
 		dst->gimmickFlags = 0u;
+	} else if (sa->actionType == POKE_SIM_ACT_NONE) {
+		dst->actionType = POKE_SIM_ACT_NONE;
+		dst->moveSlot = 0u;
+		dst->targetBattler = 0u;
+		dst->switchPartySlot = POKE_SIM_SLOT_NONE;
+		dst->gimmickFlags = 0u;
+		dst->reasonCode = POKE_AIB_REASON_NONE;
+		dst->confidence = 0u;
+		return;
 	} else {
 		dst->actionType = POKE_SIM_ACT_MOVE;
 		dst->moveSlot = sa->moveSlot;
@@ -6818,11 +6827,12 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 			dst->canGimmickMask = (uint8_t) ((h->gimmickFlags & allowedInternal) | slot->revealedGimmickMask);
 			uint16_t calcStats[6];
 			const struct PoketopiaAiSpeciesMeta* sm = SimGetSpeciesMeta(bdb, slot->species);
+			/* Pass raw h->gimmickFlags so POKE_AIB_GIMMICK_SPEED_ZERO applies even when gimmicks are disabled. */
 			if (sm) {
-				ComputeMonStats(sm->baseStats, dst->level, h->nature, h->evPreset, dst->canGimmickMask, calcStats);
+				ComputeMonStats(sm->baseStats, dst->level, h->nature, h->evPreset, h->gimmickFlags, calcStats);
 			} else {
 				static const uint8_t kDefBase[6] = { 80, 80, 80, 80, 80, 80 };
-				ComputeMonStats(kDefBase, dst->level, h->nature, h->evPreset, dst->canGimmickMask, calcStats);
+				ComputeMonStats(kDefBase, dst->level, h->nature, h->evPreset, h->gimmickFlags, calcStats);
 			}
 			dst->maxHp = calcStats[0];
 			dst->baseMaxHp = calcStats[0];

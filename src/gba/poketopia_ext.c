@@ -5416,14 +5416,8 @@ static void DestroyAiBattleWorker(struct GBAPoketopiaExt* ext) {
 }
 
 /*
- * Handles bidirectional HPTL (0x0016) battle AI RPC packets directly against EWRAM.
- *
- * Preconditions:
- *   gba != NULL, gba->memory.wram != NULL, ext != NULL.
- * Postconditions:
- *   Never modifies activeScreen or overlayActive (pure compute RPC, matching HPTB).
- *   On valid header and bounds, updates outStatus (and 0x1A0..0x1CF when complete)
- *   in EWRAM using explicit little-endian encoding.
+ * Records aggregate HPTL think status, latency, timeout/error, and decision
+ * telemetry counters, skipping empty/POKE_SIM_ACT_NONE decision slots.
  */
 static void RecordAiBattleThinkTelemetry(
 	struct GBAPoketopiaExt* ext,
@@ -5459,6 +5453,16 @@ static void RecordAiBattleThinkTelemetry(
 	}
 }
 
+/*
+ * Handles bidirectional HPTL (0x0016) battle AI RPC packets directly against EWRAM.
+ *
+ * Preconditions:
+ *   gba != NULL, gba->memory.wram != NULL, ext != NULL.
+ * Postconditions:
+ *   Never modifies activeScreen or overlayActive (pure compute RPC, matching HPTB).
+ *   On valid header and bounds, updates outStatus (and 0x1A0..0x1CF when complete)
+ *   in EWRAM using explicit little-endian encoding.
+ */
 static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, uint32_t ewramAddr) {
 	if (!gba || !gba->memory.wram || !ext) {
 		if (ext) {

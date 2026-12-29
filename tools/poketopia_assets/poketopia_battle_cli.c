@@ -1300,7 +1300,12 @@ static void CliBuildPerspectiveState(
 		dst->maxHp = (uint16_t) (newMax > 0xFFFFu ? 0xFFFFu : newMax);
 		dst->curHp = (uint16_t) newCur;
 		dst->fainted = real->fainted;
-		dst->status1 = real->status1;
+		/* Normalize opposing sleep turn counter to 1 so remaining sleep duration never leaks. */
+		if ((real->status1 & POKE_SIM_STATUS1_SLEEP_MASK) != 0u) {
+			dst->status1 = (real->status1 & ~POKE_SIM_STATUS1_SLEEP_MASK) | 1u;
+		} else {
+			dst->status1 = real->status1;
+		}
 		memcpy(dst->statStages, real->statStages, sizeof(dst->statStages));
 		dst->activeGimmick = real->activeGimmick;
 		dst->dynamaxTurns = real->dynamaxTurns;
@@ -1309,7 +1314,7 @@ static void CliBuildPerspectiveState(
 		dst->tauntTurns = real->tauntTurns;
 		dst->encoreTurns = real->encoreTurns;
 		dst->disableTurns = real->disableTurns;
-		dst->choicedMove = real->choicedMove;
+		dst->choicedMove = 0u; /* Match live ROM FillActiveSlotSnapshot(): hide opposing Choice lock. */
 		dst->substituteHp = real->substituteHp;
 		dst->turnsOnField = real->turnsOnField;
 		dst->flinched = real->flinched;
@@ -1833,6 +1838,7 @@ static int RunSelfPlayCli(
 				}
 			}
 
+			bool thinkFailed = false;
 			for (uint8_t s = 0; s < 2u; ++s) {
 				uint8_t needMask = 0u;
 				for (uint8_t f = 0; f < maxFlanks; ++f) {
@@ -1870,6 +1876,7 @@ static int RunSelfPlayCli(
 				}
 				if (!ok || !res.ok) {
 					matchTimeoutOrLoop = true;
+					thinkFailed = true;
 					break;
 				}
 				for (uint8_t f = 0; f < maxFlanks; ++f) {
@@ -1877,6 +1884,9 @@ static int RunSelfPlayCli(
 						CliDecodeDecisionToSimAction(&sim, s, f, &res.decisions[f], &ja.actions[s][f]);
 					}
 				}
+			}
+			if (thinkFailed) {
+				break;
 			}
 
 			/* Prevent duplicate switches to the same bench slot on one Doubles turn. */

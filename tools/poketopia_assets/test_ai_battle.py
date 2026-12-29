@@ -4218,6 +4218,132 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("reload_weights_before_assets_and_stderr_warn", False, str(exc))
 
+    # 19. Final-review regressions (I1: World 0 SPEED_ZERO with allowedGimmickMask=0;
+    # I2: SearchFillThinkDecision + Doubles 1-living-ally preserves POKE_SIM_ACT_NONE).
+    i1_i2_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include "{str(mgba_root / 'src' / 'gba' / 'poketopia_ai_battle.c')}"
+#include <stdio.h>
+
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 4;
+
+    /* I1: POKE_AIB_GIMMICK_SPEED_ZERO must yield IV=0 Speed even when allowedGimmickMask == 0. */
+    struct PoketopiaAiBattleInitReq ireq;
+    memset(&ireq, 0, sizeof(ireq));
+    ireq.format = POKE_AI_FORMAT_SINGLES;
+    ireq.selfCount = 1; ireq.oppCount = 1; ireq.actingSide = 1;
+    ireq.allowedGimmickMask = 0u;
+    ireq.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    ireq.oppSpecies[0] = {SP_GARCHOMP}; ireq.oppLevel[0] = 50; ireq.oppType1[0] = {T_DRAGON}; ireq.oppType2[0] = {T_GROUND};
+    struct PoketopiaAiBattleSession sess;
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+    sess.opp[0].hypCount = 1u;
+    sess.opp[0].hyps[0].nature = 0u;
+    sess.opp[0].hyps[0].evPreset = POKE_AIB_EV_BALANCED;
+    sess.opp[0].hyps[0].gimmickFlags = (uint8_t)(POKE_AIB_GIMMICK_TERA | POKE_AIB_GIMMICK_SPEED_ZERO);
+    sess.opp[0].hyps[0].posteriorPermille = 1000u;
+    sess.opp[0].revealedGimmickMask = 0u;
+
+    uint8_t pkt[464];
+    memset(pkt, 0, sizeof(pkt));
+    pkt[0x010] = 1u; pkt[0x012] = 0xE8u; pkt[0x013] = 0x03u; pkt[0x015] = 0x01u; pkt[0x016] = 0x01u;
+    struct PoketopiaAiBattleThinkReq req;
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 10;
+    const struct PoketopiaAiSpeciesMeta* sm = SimGetSpeciesMeta(&bdb, {SP_GARCHOMP});
+    if (!sm) return 11;
+    uint16_t expIv0[6];
+    ComputeMonStats(sm->baseStats, 50u, 0u, POKE_AIB_EV_BALANCED, POKE_AIB_GIMMICK_SPEED_ZERO, expIv0);
+    if (req.baseState.party[1][0].canGimmickMask != 0u) {{
+        fprintf(stderr, "I1: expected canGimmickMask=0, got %u\\n", req.baseState.party[1][0].canGimmickMask);
+        return 12;
+    }}
+    if (req.baseState.party[1][0].stats[4] != expIv0[5]) {{
+        fprintf(stderr, "I1: expected Speed IV=0 (%u), got %u\\n", expIv0[5], req.baseState.party[1][0].stats[4]);
+        return 13;
+    }}
+
+    /* I2A: Direct SearchFillThinkDecision(POKE_SIM_ACT_NONE) preserves NONE and zeroes fields. */
+    struct PoketopiaSimSlotAction saNone;
+    memset(&saNone, 0, sizeof(saNone));
+    saNone.actionType = POKE_SIM_ACT_NONE;
+    saNone.moveSlot = 3u; saNone.targetSide = 1u; saNone.targetFlank = 1u;
+    saNone.switchPartySlot = 2u; saNone.gimmickReq = POKE_AIB_ROM_GIMMICK_TERA;
+    struct PoketopiaAiBattleThinkDecision dec;
+    SearchFillThinkDecision(&dec, 1u, &saNone, POKE_AIB_REASON_KO_KILL, 88u);
+    if (dec.actionType != POKE_SIM_ACT_NONE || dec.moveSlot != 0u || dec.targetBattler != 0u
+        || dec.switchPartySlot != POKE_SIM_SLOT_NONE || dec.gimmickFlags != 0u
+        || dec.reasonCode != POKE_AIB_REASON_NONE || dec.confidence != 0u) {{
+        fprintf(stderr, "I2A: bad NONE decision act=%u mv=%u tgt=%u sw=%u gim=%u rsn=%u conf=%u\\n",
+            dec.actionType, dec.moveSlot, dec.targetBattler, dec.switchPartySlot,
+            dec.gimmickFlags, dec.reasonCode, dec.confidence);
+        return 20;
+    }}
+
+    /* I2B: Doubles with only 1 living ally outputs outDecisions[1].actionType == POKE_SIM_ACT_NONE. */
+    struct PoketopiaAiBattleThinkReq dreq;
+    memset(&dreq, 0, sizeof(dreq));
+    dreq.format = POKE_AI_FORMAT_DOUBLES;
+    dreq.promptType = POKE_AIB_PROMPT_ACTION;
+    dreq.turnNumber = 1u; dreq.timeBudgetMs = 200u;
+    dreq.activeMask = 0x07u; dreq.slotOrderNeeded = 0x01u; dreq.searchSeed = 99u;
+    dreq.baseState.format = POKE_AI_FORMAT_DOUBLES;
+    dreq.baseState.partyCount[0] = 2u; dreq.baseState.partyCount[1] = 2u;
+    dreq.baseState.activeIdx[0][0] = 0u; dreq.baseState.activeIdx[0][1] = POKE_SIM_SLOT_NONE;
+    dreq.baseState.activeIdx[1][0] = 0u; dreq.baseState.activeIdx[1][1] = 1u;
+    for (uint8_t s = 0; s < 2u; ++s) {{
+        for (uint8_t i = 0; i < 2u; ++i) {{
+            struct PoketopiaSimMon* m = &dreq.baseState.party[s][i];
+            m->species = (i == 0u) ? {SP_HEATRAN} : {SP_GARCHOMP};
+            m->baseSpecies = m->species; m->level = 50u;
+            m->moves[0] = {MV_FLAMETHROWER}; m->pp[0] = 10u;
+            m->maxHp = 180u; m->baseMaxHp = 180u; m->curHp = (s == 0u && i == 1u) ? 0u : 180u;
+            m->fainted = (s == 0u && i == 1u) ? 1u : 0u;
+            m->stats[0] = 100u; m->stats[1] = 100u; m->stats[2] = 120u; m->stats[3] = 100u; m->stats[4] = 100u;
+            m->type1 = {T_FIRE}; m->type2 = {T_STEEL}; m->baseType1 = {T_FIRE}; m->baseType2 = {T_STEEL};
+        }}
+    }}
+    struct PoketopiaAiBattleThinkResult dres;
+    if (!PoketopiaAiBattleDecide(&bdb, NULL, &dreq, &dres) || !dres.ok) {{
+        fprintf(stderr, "I2B: Doubles decide failed\\n");
+        return 21;
+    }}
+    if (dres.decisions[1].actionType != POKE_SIM_ACT_NONE) {{
+        fprintf(stderr, "I2B: expected decisions[1].actionType=NONE(2), got %u\\n", dres.decisions[1].actionType);
+        return 22;
+    }}
+
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "final_fix_i1_i2.c"
+            bpath = Path(td) / "final_fix_i1_i2"
+            cpath.write_text(i1_i2_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(cpath), "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("final_fix_i1_i2_speed_zero_and_act_none", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=15, check=False)
+                check("final_fix_i1_i2_speed_zero_and_act_none", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("final_fix_i1_i2_speed_zero_and_act_none", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 
@@ -4662,6 +4788,34 @@ int main(int argc, char** argv) {
                 sB.opp[1].revealedAbility);
             rc = 44;
         }
+    } else if (strcmp(mode, "i5_fair_play_leak") == 0) {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
+        InitBasicMon(&sim.party[0][0], 485u, 18u, 0u, 53u, 89u, 180u, 180u, 100u, 11u, 9u, 11u, 0u);
+        InitBasicMon(&sim.party[1][0], 727u, 22u, 0u, 394u, 282u, 200u, 200u, 90u, 11u, 18u, 11u, 0u);
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        sim.party[0][0].choicedMove = 53u;
+        sim.party[0][0].status1 = 5u;
+        sim.party[1][0].choicedMove = 89u;
+        sim.party[1][0].status1 = 5u;
+        struct PoketopiaAiBattleSession sA, sB; InitSessPair(&bdb, &sim, POKE_AI_FORMAT_SINGLES, &sA, &sB);
+        struct PoketopiaSimState outSt;
+        CliBuildPerspectiveState(&bdb, &sA, &sim, 0u, POKE_AI_GIMMICK_ALL, &outSt);
+        if (outSt.party[0][0].choicedMove != 53u || (outSt.party[0][0].status1 & POKE_SIM_STATUS1_SLEEP_MASK) != 5u) {
+            fprintf(stderr, "I5A: self state altered choice=%u st=0x%x\n", outSt.party[0][0].choicedMove, outSt.party[0][0].status1);
+            rc = 51;
+        } else if (outSt.party[1][0].choicedMove != 0u || (outSt.party[1][0].status1 & POKE_SIM_STATUS1_SLEEP_MASK) != 1u) {
+            fprintf(stderr, "I5B: opp leak choice=%u st=0x%x\n", outSt.party[1][0].choicedMove, outSt.party[1][0].status1);
+            rc = 52;
+        } else {
+            /* Non-sleep status must remain exact. */
+            sim.party[1][0].status1 = POKE_SIM_STATUS1_POISON;
+            CliBuildPerspectiveState(&bdb, &sA, &sim, 0u, POKE_AI_GIMMICK_ALL, &outSt);
+            if (outSt.party[1][0].status1 != POKE_SIM_STATUS1_POISON) {
+                fprintf(stderr, "I5C: opp poison corrupted st=0x%x\n", outSt.party[1][0].status1);
+                rc = 53;
+            }
+        }
     }
     PoketopiaAiBattleDbDeinit(&bdb);
     PoketopiaAiDbDeinit(&baseDb);
@@ -4686,11 +4840,11 @@ int main(int argc, char** argv) {
                 text=True, capture_output=True, check=False,
             )
             if comp.returncode != 0:
-                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i2_phazed_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects"):
+                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i2_phazed_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects", "i5_fair_play_leak"):
                     check(f"fix_r1_{label}", False, f"compile failed: {comp.stderr.splitlines()[0] if comp.stderr else comp.returncode}")
             else:
-                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i2_phazed_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects"):
-                    prefix = "fix_r2_" if label == "i2_phazed_unexecuted_move" else "fix_r1_"
+                for label in ("i1_zmove_tera", "i2_unexecuted_move", "i2_phazed_unexecuted_move", "i3_stellar_tera", "i4_switch_in_effects", "i5_fair_play_leak"):
+                    prefix = "fix_r2_" if label == "i2_phazed_unexecuted_move" else ("final_fix_" if label == "i5_fair_play_leak" else "fix_r1_")
                     run = subprocess.run([str(bpath), label, str(assets_dir)], text=True, capture_output=True, timeout=15, check=False)
                     check(f"{prefix}{label}", run.returncode == 0, run.stderr.strip())
     except Exception as exc:
@@ -4823,6 +4977,11 @@ def verify_rom_eval(repo_root: Path, emerald_root: Path, assets_dir: Path) -> in
         print(f"FAIL: expected verify_timer=False to bypass timer check, got reasons={reasons_nt}")
         return 1
 
+    def _drop_key(d: dict[str, object], key: str) -> dict[str, object]:
+        out = dict(d)
+        out.pop(key, None)
+        return out
+
     reject_cases = [
         ("crash", _base_summary(crashesOrHangs=1), "gate1_runtime_ok"),
         ("incomplete", _base_summary(completedMatches=19), "gate1_runtime_ok"),
@@ -4836,12 +4995,46 @@ def verify_rom_eval(repo_root: Path, emerald_root: Path, assets_dir: Path) -> in
         ("lower_win_rate", _base_summary(npcWinRate=0.55), "gate3_perf_ok"),
         ("tied_wr_worse_ko", _base_summary(npcWinRate=0.60, avgNpcKoDiff=0.40), "gate3_perf_ok"),
         ("excess_switch_reg", _base_summary(excessSwitchRate=0.11), "gate3_perf_ok"),
+        ("missing_hptl_errors", _drop_key(base, "totalHptlErrors"), "gate1_runtime_ok"),
+        ("missing_hptl_timeouts", _drop_key(base, "totalHptlTimeouts"), "gate2_time_budget_ok"),
+        ("missing_max_elapsed", _drop_key(base, "maxHptlElapsedMs"), "gate2_time_budget_ok"),
+        ("missing_crashes", _drop_key(base, "crashesOrHangs"), "gate1_runtime_ok"),
+        ("missing_timer_verified", _drop_key(base, "timerVerified"), "gate1_runtime_ok"),
+        ("bool_as_int_errors", _base_summary(totalHptlErrors=False), "gate1_runtime_ok"),
+        ("nan_win_rate", _base_summary(npcWinRate=float("nan")), "gate3_perf_ok"),
     ]
     for name, cand, expected_gate in reject_cases:
         ok_c, reasons_c, gates_c = rom_eval.evaluate_promotion_gates(base, cand, verify_timer=True)
         if ok_c or gates_c[expected_gate] or not reasons_c:
             print(f"FAIL: gate case {name!r} should reject via {expected_gate}, got ok={ok_c} gates={gates_c} reasons={reasons_c}")
             return 1
+
+    ok_bm, reasons_bm, gates_bm = rom_eval.evaluate_promotion_gates(_drop_key(base, "npcWinRate"), base, verify_timer=True)
+    if ok_bm or gates_bm["gate3_perf_ok"] or not reasons_bm:
+        print(f"FAIL: missing baseline npcWinRate should fail closed, got ok={ok_bm} gates={gates_bm} reasons={reasons_bm}")
+        return 1
+
+    # P4: run_rom_eval must reject unexpected multi-line stdout.
+    orig_subproc_run = rom_eval.subprocess.run
+    try:
+        rom_eval.subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(
+            a[0], 0, stdout='{"ok": true}\n{"extra": true}\n', stderr=""
+        )
+        multi_failed = False
+        try:
+            rom_eval.run_rom_eval(
+                eval_bin=Path("dummy"), rom_path=Path("dummy.gba"), save_path=None,
+                assets_dir=assets_dir, fmt="singles", matches=1, seed=1,
+                weights_singles=None, weights_doubles=None, verify_timer=False,
+                max_frames_per_match=100,
+            )
+        except RuntimeError:
+            multi_failed = True
+        if not multi_failed:
+            print("FAIL: run_rom_eval accepted multiple stdout JSON lines")
+            return 1
+    finally:
+        rom_eval.subprocess.run = orig_subproc_run
 
     # End-to-end --promote refusal and success checks using a temp stub evaluator.
     with tempfile.TemporaryDirectory(prefix="poketopia_rom_eval_test_") as td:

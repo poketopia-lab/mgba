@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -31,12 +32,50 @@ STRICT_TURN_BUDGET_MS = 60000
 EXCESS_SWITCH_RATE_SLACK = 0.05
 
 
+def _require_int(obj: dict[str, Any], key: str, label: str, reasons: list[str]) -> int | None:
+    """Validate that ``obj[key]`` is present and an exact ``int`` (excluding ``bool``)."""
+    if key not in obj:
+        reasons.append(f"missing required key {label}.{key}")
+        return None
+    val = obj[key]
+    if isinstance(val, bool) or not isinstance(val, int):
+        reasons.append(f"invalid int for {label}.{key}: {val!r}")
+        return None
+    return val
+
+
+def _require_float(obj: dict[str, Any], key: str, label: str, reasons: list[str]) -> float | None:
+    """Validate that ``obj[key]`` is present and a finite real number (excluding ``bool``)."""
+    if key not in obj:
+        reasons.append(f"missing required key {label}.{key}")
+        return None
+    val = obj[key]
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+        reasons.append(f"invalid finite number for {label}.{key}: {val!r}")
+        return None
+    return float(val)
+
+
+def _require_bool(obj: dict[str, Any], key: str, label: str, reasons: list[str]) -> bool | None:
+    """Validate that ``obj[key]`` is present and an exact ``bool``."""
+    if key not in obj:
+        reasons.append(f"missing required key {label}.{key}")
+        return None
+    val = obj[key]
+    if not isinstance(val, bool):
+        reasons.append(f"invalid bool for {label}.{key}: {val!r}")
+        return None
+    return val
+
+
 def evaluate_promotion_gates(
     baseline: dict[str, Any],
     candidate: dict[str, Any],
     verify_timer: bool = True,
 ) -> tuple[bool, list[str], dict[str, bool]]:
     """Evaluate all 3 strict real-ROM promotion gates for one format.
+
+    Fails closed when any required summary key is missing or has an invalid type.
 
     Args:
         baseline: Summary dictionary returned by ``poketopia_rom_eval`` for baseline weights.
@@ -49,53 +88,54 @@ def evaluate_promotion_gates(
     """
     reasons: list[str] = []
 
-    match_count = int(candidate.get("matchCount", 0))
-    completed = int(candidate.get("completedMatches", 0))
-    crashes = int(candidate.get("crashesOrHangs", 0))
-    hptl_errors = int(candidate.get("totalHptlErrors", 0))
-    hptl_thinks = int(candidate.get("totalHptlThinks", 0))
-    vanilla_ok = candidate.get("vanillaMaskOk") is True
-    timer_ok = candidate.get("timerVerified") is True
-
     g1_reasons: list[str] = []
-    if match_count <= 0 or completed != match_count:
+    match_count = _require_int(candidate, "matchCount", "candidate", g1_reasons)
+    completed = _require_int(candidate, "completedMatches", "candidate", g1_reasons)
+    crashes = _require_int(candidate, "crashesOrHangs", "candidate", g1_reasons)
+    hptl_errors = _require_int(candidate, "totalHptlErrors", "candidate", g1_reasons)
+    hptl_thinks = _require_int(candidate, "totalHptlThinks", "candidate", g1_reasons)
+    vanilla_ok = _require_bool(candidate, "vanillaMaskOk", "candidate", g1_reasons)
+    timer_ok = _require_bool(candidate, "timerVerified", "candidate", g1_reasons) if verify_timer else True
+
+    if match_count is not None and completed is not None and (match_count <= 0 or completed != match_count):
         g1_reasons.append(f"incomplete matches ({completed}/{match_count})")
-    if crashes != 0:
+    if crashes is not None and crashes != 0:
         g1_reasons.append(f"crashesOrHangs={crashes}")
-    if hptl_errors != 0:
+    if hptl_errors is not None and hptl_errors != 0:
         g1_reasons.append(f"totalHptlErrors={hptl_errors}")
-    if hptl_thinks <= 0:
+    if hptl_thinks is not None and hptl_thinks <= 0:
         g1_reasons.append(f"totalHptlThinks={hptl_thinks}")
-    if not vanilla_ok:
+    if vanilla_ok is False:
         g1_reasons.append("vanillaMaskOk is not True")
-    if verify_timer and not timer_ok:
+    if verify_timer and timer_ok is False:
         g1_reasons.append("timerVerified is not True")
     gate1_ok = len(g1_reasons) == 0
     reasons.extend(f"Gate1: {r}" for r in g1_reasons)
 
-    max_ms = int(candidate.get("maxHptlElapsedMs", 0))
-    timeouts = int(candidate.get("totalHptlTimeouts", 0))
     g2_reasons: list[str] = []
-    if max_ms >= STRICT_TURN_BUDGET_MS or max_ms > HARD_MAX_MS_LIMIT:
+    max_ms = _require_int(candidate, "maxHptlElapsedMs", "candidate", g2_reasons)
+    timeouts = _require_int(candidate, "totalHptlTimeouts", "candidate", g2_reasons)
+    if max_ms is not None and (max_ms >= STRICT_TURN_BUDGET_MS or max_ms > HARD_MAX_MS_LIMIT):
         g2_reasons.append(f"maxHptlElapsedMs={max_ms} exceeds cutoff ({HARD_MAX_MS_LIMIT} ms)")
-    if timeouts != 0:
+    if timeouts is not None and timeouts != 0:
         g2_reasons.append(f"totalHptlTimeouts={timeouts}")
     gate2_ok = len(g2_reasons) == 0
     reasons.extend(f"Gate2: {r}" for r in g2_reasons)
 
-    base_wr = float(baseline.get("npcWinRate", 0.0))
-    cand_wr = float(candidate.get("npcWinRate", 0.0))
-    base_ko = float(baseline.get("avgNpcKoDiff", 0.0))
-    cand_ko = float(candidate.get("avgNpcKoDiff", 0.0))
-    base_sw = float(baseline.get("excessSwitchRate", 0.0))
-    cand_sw = float(candidate.get("excessSwitchRate", 0.0))
-
     g3_reasons: list[str] = []
-    if cand_wr < base_wr - 1e-12:
-        g3_reasons.append(f"npcWinRate regressed ({cand_wr:.4f} < {base_wr:.4f})")
-    elif abs(cand_wr - base_wr) <= 1e-12 and cand_ko < base_ko - 1e-6:
-        g3_reasons.append(f"tied npcWinRate ({cand_wr:.4f}) with lower avgNpcKoDiff ({cand_ko:.4f} < {base_ko:.4f})")
-    if cand_sw > base_sw + EXCESS_SWITCH_RATE_SLACK + 1e-12:
+    base_wr = _require_float(baseline, "npcWinRate", "baseline", g3_reasons)
+    cand_wr = _require_float(candidate, "npcWinRate", "candidate", g3_reasons)
+    base_ko = _require_float(baseline, "avgNpcKoDiff", "baseline", g3_reasons)
+    cand_ko = _require_float(candidate, "avgNpcKoDiff", "candidate", g3_reasons)
+    base_sw = _require_float(baseline, "excessSwitchRate", "baseline", g3_reasons)
+    cand_sw = _require_float(candidate, "excessSwitchRate", "candidate", g3_reasons)
+
+    if base_wr is not None and cand_wr is not None and base_ko is not None and cand_ko is not None:
+        if cand_wr < base_wr - 1e-12:
+            g3_reasons.append(f"npcWinRate regressed ({cand_wr:.4f} < {base_wr:.4f})")
+        elif abs(cand_wr - base_wr) <= 1e-12 and cand_ko < base_ko - 1e-6:
+            g3_reasons.append(f"tied npcWinRate ({cand_wr:.4f}) with lower avgNpcKoDiff ({cand_ko:.4f} < {base_ko:.4f})")
+    if base_sw is not None and cand_sw is not None and cand_sw > base_sw + EXCESS_SWITCH_RATE_SLACK + 1e-12:
         g3_reasons.append(
             f"excessSwitchRate regressed ({cand_sw:.4f} > {base_sw:.4f} + {EXCESS_SWITCH_RATE_SLACK:.2f})"
         )
@@ -242,9 +282,12 @@ def run_rom_eval(
             f"stderr={proc.stderr.strip()}\nstdout={proc.stdout.strip()}"
         )
     lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
-    if not lines:
-        raise RuntimeError(f"poketopia_rom_eval ({fmt}) emitted empty stdout")
-    return json.loads(lines[-1])
+    if len(lines) != 1:
+        raise RuntimeError(
+            f"poketopia_rom_eval ({fmt}) expected exactly 1 stdout JSON line, "
+            f"got {len(lines)}: {proc.stdout.strip()!r}"
+        )
+    return json.loads(lines[0])
 
 
 def _resolve_formats(args: argparse.Namespace) -> tuple[list[str], bool]:
@@ -456,8 +499,6 @@ def main() -> int:
     args.report_out.parent.mkdir(parents=True, exist_ok=True)
     args.report_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
-    if baseline_only or args.promote:
-        return 0 if all_passed else 1
     return 0 if all_passed else 1
 
 
