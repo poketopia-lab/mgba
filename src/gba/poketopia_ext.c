@@ -18523,10 +18523,17 @@ struct ScoutTierUiMeta {
 };
 
 static const struct ScoutTierUiMeta sScoutTierMeta[4] = {
-	{ "ティア1：ベーシック",   "通常種族・序盤向けバランス枠",     "初期解放",                               3000u },
-	{ "ティア2：スタンダード", "対戦定番・進化済みエース枠",       "ゲートコロシアム制覇で解放",             6000u },
-	{ "ティア3：エリート",     "600族・準伝説・パラドックス枠",    "サンセットまたはファクトリー制覇で解放", 12000u },
-	{ "ティア4：マスター",     "禁止伝説・幻のポケモン枠",         "キャッスルまたはスタービュー制覇で解放", 20000u },
+	{ "ティア1：ベーシック",   "ランクF〜B 対象（序盤の主力集め向け）",   "初期解放",                               3000u },
+	{ "ティア2：スタンダード", "ランクF〜S 対象（SR: A〜S帯が初解禁）",   "ゲートコロシアム制覇で解放",             6000u },
+	{ "ティア3：エリート",     "全ランク対象（UR: SS〜EX帯が解禁）",       "サンセットまたはファクトリー制覇で解放", 12000u },
+	{ "ティア4：マスター",     "SR/UR 高確率（計45%・マスター時60%）",     "キャッスルまたはスタービュー制覇で解放", 20000u },
+};
+
+static const char* const sScoutRarityRankBands[4] = {
+	"F〜C",
+	"B",
+	"A〜S",
+	"SS〜EX",
 };
 
 /* Forward declarations for shared HPTK category pills used inside RenderScoutOverlay. */
@@ -18782,7 +18789,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 
 			DrawLabelBold(ext, &painter, 10, open ? 0xFF161A22u : 0xFF7B879Cu,
 				sScoutTierMeta[t].name, 32, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawLabel(&painter, 7, open ? 0xFF475569u : 0xFF8C97ABu,
+			DrawLabelFit(&painter, 7, 5, 300, open ? 0xFF475569u : 0xFF8C97ABu,
 				sScoutTierMeta[t].poolDesc, 32, ry + 42, mALIGN_LEFT | mALIGN_VCENTER);
 			DrawLabel(&painter, 7, open ? 0xFF1E9E76u : 0xFFB91C1Cu,
 				open ? (hasMaster ? "解放済み ★マスター確率UP" : "解放済み") : sScoutTierMeta[t].unlockCond,
@@ -18818,23 +18825,31 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabelBold(ext, &painter, 7, 0xFF161A22u, "★マスターUP", 653, 71, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 
-		/* Rarity Probability Bars */
-		DrawLabelBold(ext, &painter, 8, 0xFF343836u, "レア度 排出確率（9候補・種族重複なし）", 372, 112, mALIGN_LEFT | mALIGN_VCENTER);
+		/* Rarity Probability Bars with Species Rank-Band Mapping */
+		DrawLabelBoldFit(ext, &painter, 8, 6, 326, 0xFF343836u,
+			"レア度・対象ランク 排出確率（9候補・重複なし）",
+			372, 112, mALIGN_LEFT | mALIGN_VCENTER);
 		for (unsigned r = 0; r < 4u; ++r) {
 			int by = 132 + (int) r * 34;
 			uint8_t pct = pkt->activeWeights[r];
 			const struct ScoutRarityVisual* rv = &sScoutRarityVisuals[r];
 
-			DrawRoundedRectFill(&painter, 372, by, 38, 24, 4, rv->badgeBg);
-			DrawRoundedRectBorder(&painter, 372, by, 38, 24, 4, rv->borderCol, 1);
-			DrawLabelBold(ext, &painter, 8, rv->badgeFg, rv->label, 391, by + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, 372, by, 34, 24, 4, rv->badgeBg);
+			DrawRoundedRectBorder(&painter, 372, by, 34, 24, 4, rv->borderCol, 1);
+			DrawLabelBold(ext, &painter, 8, rv->badgeFg, rv->label, 389, by + 12, mALIGN_HCENTER | mALIGN_VCENTER);
 
-			DrawRoundedRectFill(&painter, 418, by + 4, 214, 16, 4, 0xFFE2E8F0u);
-			int fillW = (int) ((214u * pct) / 100u);
+			/* Explicit species rank band covered by this rarity bucket */
+			DrawRoundedRectFill(&painter, 410, by + 2, 48, 20, 4, pct > 0 ? 0xFFEFF4F8u : 0xFFF1F5F9u);
+			DrawRoundedRectBorder(&painter, 410, by + 2, 48, 20, 4, pct > 0 ? 0xFFCBD5E1u : 0xFFE2E8F0u, 1);
+			DrawLabelBoldFit(ext, &painter, 7, 5, 44, pct > 0 ? 0xFF334155u : 0xFF94A3B8u,
+				sScoutRarityRankBands[r], 434, by + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+
+			DrawRoundedRectFill(&painter, 464, by + 4, 182, 16, 4, 0xFFE2E8F0u);
+			int fillW = (int) ((182u * pct) / 100u);
 			if (fillW > 0) {
-				DrawRoundedRectFill(&painter, 418, by + 4, fillW, 16, 4, rv->barCol);
+				DrawRoundedRectFill(&painter, 464, by + 4, fillW, 16, 4, rv->barCol);
 			}
-			DrawRoundedRectBorder(&painter, 418, by + 4, 214, 16, 4, 0xFFCBD5E1u, 1);
+			DrawRoundedRectBorder(&painter, 464, by + 4, 182, 16, 4, 0xFFCBD5E1u, 1);
 
 			char pctBuf[16];
 			snprintf(pctBuf, sizeof(pctBuf), "%u%%", (unsigned) pct);
@@ -18853,16 +18868,20 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 			FormatScoutYen(pkt->activeCost, costVal, sizeof(costVal), true);
 			snprintf(costLine, sizeof(costLine), "1回コスト：%s", costVal);
 		}
-		DrawLabelBold(ext, &painter, 9, canAfford ? 0xFF1F6B58u : 0xFFD91E3Cu,
-			costLine, 382, 294, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 9, 6, 212, canAfford ? 0xFF1F6B58u : 0xFFD91E3Cu,
+			costLine, 382, 291, mALIGN_LEFT | mALIGN_VCENTER);
 
-		char slotLine[48];
-		snprintf(slotLine, sizeof(slotLine), "空き枠（手持ち+PC）：%u枠", (unsigned) pkt->freeSlots);
-		DrawLabel(&painter, 8, hasSpace ? 0xFF343836u : 0xFFD91E3Cu,
-			slotLine, 382, 316, mALIGN_LEFT | mALIGN_VCENTER);
+		char slotLine[32];
+		snprintf(slotLine, sizeof(slotLine), "空き枠：%u枠", (unsigned) pkt->freeSlots);
+		DrawLabelFit(&painter, 7, 5, 92, hasSpace ? 0xFF526074u : 0xFFD91E3Cu,
+			slotLine, 686, 291, mALIGN_RIGHT | mALIGN_VCENTER);
+
+		DrawLabelBoldFit(ext, &painter, 7, 5, 304, 0xFF1F2937u,
+			"9匹の候補から好きな1匹を受取（手持ち優先・満杯時はPC）",
+			382, 313, mALIGN_LEFT | mALIGN_VCENTER);
 		DrawLabelFit(&painter, 7, 5, 304, 0xFF526074u,
 			"抽選後は[START]で図鑑・[X]でつよさ確認ができます",
-			382, 334, mALIGN_LEFT | mALIGN_VCENTER);
+			382, 332, mALIGN_LEFT | mALIGN_VCENTER);
 
 		/* Prominent Action Callout */
 		bool ready = tierOpen && canAfford && hasSpace;
@@ -19030,18 +19049,18 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBoldFit(ext, &painter, 9, 7, 134, 0xFF161A22u, fSpName,
 			568, 152, mALIGN_LEFT | mALIGN_VCENTER);
 
-		/* Types + Tera on compact single/double row (y=165..181) */
+		/* Types + Tera icon & badge on compact row (y=165..181) */
 		uint8_t ft1 = (fCard->type1 <= 20u) ? fCard->type1 : 10u;
 		uint8_t ft2 = (fCard->type2 <= 20u) ? fCard->type2 : ft1;
 		uint8_t fTera = (pkt->focusedTeraType >= 1u && pkt->focusedTeraType <= 20u)
 			? pkt->focusedTeraType
 			: ((fCard->teraType >= 1u && fCard->teraType <= 20u) ? fCard->teraType : ft1);
-		DrawTypeBadge(&painter, 533, 165, 50, 16, ft1, NULL, 0);
+		DrawTypeBadge(&painter, 533, 165, 48, 16, ft1, NULL, 0);
 		if (ft2 != ft1) {
-			DrawTypeBadge(&painter, 586, 165, 50, 16, ft2, NULL, 0);
+			DrawTypeBadge(&painter, 583, 165, 48, 16, ft2, NULL, 0);
 		}
-		DrawLabel(&painter, 6, 0xFF526074u, "テ", 641, 173, mALIGN_LEFT | mALIGN_VCENTER);
-		DrawTypeBadge(&painter, 653, 165, 48, 16, fTera, NULL, 0);
+		DrawGimmickIconSized(ext, &painter, ext->canvas, 5u, 636, 165, 16);
+		DrawTypeBadge(&painter, 654, 165, 47, 16, fTera, NULL, 0);
 
 		/* Rank/Cost + Active Balance Mod Pills (y=186..202) */
 		if (fCard->species != 0) {
@@ -19267,7 +19286,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 				focusedRow->species, spBuf, sizeof(spBuf), "MON");
 			DrawLabelBoldFit(ext, &painter, 10, 7, 170, 0xFF161A22u, spName, 530, 152, mALIGN_LEFT | mALIGN_VCENTER);
 
-			/* Types + Tera (y=165..181) */
+			/* Types + Tera icon & badge (y=165..181) */
 			uint8_t t1 = (focusedRow->type1 <= 20u) ? focusedRow->type1 : 10u;
 			uint8_t t2 = (focusedRow->type2 <= 20u) ? focusedRow->type2 : t1;
 			uint8_t dTera = (pkt->focusedTeraType >= 1u && pkt->focusedTeraType <= 20u) ? pkt->focusedTeraType : t1;
@@ -19275,7 +19294,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 			if (t2 != t1) {
 				DrawTypeBadge(&painter, 555, 165, 58, 16, t2, NULL, 0);
 			}
-			DrawLabel(&painter, 6, 0xFF526074u, "テ", 626, 173, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawGimmickIconSized(ext, &painter, ext->canvas, 5u, 621, 165, 16);
 			DrawTypeBadge(&painter, 640, 165, 58, 16, dTera, NULL, 0);
 
 			/* Rank/Cost + Active Balance Mod Pills (y=186..202) */
