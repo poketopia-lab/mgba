@@ -17827,21 +17827,21 @@ static void DrawBattleUiOverlayToImage(struct GBAPoketopiaExt* ext, struct mImag
 
 	if (pkt->phase == POKE_BATTLE_UI_PHASE_ACTION) {
 		/*
-		 * Sun/Moon-style Asymmetric Action Dock:
-		 * - Duplicate HP bar, name, Lv, and redundant subtitles removed.
-		 * - Held item (24x24 icon + name) and effective ability consolidated into
-		 *   a sleek center-top context strip (x=236, y=340, w=210, h=53).
-		 * - FIGHT right anchor (x=454, y=340, w=256, h=111) stays 100% FIXED across
-		 *   Battle Mode, Normal Trainer Mode, and Normal Wild Mode.
+		 * Bottom-Center POKEMON Asymmetric Action Dock:
+		 * - Column widths swapped vs. initial SM layout so existing PNG plate dimensions
+		 *   (210x53 left, 218x53 center, 256x111 right) remain 100% unchanged:
+		 *   Left   (x=10,  w=210): Context Strip (y=340) / Wild RUN or Doubles [B] cue (y=398)
+		 *   Center (x=228, w=218): Normal BAG (y=340) / POKEMON (y=398, DOWN from FIGHT)
+		 *   Right  (x=454, w=256): Fixed FIGHT anchor across all battle modes (y=340..450)
 		 */
 		bool fFight = (pkt->actionCursor == 0u);
 		bool fBag = (pkt->actionCursor == 1u);
 		bool fMon = (pkt->actionCursor == 2u);
 		bool fRun = (pkt->actionCursor == 3u);
 
-		/* Center-Top Slim Acting Context Strip (Held Item + Ability only) */
+		/* Top-Left Slim Acting Context Strip (Held Item + Ability / Passive) */
 		{
-			int cx = 236, cy = 340, cw = 210, ch = 53;
+			int cx = 10, cy = 340, cw = 210, ch = 53;
 			struct mImage* ctxImg = LoadUiSprite(ext, POKE_UI_BATTLE_CTX_STRIP);
 			if (ctxImg) {
 				BlitUiSprite(&frameImg, ctxImg, cx, cy);
@@ -17898,34 +17898,34 @@ static void DrawBattleUiOverlayToImage(struct GBAPoketopiaExt* ext, struct mImag
 			}
 		}
 
-		/* Top-Left: Emerald POKEMON ([Y] chip + sculpted plate + 3D Pokeball emblem) */
-		DrawStadiumActionButton(ext, &painter, &frameImg,
-			10, 340, 218, 53,
-			"ポケモン", POKE_UI_BATTLE_BTN_POKEMON, POKE_UI_EMBLEM_POKEMON,
-			0xFF1E9E76u, 0xFF12664Cu, 0xFF74E8C0u,
-			fMon, "Y", yPressed, 13);
-
-		/* Bottom-Left: Gold BAG ([X] chip + sculpted plate + Satchel emblem; hidden in Battle Mode) */
+		/* Center-Top: Gold BAG ([X] chip + sculpted plate + Satchel emblem; hidden in Battle Mode) */
 		if (bagOn) {
 			DrawStadiumActionButton(ext, &painter, &frameImg,
-				10, 398, 218, 53,
+				228, 340, 218, 53,
 				"バッグ", POKE_UI_BATTLE_BTN_BAG, POKE_UI_EMBLEM_BAG,
 				0xFFE6A81Eu, 0xFFB07210u, 0xFFFFE27Cu,
 				fBag, "X", xPressed, 13);
 		}
 
-		/* Center-Bottom: Cobalt RUN (sculpted plate + Dash emblem; Normal Wild battles only) */
+		/* Center-Bottom: Emerald POKEMON ([Y] chip + sculpted plate + 3D Pokeball emblem) */
+		DrawStadiumActionButton(ext, &painter, &frameImg,
+			228, 398, 218, 53,
+			"ポケモン", POKE_UI_BATTLE_BTN_POKEMON, POKE_UI_EMBLEM_POKEMON,
+			0xFF1E9E76u, 0xFF12664Cu, 0xFF74E8C0u,
+			fMon, "Y", yPressed, 13);
+
+		/* Bottom-Left: Cobalt RUN (Normal Wild battles only) or Doubles 2nd-battler [B] cue */
 		if (bagOn && isWild) {
 			DrawStadiumActionButton(ext, &painter, &frameImg,
-				236, 398, 210, 53,
+				10, 398, 210, 53,
 				"逃げる", POKE_UI_BATTLE_BTN_RUN, POKE_UI_EMBLEM_RUN,
 				0xFF2B74E4u, 0xFF1A4AA8u, 0xFF84C2FFu,
 				fRun, NULL, false, 13);
 		} else if (pkt->canCancelPartner) {
-			/* Doubles 2nd battler subtle back-to-partner cue in open bottom-center */
-			DrawRoundedRectFill(&painter, 236, 418, 210, 30, 6, 0xCC161A22u);
-			DrawRoundedRectBorder(&painter, 236, 418, 210, 30, 6, 0xFF424E62u, 1);
-			DrawUiChipGuide(&painter, "[B] 1体目へ戻る", 244, 433, 438, 0xFFD0DCEAu, 7, mALIGN_HCENTER, NULL, NULL);
+			/* Doubles 2nd battler subtle back-to-partner cue in open bottom-left */
+			DrawRoundedRectFill(&painter, 10, 418, 210, 30, 6, 0xCC161A22u);
+			DrawRoundedRectBorder(&painter, 10, 418, 210, 30, 6, 0xFF424E62u, 1);
+			DrawUiChipGuide(&painter, "[B] 1体目へ戻る", 18, 433, 212, 0xFFD0DCEAu, 7, mALIGN_HCENTER, NULL, NULL);
 		}
 
 		/* Right-Edge Fixed Anchor: Largest Crimson FIGHT (100% locked across ALL modes) */
@@ -17938,13 +17938,13 @@ static void DrawBattleUiOverlayToImage(struct GBAPoketopiaExt* ext, struct mImag
 		if (!bagOn) {
 			footerText = pkt->canCancelPartner
 				? (canForfeit
-					? "[◀/▶] 選択  [A] 決定  [Y] ポケモン  [B] 1体目  [L] 詳細  [ZL] 場  [ZR] 図鑑  [SEL] 降参"
-					: "[◀/▶] 選択  [A] 決定  [Y] ポケモン  [B] 1体目  [L] 詳細  [ZL] 場の状態  [ZR] 図鑑")
+					? "[十字] 選択  [A] 決定  [Y] ポケモン  [B] 1体目  [L] 詳細  [ZL] 場  [ZR] 図鑑  [SEL] 降参"
+					: "[十字] 選択  [A] 決定  [Y] ポケモン  [B] 1体目  [L] 詳細  [ZL] 場の状態  [ZR] 図鑑")
 				: (canForfeit
 					? (isWild
-						? "[◀/▶] 選択  [A] 決定  [Y] ポケモン  [L] 詳細  [ZL] 場  [ZR] 図鑑  [SEL] 逃げる"
-						: "[◀/▶] 選択  [A] 決定  [Y] ポケモン  [L] 詳細  [ZL] 場  [ZR] 図鑑  [SEL] 降参")
-					: "[◀/▶] 選択  [A] 決定  [Y] ポケモン  [L] 詳細  [ZL] 場の状態  [ZR] 図鑑");
+						? "[十字] 選択  [A] 決定  [Y] ポケモン  [L] 詳細  [ZL] 場  [ZR] 図鑑  [SEL] 逃げる"
+						: "[十字] 選択  [A] 決定  [Y] ポケモン  [L] 詳細  [ZL] 場  [ZR] 図鑑  [SEL] 降参")
+					: "[十字] 選択  [A] 決定  [Y] ポケモン  [L] 詳細  [ZL] 場の状態  [ZR] 図鑑");
 		} else if (!isWild) {
 			footerText = pkt->canCancelPartner
 				? (canForfeit
