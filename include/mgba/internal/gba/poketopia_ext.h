@@ -2453,6 +2453,18 @@ static_assert(offsetof(struct PoketopiaPartyPickerPacket, statusUtf8) == 0x178, 
 
 #define POKE_AIB_INIT_FLAG_FAST_HEADLESS (1u << 0)
 
+/* Host-side battle AI policy tiers forwarded in HPTL OP_INIT (0x00A). */
+#define POKE_AIB_POLICY_AUTO_MAX         0u /* Legacy/unset -> treated as OPTIMAL */
+#define POKE_AIB_POLICY_OPENING          1u /* Opening Exhibition beginner battle */
+#define POKE_AIB_POLICY_STANDARD         2u /* Optional moderated tier */
+#define POKE_AIB_POLICY_OPTIMAL          3u /* Full Expectiminimax+PIMC fair-play strength */
+
+/* Host-side policy flags forwarded in HPTL OP_INIT (0x042). */
+#define POKE_AIB_POLICY_FLAG_NONE        0u /* Strict non-peeking fair-play boundary */
+
+/* Per-mon self sync flags forwarded in struct PoketopiaAiBattleSelfMon.monFlags (0x2B). */
+#define POKE_AIB_SELF_FLAG_GMAX_FACTOR   (1u << 0)
+
 struct PoketopiaAiBattleSelfMon {
 	uint16_t species;
 	uint16_t item;
@@ -2469,7 +2481,7 @@ struct PoketopiaAiBattleSelfMon {
 	uint8_t nature;
 	uint8_t gimmickFlags;
 	uint8_t evPreset;
-	uint8_t pad;
+	uint8_t monFlags;
 };
 
 struct PoketopiaAiBattleEvent {

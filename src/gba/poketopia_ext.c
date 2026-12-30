@@ -5254,6 +5254,7 @@ static void DecodeInitPayload(const uint8_t initRaw[400], struct PoketopiaAiBatt
 	req->actingSide = initRaw[0x007u];
 	req->balanceModeMask = initRaw[0x008u];
 	req->allowedGimmickMask = initRaw[0x009u];
+	req->policyTier = initRaw[0x00Au];
 	req->poolId = ReadLE16(initRaw + 0x00Eu);
 	for (uint8_t i = 0u; i < POKE_AIB_MAX_PARTY; ++i) {
 		req->oppSpecies[i] = ReadLE16(initRaw + 0x010u + (i * 2u));
@@ -5263,6 +5264,8 @@ static void DecodeInitPayload(const uint8_t initRaw[400], struct PoketopiaAiBatt
 		req->oppRevealPolicy[i] = initRaw[0x02Eu + i];
 		req->oppPublicPassive[i] = ReadLE16(initRaw + 0x034u + (i * 2u));
 	}
+	req->aiStyleHint = initRaw[0x041u];
+	req->policyFlags = initRaw[0x042u];
 }
 
 static void DecodeAndApplySelfSync(const uint8_t selfRaw[400], struct PoketopiaAiBattleSession* sess) {
@@ -5296,6 +5299,7 @@ static void DecodeAndApplySelfSync(const uint8_t selfRaw[400], struct PoketopiaA
 		slots[i].nature = mp[0x28u];
 		slots[i].gimmickFlags = mp[0x29u];
 		slots[i].evPreset = mp[0x2Au];
+		slots[i].monFlags = mp[0x2Bu];
 	}
 	PoketopiaAiBattleSessionSyncSelf(sess, slotOffset, monCount, slots);
 }
