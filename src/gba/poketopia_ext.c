@@ -8774,12 +8774,12 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 
 	/* Context-sensitive Footer controls strip (y=454..480) */
 	const char* footer = inPicker
-		? "[十字]選択 [L/R]ページ [X/START]分類切替 [SELECT]解除 [A]上書き決定 [B]戻る"
+		? "[十字]移動 [A]決定 [B]戻る"
 		: (inBox
-			? "[十字]移動 [L/R]ボックス [A]チーム登録 [ZL/X/START]能力編集 [ZR]技編集 [B]戻る"
+			? "[十字]移動 [L/R]BOX [A]登録 [X]つよさ [ZL]能力 [ZR]技 [SEL]道具 [START]図鑑 [B]戻"
 			: (swapping
-				? "[十字]移動先選択 [A/Y]入れ替え確定 [B]並替キャンセル"
-				: "[十字]移動 [A]登録 [X]道具 [Y]並替 [ZL]能力 [ZR]技 [SELECT]外す [L/R]チーム [B]終了"));
+				? "[十字]移動先 [A/Y]入替 [同枠Y]外す [B]キャンセル"
+				: "[十字]移動 [A]登録 [X]つよさ [Y]並替/外 [ZL]能力 [ZR]技 [SEL]道具 [START]図鑑 [L/R]組 [B]終"));
 	DrawFooterGuide(&painter, footer);
 }
 
@@ -9478,6 +9478,28 @@ static void DrawEditorAbilityMeterBar(
  * Renders the shared Stadium Data Lab background, header bar, footer bar,
  * chamfered left/right chassis cards, and subtle Pokeball watermark for HPT3/HPT4.
  */
+/*
+ * Renders the permanent Option 3 3-tab training strip in the exact same top-left
+ * header slot (x=10..274, y=7..33) across HPT3 (能力), HPT4 (技), and HPTM (道具).
+ */
+static void DrawTrainingTopTabStrip(struct mPainter* painter, uint8_t activeSlot) {
+	bool act0 = (activeSlot == 0u);
+	bool act1 = (activeSlot == 1u);
+	bool act2 = (activeSlot == 2u);
+
+	DrawRoundedRectFill(painter, 10, 7, 88, 26, 5, act0 ? 0xFF1E9E76u : 0xFF1E293Bu);
+	DrawRoundedRectBorder(painter, 10, 7, 88, 26, 5, act0 ? 0xFFF6C038u : 0xFF475569u, act0 ? 2 : 1);
+	DrawUiChipGuide(painter, "[ZL] 能力", 14, 20, 94, act0 ? 0xFFFFFFFFu : 0xFFCBD5E1u, 8, mALIGN_HCENTER, act0 ? "ZL" : NULL, NULL);
+
+	DrawRoundedRectFill(painter, 102, 7, 74, 26, 5, act1 ? 0xFF1E9E76u : 0xFF1E293Bu);
+	DrawRoundedRectBorder(painter, 102, 7, 74, 26, 5, act1 ? 0xFFF6C038u : 0xFF475569u, act1 ? 2 : 1);
+	DrawUiChipGuide(painter, "[ZR] 技", 106, 20, 172, act1 ? 0xFFFFFFFFu : 0xFFCBD5E1u, 8, mALIGN_HCENTER, act1 ? "ZR" : NULL, NULL);
+
+	DrawRoundedRectFill(painter, 180, 7, 94, 26, 5, act2 ? 0xFF1E9E76u : 0xFF1E293Bu);
+	DrawRoundedRectBorder(painter, 180, 7, 94, 26, 5, act2 ? 0xFFF6C038u : 0xFF475569u, act2 ? 2 : 1);
+	DrawUiChipGuide(painter, "[SEL] 道具", 184, 20, 270, act2 ? 0xFFFFFFFFu : 0xFFCBD5E1u, 8, mALIGN_HCENTER, act2 ? "SEL" : NULL, NULL);
+}
+
 static void DrawEditorStadiumFrame(
 	struct GBAPoketopiaExt* ext, struct mPainter* p, struct mImage* frameImg,
 	enum PoketopiaUiAssetId emblemId, const char* title) {
@@ -9504,14 +9526,16 @@ static void DrawEditorStadiumFrame(
 		DrawBox(p, 0, 41, POKE_EXT_WIDTH, 1, 0xFF0B0E14u, 0, 0);
 	}
 
-	struct mImage* emb = LoadUiSprite(ext, emblemId);
-	if (emb) {
-		BlitUiSprite(frameImg, emb, 12, 7);
-	} else {
-		DrawRoundedRectFill(p, 14, 9, 24, 24, 5, (emblemId == POKE_UI_EMBLEM_MOVES) ? 0xFFE62845u : 0xFF1E9E76u);
-		DrawRoundedRectBorder(p, 14, 9, 24, 24, 5, 0xFFF6C038u, 2);
+	if (title != NULL) {
+		struct mImage* emb = LoadUiSprite(ext, emblemId);
+		if (emb) {
+			BlitUiSprite(frameImg, emb, 12, 7);
+		} else {
+			DrawRoundedRectFill(p, 14, 9, 24, 24, 5, (emblemId == POKE_UI_EMBLEM_MOVES) ? 0xFFE62845u : 0xFF1E9E76u);
+			DrawRoundedRectBorder(p, 14, 9, 24, 24, 5, 0xFFF6C038u, 2);
+		}
+		DrawLabelBold(ext, p, 11, 0xFFFFFFFFu, title, 46, 21, mALIGN_LEFT | mALIGN_VCENTER);
 	}
-	DrawLabelBold(ext, p, 11, 0xFFFFFFFFu, title, 46, 21, mALIGN_LEFT | mALIGN_VCENTER);
 
 	/* Left Summary Card Chassis (296x398 at x=10, y=48) */
 	struct mImage* leftCard = LoadUiSprite(ext, POKE_UI_EDITOR_LEFT_CARD);
@@ -10125,55 +10149,54 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 	static const char* const sStatLabels[6] = { "HP", "こうげき", "ぼうぎょ", "とくこう", "とくぼう", "すばやさ" };
 	static const char* const sStatShort[6] = { "HP", "攻撃", "防御", "特攻", "特防", "素早" };
 
-	/* Shared Stadium Data Lab Backdrop, Header, Left/Right Chassis, & Footer */
-	DrawEditorStadiumFrame(ext, &painter, ext->canvas, POKE_UI_EMBLEM_STATUS, "ステータス編集");
+	/* Shared Stadium Data Lab Backdrop, Permanent Option 3 3-Tab Strip, Chassis, & Footer */
+	DrawEditorStadiumFrame(ext, &painter, ext->canvas, POKE_UI_EMBLEM_STATUS, NULL);
+	DrawTrainingTopTabStrip(&painter, 0u);
 
-	/* Header Target Container & Rule Mode Pills (compact layout when BAL/BONUS/PAS pills are active). */
+	/* Header Target Container & Rule Mode Pills (fits cleanly alongside 3-tab strip + BP pill). */
 	bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
 	char targetPill[48];
 	if (pkt->sourceKind == POKE_STATUS_SOURCE_BOX) {
-		snprintf(targetPill, sizeof(targetPill), "B%02u-%02u (%u/%u体)",
-			(unsigned) pkt->sourceBoxId + 1u, (unsigned) pkt->sourceSlot + 1u,
-			(unsigned) pkt->targetOrdinal, (unsigned) pkt->targetTotal);
+		snprintf(targetPill, sizeof(targetPill), "B%02u-%02u",
+			(unsigned) pkt->sourceBoxId + 1u, (unsigned) pkt->sourceSlot + 1u);
 	} else {
-		snprintf(targetPill, sizeof(targetPill), "手持ち 枠%u (%u/%u体)",
-			(unsigned) pkt->sourceSlot + 1u,
-			(unsigned) pkt->targetOrdinal, (unsigned) pkt->targetTotal);
+		snprintf(targetPill, sizeof(targetPill), "手持ち 枠%u",
+			(unsigned) pkt->sourceSlot + 1u);
 	}
-	int tgtX = hasBalPills ? 160 : 162;
-	int tgtW = hasBalPills ? 104 : 132;
-	int modeX = hasBalPills ? 267 : 298;
-	int modeW = hasBalPills ? 85 : 112;
-	int ivX = hasBalPills ? 355 : 414;
-	int ivW = hasBalPills ? 58 : 72;
-	int lvX = hasBalPills ? 416 : 490;
-	int lvW = hasBalPills ? 58 : 70;
+	int tgtX = 280;
+	int tgtW = hasBalPills ? 72 : 82;
+	int modeX = tgtX + tgtW + 4;
+	int modeW = hasBalPills ? 76 : 86;
+	int ivX = modeX + modeW + 4;
+	int ivW = 50;
+	int lvX = ivX + ivW + 4;
+	int lvW = 50;
 
-	DrawRoundedRectFill(&painter, tgtX, 8, tgtW, 26, 5, 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, tgtX, 8, tgtW, 26, 5, 0xFF1E9E76u, 1);
-	DrawLabelBoldFit(ext, &painter, 7, 5, tgtW - 8, 0xFFEAF7EEu, targetPill, tgtX + tgtW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(&painter, tgtX, 7, tgtW, 26, 5, 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, tgtX, 7, tgtW, 26, 5, 0xFF1E9E76u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, tgtW - 6, 0xFFEAF7EEu, targetPill, tgtX + tgtW / 2, 20, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	DrawRoundedRectFill(&painter, modeX, 8, modeW, 26, 5, 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, modeX, 8, modeW, 26, 5, 0xFF4AD4A6u, 1);
-	DrawLabelBoldFit(ext, &painter, 7, 5, modeW - 8, 0xFFE2E8F0u,
-		isChampions ? "能力Pt (0〜32)" : "バニラEV",
-		modeX + modeW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
-
-	DrawRoundedRectFill(&painter, ivX, 8, ivW, 26, 5, ivLocked ? 0xFF1B2230u : 0xFFF6C038u);
-	DrawRoundedRectBorder(&painter, ivX, 8, ivW, 26, 5, ivLocked ? 0xFF5A677Du : 0xFFC57B00u, 1);
-	DrawLabelBoldFit(ext, &painter, 7, 5, ivW - 6, ivLocked ? 0xFFCBD5E1u : 0xFF161A22u,
-		ivLocked ? "IV 31固定" : "IV 自由", ivX + ivW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
-
-	DrawRoundedRectFill(&painter, lvX, 8, lvW, 26, 5, lvLocked ? 0xFF1B2230u : 0xFFF6C038u);
-	DrawRoundedRectBorder(&painter, lvX, 8, lvW, 26, 5, lvLocked ? 0xFF5A677Du : 0xFFC57B00u, 1);
-	DrawLabelBoldFit(ext, &painter, 7, 5, lvW - 6, lvLocked ? 0xFFCBD5E1u : 0xFF161A22u,
-		lvLocked ? "Lv 50固定" : "Lv 自由", lvX + lvW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(&painter, modeX, 7, modeW, 26, 5, 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, modeX, 7, modeW, 26, 5, 0xFF4AD4A6u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, modeW - 6, 0xFFE2E8F0u,
+		isChampions ? "能力Pt(0-32)" : "バニラEV",
+		modeX + modeW / 2, 20, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	if (hasBalPills) {
-		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 560, 12, 18, 82, true, 1.0f);
+		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 558, 11, 18, 120, true, 1.0f);
+	} else {
+		DrawRoundedRectFill(&painter, ivX, 7, ivW, 26, 5, ivLocked ? 0xFF1B2230u : 0xFFF6C038u);
+		DrawRoundedRectBorder(&painter, ivX, 7, ivW, 26, 5, ivLocked ? 0xFF5A677Du : 0xFFC57B00u, 1);
+		DrawLabelBoldFit(ext, &painter, 7, 5, ivW - 4, ivLocked ? 0xFFCBD5E1u : 0xFF161A22u,
+			ivLocked ? "IV固定" : "IV自由", ivX + ivW / 2, 20, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		DrawRoundedRectFill(&painter, lvX, 7, lvW, 26, 5, lvLocked ? 0xFF1B2230u : 0xFFF6C038u);
+		DrawRoundedRectBorder(&painter, lvX, 7, lvW, 26, 5, lvLocked ? 0xFF5A677Du : 0xFFC57B00u, 1);
+		DrawLabelBoldFit(ext, &painter, 7, 5, lvW - 4, lvLocked ? 0xFFCBD5E1u : 0xFF161A22u,
+			lvLocked ? "Lv50" : "Lv自由", lvX + lvW / 2, 20, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
-	DrawEditorBpPill(ext, &painter, 564, 8, 146, 26,
+	DrawEditorBpPill(ext, &painter, 562, 7, 148, 26,
 		pkt->pendingBpCost, pkt->playerBp, pkt->draftDirty, pkt->editFreeFlag, pkt->dirtyScopeMask);
 
 	/* =====================================================================
@@ -10625,7 +10648,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 					DrawLabelBoldFit(ext, &painter, 10, 7, 250,
 						focused ? 0xFFF06824u : (pkt->heldItem != 0 ? 0xFF161A22u : 0xFF64748Bu),
 						itName, 692, ry + 16, mALIGN_RIGHT | mALIGN_VCENTER);
-					DrawUiChipGuide(&painter, "[A/左右/ZL] 所持品一覧から選択  [X] 外す", 334, ry + 38, 692, 0xFF475569u, 7, mALIGN_LEFT, NULL, NULL);
+					DrawUiChipGuide(&painter, "[A/左右/SEL] どうぐ画面を開く  [Y] 外す", 334, ry + 38, 692, 0xFF475569u, 7, mALIGN_LEFT, NULL, NULL);
 				}
 			}
 		} else {
@@ -10672,7 +10695,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 						DrawLabelBold(ext, &painter, 9, focused ? 0xFFF06824u : 0xFF64748Bu, "◀", 574, ry + titleY, mALIGN_RIGHT | mALIGN_VCENTER);
 						DrawEditorTypeCapsule(ext, &painter, ext->canvas, 582, ry + pillY, 86, teraIdx);
 						DrawLabelBold(ext, &painter, 9, focused ? 0xFFF06824u : 0xFF64748Bu, "▶", 674, ry + titleY, mALIGN_LEFT | mALIGN_VCENTER);
-						DrawLabel(&painter, 7, 0xFF64748Bu, "標準18タイプから選択（Xで基本タイプへ戻す）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
+						DrawLabel(&painter, 7, 0xFF64748Bu, "標準18タイプから選択（Yで基本タイプへ戻す）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
 					}
 				} else if (r == 1) {
 					bool dMax = (pkt->dynamaxLevel >= 10u);
@@ -10684,7 +10707,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 					DrawRoundedRectFill(&painter, 610, ry + pillY, 80, 22, 4, dMax ? 0xFFF6C038u : 0xFFE2E8F0u);
 					DrawRoundedRectBorder(&painter, 610, ry + pillY, 80, 22, 4, dMax ? 0xFFC57B00u : 0xFF94A3B8u, 1);
 					DrawLabelBold(ext, &painter, 7, dMax ? 0xFF161A22u : 0xFF64748Bu, "10 (MAX)", 650, ry + pillY + 11, mALIGN_HCENTER | mALIGN_VCENTER);
-					DrawLabel(&painter, 7, 0xFF64748Bu, "0 または 10 の2値切替（X/START でも即切替）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF64748Bu, "0 または 10 の2値切替（A/Y でも即切替）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
 				} else if (r == 2) {
 					bool gMax = (pkt->gmaxFactor != 0);
 					DrawGimmickIconSprite(ext, &painter, ext->canvas, 4u, 332, ry + iconY);
@@ -10704,7 +10727,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 					char frBuf[24];
 					snprintf(frBuf, sizeof(frBuf), "◀ %u / 255 ▶", (unsigned) pkt->friendship);
 					DrawLabelBold(ext, &painter, 8, focused ? 0xFFF06824u : 0xFF161A22u, frBuf, 692, ry + titleY, mALIGN_RIGHT | mALIGN_VCENTER);
-					DrawLabel(&painter, 7, 0xFF64748Bu, "おんがえし(255) / やつあたり(0) 対応（Xで 0↔255）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF64748Bu, "おんがえし(255) / やつあたり(0) 対応（A/Yで 0↔255）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
 				} else {
 					unsigned capIdx = (unsigned) (pkt->species - 1015u);
 					const char* capName = (capIdx < 8u) ? sCapPikachuNames[capIdx] : sCapPikachuNames[0];
@@ -10712,7 +10735,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 					snprintf(capBuf, sizeof(capBuf), "◀ %s ▶", capName);
 					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, "キャップ変更", 334, ry + titleY, mALIGN_LEFT | mALIGN_VCENTER);
 					DrawLabelBoldFit(ext, &painter, 9, 7, 236, focused ? 0xFFF06824u : 0xFF161A22u, capBuf, 692, ry + titleY, mALIGN_RIGHT | mALIGN_VCENTER);
-					DrawLabel(&painter, 7, 0xFF64748Bu, "サトシのキャップ8種をいつでも無料切替（Xでオリジナルへ）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
+					DrawLabel(&painter, 7, 0xFF64748Bu, "サトシのキャップ8種をいつでも無料切替（Yでオリジナルへ）", 334, ry + subY, mALIGN_LEFT | mALIGN_VCENTER);
 				}
 			}
 		}
@@ -10725,15 +10748,13 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectBorder(&painter, 320, 410, 382, 26, 4, isWarn ? 0xFFD97706u : 0xFF1E9E76u, 1);
 		DrawLabelBoldFit(ext, &painter, 8, 6, 364, isWarn ? 0xFF6B3E00u : 0xFF0E5A42u, (const char*) pkt->statusUtf8, 330, 423, mALIGN_LEFT | mALIGN_VCENTER);
 	} else {
-		const char* hint = inItemPicker
-			? "[X] 分類切替  [L/R] ページ送り  [A] 装備決定"
-			: ((activeTab == POKE_STATUS_TAB_EV)
-				? "[A] 0/最大即切替  [X] 32/32/2 プリセット  [SEL] クリア"
-				: ((activeTab == POKE_STATUS_TAB_IV_LV)
-					? "固定モード解除はオプション画面の CUSTOM タブから切替可能"
-					: ((activeTab == POKE_STATUS_TAB_TRAITS)
-						? "[ZL] どのタブからでももちもの選択  [ZR] 技編集へ切替"
-						: "[X] ダイマックス 0/10・なつき度 0↔255 即切替")));
+		const char* hint = (activeTab == POKE_STATUS_TAB_EV)
+			? "[A] 0/最大即切替  [Y] 32/32/2 振分・クリア  [SEL] どうぐ"
+			: ((activeTab == POKE_STATUS_TAB_IV_LV)
+				? "[Y] 6V/Lv50適用  [A] 0↔31切替  [SEL] どうぐ画面へ"
+				: ((activeTab == POKE_STATUS_TAB_TRAITS)
+					? "[SEL] どのタブからでも道具画面へ  [ZR] 技編集へ切替"
+					: "[Y] ダイマックス 0/10・なつき度 0↔255 即切替"));
 		DrawRoundedRectFill(&painter, 320, 410, 382, 26, 4, 0xFF1B2230u);
 		DrawRoundedRectBorder(&painter, 320, 410, 382, 26, 4, 0xFF1E9E76u, 1);
 		if (hint[0] == '[') {
@@ -10743,20 +10764,18 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 		}
 	}
 
-	/* Unified High-Contrast Controller Button-Chip Footer (y=454..480) */
-	const char* footer = inItemPicker
-		? "[十字]選択 [L/R]ページ [X]分類 [SEL]外す [A]決定 [B/ZL]戻る"
-		: ((activeTab == POKE_STATUS_TAB_EV)
-			? (pkt->draftDirty ? "[L/R]タブ [十字]調整 [A]最大/0 [X]振分 [Y]個体 [ZL]道具 [ZR]技 [START]図鑑 [B]確定/破棄"
-			                   : "[L/R]タブ [十字]調整 [A]最大/0 [X]振分 [Y]個体 [ZL]道具 [ZR]技 [START]図鑑 [B]終了")
-			: ((activeTab == POKE_STATUS_TAB_IV_LV)
-				? (pkt->draftDirty ? "[L/R]タブ [十字]調整 [X]6V/Lv50 [A]0↔31 [Y]個体 [ZL]道具 [ZR]技 [START]図鑑 [B]確定/破棄"
-				                   : "[L/R]タブ [十字]調整 [X]6V/Lv50 [A]0↔31 [Y]個体 [ZL]道具 [ZR]技 [START]図鑑 [B]終了")
-				: ((activeTab == POKE_STATUS_TAB_TRAITS)
-					? (pkt->draftDirty ? "[L/R]タブ [十字/A]変更 [X]既定 [Y]個体 [ZL]道具 [ZR]技 [START]図鑑 [B]確定/破棄"
-					                   : "[L/R]タブ [十字/A]変更 [X]既定 [Y]個体 [ZL]道具 [ZR]技 [START]図鑑 [B]終了")
-					: (pkt->draftDirty ? "[L/R]タブ [十字]変更 [X]0↔10/255 [Y]個体 [ZL]道具 [ZR]技 [START]図鑑 [B]確定/破棄"
-					                   : "[L/R]タブ [十字]変更 [X]0↔10/255 [Y]個体 [ZL]道具 [ZR]技 [START]図鑑 [B]終了"))));
+	/* Unified High-Contrast Controller Button-Chip Footer (Option 3, y=454..480) */
+	const char* footer = (activeTab == POKE_STATUS_TAB_EV)
+		? (pkt->draftDirty ? "[L/R]タブ [十字]調整 [A]最大/0 [Y]振分 [X]つよさ [ZR]技 [SEL]道具 [START]図鑑 [B]確定"
+		                   : "[L/R]タブ [十字]調整 [A]最大/0 [Y]振分 [X]つよさ [ZR]技 [SEL]道具 [START]図鑑 [B]終了")
+		: ((activeTab == POKE_STATUS_TAB_IV_LV)
+			? (pkt->draftDirty ? "[L/R]タブ [十字]調整 [Y]6V/Lv50 [A]0↔31 [X]つよさ [ZR]技 [SEL]道具 [START]図鑑 [B]確定"
+			                   : "[L/R]タブ [十字]調整 [Y]6V/Lv50 [A]0↔31 [X]つよさ [ZR]技 [SEL]道具 [START]図鑑 [B]終了")
+			: ((activeTab == POKE_STATUS_TAB_TRAITS)
+				? (pkt->draftDirty ? "[L/R]タブ [十字/A]変更 [Y]既定 [X]つよさ [ZR]技 [SEL]道具 [START]図鑑 [B]確定"
+				                   : "[L/R]タブ [十字/A]変更 [Y]既定 [X]つよさ [ZR]技 [SEL]道具 [START]図鑑 [B]終了")
+				: (pkt->draftDirty ? "[L/R]タブ [十字]変更 [Y]既定/切替 [X]つよさ [ZR]技 [SEL]道具 [START]図鑑 [B]確定"
+				                   : "[L/R]タブ [十字]変更 [Y]既定/切替 [X]つよさ [ZR]技 [SEL]道具 [START]図鑑 [B]終了")));
 	DrawUiChipGuide(&painter, footer, 12, 467, 708, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
 
 	if (pkt->billingDialog != 0) {
@@ -11477,49 +11496,48 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 		&& (((pkt->disallowedBonusMask & (1u << pkt->slotCursor)) != 0u)
 			|| ((pkt->moveSlots[pkt->slotCursor].flags & POKE_MOVE_SLOT_FLAG_DISALLOWED_BONUS) != 0u));
 
-	/* Shared Stadium Data Lab Backdrop, Header, Left/Right Chassis, & Footer */
-	DrawEditorStadiumFrame(ext, &painter, ext->canvas, POKE_UI_EMBLEM_MOVES, "わざ編集");
+	/* Shared Stadium Data Lab Backdrop, Permanent Option 3 3-Tab Strip, Chassis, & Footer */
+	DrawEditorStadiumFrame(ext, &painter, ext->canvas, POKE_UI_EMBLEM_MOVES, NULL);
+	DrawTrainingTopTabStrip(&painter, 1u);
 
-	/* Target Container, Focus Pane & Pool Pills (compact layout when BAL/BONUS pills are active). */
+	/* Target Container, Focus Pane & Pool Pills (fits cleanly beside 3-tab strip + BP pill). */
 	char targetPill[48];
 	if (pkt->sourceKind == POKE_STATUS_SOURCE_BOX) {
-		snprintf(targetPill, sizeof(targetPill), "B%02u-%02u (%u/%u体)",
-			(unsigned) pkt->sourceBoxId + 1u, (unsigned) pkt->sourceSlot + 1u,
-			(unsigned) pkt->targetOrdinal, (unsigned) pkt->targetTotal);
+		snprintf(targetPill, sizeof(targetPill), "B%02u-%02u",
+			(unsigned) pkt->sourceBoxId + 1u, (unsigned) pkt->sourceSlot + 1u);
 	} else {
-		snprintf(targetPill, sizeof(targetPill), "手持ち 枠%u (%u/%u体)",
-			(unsigned) pkt->sourceSlot + 1u,
-			(unsigned) pkt->targetOrdinal, (unsigned) pkt->targetTotal);
+		snprintf(targetPill, sizeof(targetPill), "手持ち 枠%u",
+			(unsigned) pkt->sourceSlot + 1u);
 	}
-	int tgtX = hasBalPills ? 124 : 134;
-	int tgtW = hasBalPills ? 130 : 170;
-	int paneX = hasBalPills ? 258 : 308;
-	int paneW = hasBalPills ? 134 : 150;
-	int poolX = hasBalPills ? 396 : 462;
-	int poolW = hasBalPills ? 78 : 98;
+	int tgtX = 280;
+	int tgtW = hasBalPills ? 72 : 82;
+	int paneX = tgtX + tgtW + 4;
+	int paneW = hasBalPills ? 92 : 114;
+	int poolX = paneX + paneW + 4;
+	int poolW = 72;
 
-	DrawRoundedRectFill(&painter, tgtX, 8, tgtW, 26, 5, 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, tgtX, 8, tgtW, 26, 5, 0xFF1E9E76u, 1);
-	DrawLabelBoldFit(ext, &painter, 8, 6, tgtW - 8, 0xFFEAF7EEu, targetPill, tgtX + tgtW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(&painter, tgtX, 7, tgtW, 26, 5, 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, tgtX, 7, tgtW, 26, 5, 0xFF1E9E76u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, tgtW - 6, 0xFFEAF7EEu, targetPill, tgtX + tgtW / 2, 20, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	DrawRoundedRectFill(&painter, paneX, 8, paneW, 26, 5, inCandidates ? 0xFFF6C038u : 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, paneX, 8, paneW, 26, 5, inCandidates ? 0xFFC57B00u : 0xFF4AD4A6u, 1);
-	DrawLabelBoldFit(ext, &painter, 7, 5, paneW - 8, inCandidates ? 0xFF161A22u : 0xFFEAF7EEu,
-		inCandidates ? "操作中: 候補技リスト" : "操作中: 覚えている技",
-		paneX + paneW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
-
-	char poolPill[32];
-	snprintf(poolPill, sizeof(poolPill), "候補 %u 技", (unsigned) pkt->allCandidateTotal);
-	DrawRoundedRectFill(&painter, poolX, 8, poolW, 26, 5, 0xFF1B2230u);
-	DrawRoundedRectBorder(&painter, poolX, 8, poolW, 26, 5, 0xFF4AD4A6u, 1);
-	DrawLabelBoldFit(ext, &painter, 7, 5, poolW - 8, 0xFFE2E8F0u, poolPill, poolX + poolW / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawRoundedRectFill(&painter, paneX, 7, paneW, 26, 5, inCandidates ? 0xFFF6C038u : 0xFF1B2230u);
+	DrawRoundedRectBorder(&painter, paneX, 7, paneW, 26, 5, inCandidates ? 0xFFC57B00u : 0xFF4AD4A6u, 1);
+	DrawLabelBoldFit(ext, &painter, 7, 5, paneW - 6, inCandidates ? 0xFF161A22u : 0xFFEAF7EEu,
+		inCandidates ? "候補技リスト" : "覚えている技",
+		paneX + paneW / 2, 20, mALIGN_HCENTER | mALIGN_VCENTER);
 
 	if (hasBalPills) {
-		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 560, 12, 18, 82, true, 1.0f);
+		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 558, 11, 18, 108, true, 1.0f);
+	} else {
+		char poolPill[32];
+		snprintf(poolPill, sizeof(poolPill), "候補 %u 技", (unsigned) pkt->allCandidateTotal);
+		DrawRoundedRectFill(&painter, poolX, 7, poolW, 26, 5, 0xFF1B2230u);
+		DrawRoundedRectBorder(&painter, poolX, 7, poolW, 26, 5, 0xFF4AD4A6u, 1);
+		DrawLabelBoldFit(ext, &painter, 7, 5, poolW - 6, 0xFFE2E8F0u, poolPill, poolX + poolW / 2, 20, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
-	/* Live BP Cost / Balance Pill (x=564..710) */
-	DrawEditorBpPill(ext, &painter, 564, 8, 146, 26,
+	/* Live BP Cost / Balance Pill (x=562..710) */
+	DrawEditorBpPill(ext, &painter, 562, 7, 148, 26,
 		pkt->pendingBpCost, pkt->playerBp, pkt->draftDirty, pkt->editFreeFlag, pkt->dirtyScopeMask);
 
 	/* =====================================================================
@@ -11796,34 +11814,34 @@ static void RenderMoveEditorOverlay(struct GBAPoketopiaExt* ext) {
 	} else {
 		const bool championsModeOn = ((pkt->balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u);
 		const char* hint = inCandidates
-			? "[X] わざ詳細  [L/R] 分類  [Y] 並替  [SEL] 一致  [A] 決定(先頭で忘却)"
+			? "[X] わざ詳細  [L/R] 分類  [Y] 並替  [SEL] どうぐ  [A] 決定(先頭で忘却)"
 			: (championsModeOn
-				? "[A] 候補から変更/忘却  [X] わざ詳細  [Y] 技の順番入替"
-				: "[A] 候補から変更/忘却  [X] わざ詳細  [START] PP最大  [SEL] 全PP最大");
+				? "[A] 候補から変更/忘却  [X] わざ詳細  [Y] 技入替  [SEL] どうぐ"
+				: "[A] 候補から変更/忘却  [X] わざ詳細  [左] PP最大  [SEL] どうぐ");
 		DrawRoundedRectFill(&painter, 318, 410, 384, 26, 4, 0xFF1B2230u);
 		DrawRoundedRectBorder(&painter, 318, 410, 384, 26, 4, 0xFF1E9E76u, 1);
 		DrawUiChipGuide(&painter, hint, 326, 423, 696, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
 	}
 
-	/* Unified High-Contrast Controller Button-Chip Footer (y=454..480) */
+	/* Unified High-Contrast Controller Button-Chip Footer (Option 3, y=454..480) */
 	const bool championsModeFooter = ((pkt->balanceModeMask & POKE_BALANCE_MASK_CHAMPIONS) != 0u);
 	const char* footer = inCandidates
-		? "[上下]移動 [左右]10件 [X]詳細 [L/R]分類 [Y]並替 [SEL]一致 [A]決定 [ZL]能力 [B]戻る"
+		? "[上下]移動 [左右]10件 [L/R]分類 [A]決定 [X]詳細 [Y]並替 [ZL]能力 [SEL]道具 [B]戻"
 		: ((pkt->statusUtf8[0] != 0 && hasDisallowedSlots)
 			? (focusedDisallowed
 				? (pkt->draftDirty
-					? "[A]代替技へ差し替え(追加技OFF) [X]詳細 [Y]入替 [ZL]能力 [B]確定/破棄"
-					: "[A]代替技へ差し替え(追加技OFF) [X]詳細 [Y]入替 [ZL]能力 [B]終了")
+					? "[A]代替技へ差し替え(追加技OFF) [X]詳細 [Y]入替 [ZL]能力 [SEL]道具 [B]確定"
+					: "[A]代替技へ差し替え(追加技OFF) [X]詳細 [Y]入替 [ZL]能力 [SEL]道具 [B]終了")
 				: (pkt->draftDirty
-					? "[A]赤枠の無効な追加技を差し替え [X]詳細 [Y]入替 [ZL]能力 [B]確定/破棄"
-					: "[A]赤枠の無効な追加技を差し替え [X]詳細 [Y]入替 [ZL]能力 [B]終了"))
+					? "[A]赤枠の無効な追加技を差し替え [X]詳細 [Y]入替 [ZL]能力 [SEL]道具 [B]確定"
+					: "[A]赤枠の無効な追加技を差し替え [X]詳細 [Y]入替 [ZL]能力 [SEL]道具 [B]終了"))
 			: (championsModeFooter
 				? (pkt->draftDirty
-					? "[上下]枠 [A/右]変更 [X]詳細 [Y]入替 [ZL]能力 [ZR]個体 [START]図鑑 [B]確定/破棄"
-					: "[上下]枠 [A/右]変更 [X]詳細 [Y]入替 [ZL]能力 [ZR]個体 [START]図鑑 [B]終了")
+					? "[上下]枠 [A/右]変更 [X]詳細 [Y]入替 [ZL]能力 [SEL]道具 [START]図鑑 [B]確定"
+					: "[上下]枠 [A/右]変更 [X]詳細 [Y]入替 [ZL]能力 [SEL]道具 [START]図鑑 [B]終了")
 				: (pkt->draftDirty
-					? "[上下]枠 [A/右]変更 [X]詳細 [左/SEL]PP最大 [Y]入替 [ZL]能力 [ZR]個体 [START]図鑑 [B]確定/破棄"
-					: "[上下]枠 [A/右]変更 [X]詳細 [左/SEL]PP最大 [Y]入替 [ZL]能力 [ZR]個体 [START]図鑑 [B]終了")));
+					? "[上下]枠 [A/右]変更 [X]詳細 [左]PP最大 [Y]入替 [ZL]能力 [SEL]道具 [START]図鑑 [B]確定"
+					: "[上下]枠 [A/右]変更 [X]詳細 [左]PP最大 [Y]入替 [ZL]能力 [SEL]道具 [START]図鑑 [B]終了")));
 	DrawUiChipGuide(&painter, footer, 12, 467, 708, 0xFFE2E8F0u, 7, mALIGN_LEFT, NULL, NULL);
 
 	/* Champions-style Move Detail Modal rendered above both panes when pkt->detailOpen != 0 */
@@ -17714,7 +17732,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBold(ext, &painter, 8, 0xFF165B45u, "[SELECT] 詳細確認", 617, 365, mALIGN_HCENTER | mALIGN_VCENTER);
 		DrawLabelBold(ext, &painter, 8, 0xFF161A22u, "[A] 受け取りへ進む", 617, 383, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		footerSpec = "[十字] 候補選択  [SELECT] つよさを見る  [A] 受け取る  [B] 破棄確認";
+		footerSpec = "[十字] 候補選択  [X] つよさを見る  [A] 受け取る  [B] 破棄確認";
 	} else {
 		/* DIRECT SCOUT CATALOG BROWSER */
 		static const char* const sSortLabels[POKE_SCOUT_SORT_COUNT] = {
@@ -17905,7 +17923,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 				596, 382, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 
-		footerSpec = "[上下]選択 [左右]頁 [ZL/ZR]高速 [X]ランク絞込 [Y/SEL]並替 [A]指名 [L/R]ガチャ [B]終了";
+		footerSpec = "[上下]選択 [左右]頁 [ZL/ZR]5頁 [A]指名 [X]図鑑詳細 [Y]並替 [SEL]ランク [L/R]ガチャ [B]終";
 	}
 
 	/* =====================================================================
@@ -19097,7 +19115,7 @@ static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
 		}
 	} else {
 		if ((pkt->flags & POKE_PARTY_FLAG_CAN_STATUS_HPT3) && (pkt->flags & POKE_PARTY_FLAG_CAN_MOVES_HPT4)) {
-			footer = "[A] メニュー  [B] もどる  [Y] ならびかえ  [X] つよさ  [ZL] 能力編集  [ZR] わざ編集";
+			footer = "[A]メニュー [X]つよさ [Y]並替 [ZL]能力 [ZR]技 [SEL]道具 [START]図鑑 [B]戻";
 		} else {
 			footer = "[A] メニュー  [B] もどる  [Y] ならびかえ  [X] つよさ";
 		}
@@ -20970,7 +20988,7 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 	/* Filter Summary Pill (Colorblind Fix #2: high-contrast cyan-on-navy + [ON] tag) */
 	char filtHdr[80];
 	if (!filterActive) {
-		snprintf(filtHdr, sizeof(filtHdr), "絞り込み: なし ([X]設定)");
+		snprintf(filtHdr, sizeof(filtHdr), "絞り込み: なし ([A]設定)");
 	} else {
 		char parts[64];
 		size_t pos = 0;
@@ -21409,7 +21427,7 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 
 		/* Quick Direct Training Strip (y = 388..410) */
 		DrawRoundedRectFill(&painter, 502, 388, 200, 22, 4, 0xFF161A22u);
-		DrawUiChipGuide(&painter, "[ZL]能力育成  [ZR]技編集", 506, 399, 698, 0xFFE2E8F0u, 7, mALIGN_HCENTER, NULL, NULL);
+		DrawUiChipGuide(&painter, "[ZL]能力  [ZR]技  [SEL]道具", 506, 399, 698, 0xFFE2E8F0u, 7, mALIGN_HCENTER, NULL, NULL);
 	}
 
 	/* =====================================================================
@@ -21424,22 +21442,22 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 	} else {
 		const char* hint = pkt->holdingActive
 			? "移動先へカーソルを合わせて [A] / [Y] で配置・入替（[L/R]で別BOXへ運べます・[B]で取消）"
-			: "[Y]即移動 [SELECT]送迎 [X]並替・絞込 [START]おまかせ編成・1戦試運転 [ZL/ZR]育成";
+			: "[X]つよさ [Y]移動 [ZL]能力 [ZR]技 [SEL]道具 [START]図鑑 [A]メニュー(送迎/並替/おまかせ)";
 		DrawRoundedRectFill(&painter, 12, 420, 696, 28, 4, 0xFF161A22u);
 		DrawRoundedRectBorder(&painter, 12, 420, 696, 28, 4, 0xFF334155u, 1);
 		DrawLabelBoldFit(ext, &painter, 8, 6, 676, 0xFFE2E8F0u, hint, 22, 434, mALIGN_LEFT | mALIGN_VCENTER);
 	}
 
-	/* Bottom Stadium Footer Guide Bar */
+	/* Bottom Stadium Footer Guide Bar (Option 3) */
 	DrawStadiumFooterGuide(&painter,
-		"[A]メニュー [Y]移動 [SEL]送迎 [X]並替 [START]おまかせ [ZL/ZR]育成 [B]戻る");
+		"[A]メニュー [X]つよさ [Y]移動 [ZL]能力 [ZR]技 [SEL]道具 [START]図鑑 [B]戻");
 
 	/* =====================================================================
 	 * Centered Modal Overlays (Action Menu / Sort-Filter / Release Confirm)
 	 * ===================================================================== */
 	if (pkt->modalKind == POKE_BOX_MODAL_ACTION_MENU) {
 		DrawBox(&painter, 0, 42, POKE_EXT_WIDTH, 412, 0x990C1018u, 0, 0);
-		int dx = 216, dy = 98, dw = 288, dh = 282;
+		int dx = 216, dy = 80, dw = 288, dh = 316;
 		DrawRoundedRectFill(&painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
 		DrawRoundedRectBorder(&painter, dx, dy, dw, dh, 8, 0xFFF6C038u, 2);
 		DrawBox(&painter, dx + 2, dy + 2, dw - 4, 34, 0xFF161A22u, 0, 0);
@@ -21453,23 +21471,25 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 
 		bool canRelease = (pkt->focusedFlags & POKE_BOX_FOCUS_FLAG_CAN_RELEASE) != 0;
 		const char* items[POKE_BOX_ACT_COUNT] = {
-			"いどう・いれかえ",
+			"いどう・いれかえ [Y]",
 			partyFocused ? "ボックスへ預ける" : "手持ちへ引き出す",
 			"能力・テラス育成 [ZL]",
 			"技の編集 [ZR]",
-			"図鑑を見る",
+			"もちもの変更 [SEL]",
+			"ソート・絞り込み",
+			"おまかせ編成・1戦試運転",
 			canRelease ? "にがす" : "にがす（ロック中）",
 		};
 		for (unsigned a = 0; a < POKE_BOX_ACT_COUNT; ++a) {
-			int ry = dy + 44 + (int) a * 34;
+			int ry = dy + 42 + (int) a * 30;
 			bool sel = (pkt->modalCursor == a);
 			bool isDanger = (a == POKE_BOX_ACT_RELEASE);
 			uint32_t bg = sel ? (isDanger ? (canRelease ? 0xFFE62845u : 0xFF94A3B8u) : 0xFF1E9E76u) : 0xFFFFFFFFu;
 			uint32_t bd = sel ? 0xFFF6C038u : 0xFFCBD5E1u;
 			uint32_t fg = sel ? 0xFFFFFFFFu : ((isDanger && !canRelease) ? 0xFF94A3B8u : (isDanger ? 0xFFB01C32u : 0xFF161A22u));
-			DrawRoundedRectFill(&painter, dx + 14, ry, dw - 28, 30, 5, bg);
-			DrawRoundedRectBorder(&painter, dx + 14, ry, dw - 28, 30, 5, bd, sel ? 2 : 1);
-			DrawLabelBold(ext, &painter, 9, fg, items[a], dx + 26, ry + 15, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, dx + 14, ry, dw - 28, 26, 5, bg);
+			DrawRoundedRectBorder(&painter, dx + 14, ry, dw - 28, 26, 5, bd, sel ? 2 : 1);
+			DrawLabelBold(ext, &painter, 8, fg, items[a], dx + 26, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
 		DrawBox(&painter, dx + 2, dy + dh - 26, dw - 4, 24, 0xFF222834u, 0, 0);
@@ -26304,17 +26324,7 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBoldFit(ext, &painter, 8, 6, 122, 0xFFFDE68Au, bpBuf, 642, 20, mALIGN_HCENTER | mALIGN_VCENTER);
 	} else if (isEquip) {
 		/* Option 3 Permanent 3-Tab Strip: [ZL] 能力 / [ZR] 技 / [SEL] 道具 (active) */
-		DrawRoundedRectFill(&painter, 10, 7, 88, 26, 5, 0xFF1E293Bu);
-		DrawRoundedRectBorder(&painter, 10, 7, 88, 26, 5, 0xFF475569u, 1);
-		DrawUiChipGuide(&painter, "[ZL] 能力", 14, 20, 94, 0xFFCBD5E1u, 8, mALIGN_HCENTER, NULL, NULL);
-
-		DrawRoundedRectFill(&painter, 102, 7, 74, 26, 5, 0xFF1E293Bu);
-		DrawRoundedRectBorder(&painter, 102, 7, 74, 26, 5, 0xFF475569u, 1);
-		DrawUiChipGuide(&painter, "[ZR] 技", 106, 20, 172, 0xFFCBD5E1u, 8, mALIGN_HCENTER, NULL, NULL);
-
-		DrawRoundedRectFill(&painter, 180, 7, 94, 26, 5, 0xFF1E9E76u);
-		DrawRoundedRectBorder(&painter, 180, 7, 94, 26, 5, 0xFFF6C038u, 2);
-		DrawUiChipGuide(&painter, "[SEL] 道具", 184, 20, 270, 0xFFFFFFFFu, 8, mALIGN_HCENTER, "SEL", NULL);
+		DrawTrainingTopTabStrip(&painter, 2u);
 
 		/* Target Pokemon compact pill */
 		DrawRoundedRectFill(&painter, 282, 7, 210, 26, 5, 0xFF1B2230u);
