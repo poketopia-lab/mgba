@@ -45,6 +45,7 @@ from pathlib import Path
 from PIL import Image
 
 from move_detail_gen import build_champions_move_detail_rows, build_move_detail_row
+from item_detail_gen import build_item_detail_rows
 from ai_meta_gen import generate_ai_metadata
 from ai_battle_meta_gen import generate_ai_battle_metadata
 
@@ -154,7 +155,22 @@ FORM_SUFFIX_RULES: list[tuple[str, str]] = [
 
 CUSTOM_ITEM_JA_OVERRIDES: dict[str, str] = {
     "ITEM_NONE": "なし",
+    "ITEM_BERSERK_GENE": "はかいのいでんし",
+    "ITEM_STELLAR_TERA_SHARD": "ステラテラピース",
+    "ITEM_JUBILIFE_MUFFIN": "コトブキマフィン",
+    "ITEM_REMEDY": "カンポーやく",
+    "ITEM_FINE_REMEDY": "いいカンポーやく",
+    "ITEM_SUPERB_REMEDY": "すごいカンポーやく",
+    "ITEM_AUX_EVASION": "ヨクアタラーヌ",
+    "ITEM_AUX_GUARD": "まもりのがんやく",
+    "ITEM_AUX_POWER": "せめのがんやく",
+    "ITEM_AUX_POWERGUARD": "マルチアップ",
+    "ITEM_CHOICE_DUMPLING": "こだわりちまき",
+    "ITEM_SWAP_SNACK": "あべこべやき",
+    "ITEM_TWICE_SPICED_RADISH": "にばいづけ",
+    "ITEM_POKESHI_DOLL": "ポケモンこけし",
     "ITEM_FIELD_KIT": "フィールドキット",
+    "ITEM_OMNI_RING": "オムニリング",
     "ITEM_LEGEND_PLATE": "レジェンドプレート",
 }
 
@@ -598,9 +614,21 @@ def parse_field_int(block: str, field: str, env: dict[str, int] | None = None) -
 
 
 def parse_field_str(block: str, field: str) -> str:
+    """Extract a C string literal from a preprocessed struct field initializer.
+
+    Supports direct `__STR__(...)`, `COMPOUND_STRING_SIZE_LIMIT()` sizeof ternary
+    wrappers (used by `ITEM_NAME()`), and plain quoted C string literals.
+    """
     m = re.search(rf"\.{field}\s*=\s*__STR__\(((?:[^()]|\([^()]*\))*)\)", block)
     if m:
         return extract_c_string(m.group(1))
+    # ITEM_NAME() expands via COMPOUND_STRING_SIZE_LIMIT() into a sizeof ternary wrapping __STR__().
+    m_sz = re.search(
+        rf"\.{field}\s*=\s*\(\s*\(\s*sizeof\s*\(\s*__STR__\(((?:[^()]|\([^()]*\))*)\)",
+        block,
+    )
+    if m_sz:
+        return extract_c_string(m_sz.group(1))
     m2 = re.search(rf"\.{field}\s*=\s*\"((?:[^\"\\]|\\.)*)\"", block)
     if m2:
         return extract_c_string(f'"{m2.group(1)}"')
@@ -1187,6 +1215,8 @@ def main() -> int:
     print("[6/6] Writing UTF-8 TSV Japanese name tables & AI selection metadata...", flush=True)
     write_tsv(out_dir / "names_species.tsv", species_names_out)
     write_tsv(out_dir / "names_items.tsv", item_names_out)
+    item_detail_out = build_item_detail_rows(emerald, item_ids, species_ids, species_names_out)
+    write_multi_tsv(out_dir / "items_detail.tsv", item_detail_out)
     write_tsv(out_dir / "names_abilities.tsv", ability_names_out)
     ability_sym_rows = write_ability_symbols_tsv(out_dir / "abilities_symbols.tsv", ability_ids)
     write_tsv(out_dir / "names_moves.tsv", move_names_out)
@@ -1242,7 +1272,7 @@ def main() -> int:
     print(
         f"DONE -> {out_dir}\n"
         f"  species:   {len(species_names_out)} names, {icons_ok} icons (32x32), {fronts_ok} fronts (64x64)\n"
-        f"  items:     {len(item_names_out)} names, {items_ok} icons (24x24)\n"
+        f"  items:     {len(item_names_out)} names, {len(item_detail_out)} details, {items_ok} icons (24x24)\n"
         f"  balls:     {balls_ok} sprites (16x16)\n"
         f"  abilities: {len(ability_names_out)} names, {abdesc_rows} descs, {ability_sym_rows} symbols\n"
         f"  moves:     {len(move_names_out)} names, {len(champions_move_detail_out)} champions detail overrides\n"

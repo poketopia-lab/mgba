@@ -234,6 +234,26 @@ struct PoketopiaMoveDetailTable {
 	size_t capacity;
 };
 
+/* Concrete Japanese held-item detail loaded from items_detail.tsv. */
+struct PoketopiaItemDetailEntry {
+	char* vanillaDesc;  /* Vanilla battle description (UTF-8) */
+	char* balanceDesc;  /* Effective description when POKE_BALANCE_MASK_ITEMS is ON, or NULL */
+	char* balanceDiff;  /* Short Balance Mode delta summary, or NULL */
+	uint8_t valid;      /* 1 = populated from items_detail.tsv */
+};
+
+struct PoketopiaItemDetailTable {
+	struct PoketopiaItemDetailEntry* entries;
+	size_t capacity;
+};
+
+struct PoketopiaItemDetailResolved {
+	const char* effectiveDesc;
+	const char* vanillaDesc;
+	const char* balanceDiff;
+	bool balanceModified;
+};
+
 /* Quest Japanese catalog loaded from quests_ja.tsv (single source of truth). */
 #define POKE_QUEST_META_CAPACITY 128u
 struct PoketopiaQuestMeta {
@@ -311,6 +331,7 @@ struct PoketopiaAssetStore {
 	struct PoketopiaMoveOverrideMeta balanceMoveMeta[POKE_MOVE_META_CAPACITY];
 	struct PoketopiaMoveDetailTable moveDetails;
 	struct PoketopiaMoveDetailTable championsMoveDetails;
+	struct PoketopiaItemDetailTable itemDetails;
 	struct PoketopiaQuestMeta questMeta[POKE_QUEST_META_CAPACITY];
 	struct PoketopiaSpeciesRank speciesRank[POKE_SPECIES_RANK_CAPACITY];
 	bool speciesRankLoaded;
@@ -365,6 +386,7 @@ static const struct IdNameEntry sItemNamesFallback[] = {
 	{ 503, "とつげきチョッキ" },
 	{ 523, "オボンのみ" },
 	{ 759, "クリアチャーム" },
+	{ 798, "はかいのいでんし" },
 	{ 874, "フィールドキット" },
 	{ 876, "レジェンドプレート" },
 };
@@ -1049,6 +1071,166 @@ static void LoadMoveDetailTsvFile(
 	fclose(f);
 }
 
+/*
+ * Releases all heap-owned strings and the entry array of a PoketopiaItemDetailTable.
+ *
+ * Params:
+ *   table - Destination item-detail table to release (safe on NULL or empty).
+ * Postconditions:
+ *   table->entries == NULL and table->capacity == 0.
+ */
+static void FreeItemDetailTable(struct PoketopiaItemDetailTable* table) {
+	if (!table || !table->entries) {
+		return;
+	}
+	for (size_t i = 0; i < table->capacity; ++i) {
+		free(table->entries[i].vanillaDesc);
+		free(table->entries[i].balanceDesc);
+		free(table->entries[i].balanceDiff);
+	}
+	free(table->entries);
+	table->entries = NULL;
+	table->capacity = 0;
+}
+
+/*
+ * Loads the 4-column held-item detail TSV
+ * ("<id>\t<vanilla_desc_ja>\t<balance_desc_ja>\t<balance_diff_ja>")
+ * from store->assetsDir/<filename> into `table`.
+ *
+ * Params:
+ *   store    - Asset store providing assetsDir.
+ *   filename - TSV basename (expected "items_detail.tsv").
+ *   table    - Destination PoketopiaItemDetailTable.
+ * Preconditions:
+ *   store->assetsDir is initialized.
+ * Postconditions:
+ *   Populates valid entries indexed by compiled enum Item ID; missing files
+ *   leave `table` empty so UI callers degrade cleanly to fallback text.
+ */
+static void LoadItemDetailTsvFile(
+	struct PoketopiaAssetStore* store,
+	const char* filename,
+	struct PoketopiaItemDetailTable* table) {
+	// Reject missing context or filenames before constructing filesystem paths.
+	if (!store || !store->assetsDir[0] || !filename || !table) {
+		return;
+	}
+	char path[640];
+	snprintf(path, sizeof(path), "%s/%s", store->assetsDir, filename);
+	FILE* f = fopen(path, "r");
+	// Absent TSV is non-fatal (degrades gracefully to fallback string in UI).
+	if (!f) {
+		return;
+	}
+
+	char line[1024];
+	while (fgets(line, sizeof(line), f)) {
+		char* tab1 = strchr(line, '\t');
+		if (!tab1) {
+			continue;
+		}
+		char* tab2 = strchr(tab1 + 1, '\t');
+		char* tab3 = tab2 ? strchr(tab2 + 1, '\t') : NULL;
+		*tab1 = '\0';
+		if (tab2) {
+			*tab2 = '\0';
+		}
+		if (tab3) {
+			*tab3 = '\0';
+		}
+
+		unsigned long id = strtoul(line, NULL, 10);
+		// Guard against corrupt or absurdly large IDs before allocating array slots.
+		if (id == 0ul || id >= 2048ul) {
+			continue;
+		}
+
+		char* vanStr = tab1 + 1;
+		size_t vanLen = strlen(vanStr);
+		while (vanLen > 0 && (vanStr[vanLen - 1] == '\n' || vanStr[vanLen - 1] == '\r')) {
+			vanStr[--vanLen] = '\0';
+		}
+		char* balStr = tab2 ? (tab2 + 1) : NULL;
+		size_t balLen = balStr ? strlen(balStr) : 0u;
+		while (balLen > 0 && (balStr[balLen - 1] == '\n' || balStr[balLen - 1] == '\r')) {
+			balStr[--balLen] = '\0';
+		}
+		char* diffStr = tab3 ? (tab3 + 1) : NULL;
+		size_t diffLen = diffStr ? strlen(diffStr) : 0u;
+		while (diffLen > 0 && (diffStr[diffLen - 1] == '\n' || diffStr[diffLen - 1] == '\r')) {
+			diffStr[--diffLen] = '\0';
+		}
+		if (vanLen == 0u) {
+			continue;
+		}
+
+		if (id >= table->capacity) {
+			size_t newCap = table->capacity ? table->capacity : 1024u;
+			while (newCap <= id) {
+				newCap *= 2u;
+			}
+			struct PoketopiaItemDetailEntry* grown = realloc(table->entries, newCap * sizeof(*grown));
+			if (!grown) {
+				break;
+			}
+			memset(grown + table->capacity, 0, (newCap - table->capacity) * sizeof(*grown));
+			table->entries = grown;
+			table->capacity = newCap;
+		}
+
+		struct PoketopiaItemDetailEntry* ent = &table->entries[id];
+		free(ent->vanillaDesc);
+		free(ent->balanceDesc);
+		free(ent->balanceDiff);
+		ent->vanillaDesc = DupStringLen(vanStr, vanLen);
+		ent->balanceDesc = DupStringLen(balStr, balLen);
+		ent->balanceDiff = DupStringLen(diffStr, diffLen);
+		ent->valid = (ent->vanillaDesc != NULL) ? 1u : 0u;
+	}
+	fclose(f);
+}
+
+/*
+ * Resolves the effective Japanese held-item description and Balance Mode delta
+ * for `itemId` under `balanceModeMask`.
+ *
+ * Params:
+ *   store           - Loaded PoketopiaAssetStore (may be NULL).
+ *   itemId          - Compiled enum Item ID (0 = ITEM_NONE).
+ *   balanceModeMask - Active POKE_BALANCE_MASK_* bitmask from ROM packet.
+ *   out             - Destination resolved detail struct.
+ * Returns:
+ *   true if a valid description was found; false otherwise (out is zeroed).
+ */
+static bool ResolveItemDetailWithMode(
+	const struct PoketopiaAssetStore* store,
+	uint16_t itemId,
+	uint8_t balanceModeMask,
+	struct PoketopiaItemDetailResolved* out) {
+	if (!out) {
+		return false;
+	}
+	memset(out, 0, sizeof(*out));
+	if (!store || itemId == 0u || itemId >= store->itemDetails.capacity) {
+		return false;
+	}
+	const struct PoketopiaItemDetailEntry* ent = &store->itemDetails.entries[itemId];
+	if (!ent->valid || !ent->vanillaDesc || !ent->vanillaDesc[0]) {
+		return false;
+	}
+
+	out->vanillaDesc = ent->vanillaDesc;
+	out->effectiveDesc = ent->vanillaDesc;
+	if ((balanceModeMask & POKE_BALANCE_MASK_ITEMS) != 0u
+	 && ent->balanceDesc && ent->balanceDesc[0]) {
+		out->effectiveDesc = ent->balanceDesc;
+		out->balanceDiff = ent->balanceDiff;
+		out->balanceModified = true;
+	}
+	return true;
+}
+
 static void FreeQuestMetaTable(struct PoketopiaAssetStore* store) {
 	if (!store) {
 		return;
@@ -1406,6 +1588,7 @@ static void EnsureAssetsLoaded(struct GBAPoketopiaExt* ext) {
 		LoadMoveOverrideMetaTsv(store, "balance_moves.tsv", store->balanceMoveMeta);
 		LoadMoveDetailTsvFile(store, "moves_detail.tsv", &store->moveDetails);
 		LoadMoveDetailTsvFile(store, "champions_moves_detail.tsv", &store->championsMoveDetails);
+		LoadItemDetailTsvFile(store, "items_detail.tsv", &store->itemDetails);
 		LoadQuestMetaTsv(store);
 		LoadBattleStringsTsv(store);
 		LoadSpeciesRankTsv(store);
@@ -1424,6 +1607,7 @@ static void DestroyAssets(struct GBAPoketopiaExt* ext) {
 	FreeNameTable(&store->moveNames);
 	FreeMoveDetailTable(&store->moveDetails);
 	FreeMoveDetailTable(&store->championsMoveDetails);
+	FreeItemDetailTable(&store->itemDetails);
 	FreeQuestMetaTable(store);
 	FreeBattleStringsTable(store);
 	for (size_t i = 0; i < POKE_SPRITE_CACHE_SIZE; ++i) {
@@ -22177,49 +22361,66 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 			}
 		}
 
-		/* Held Item Card (x=256..472, y=148..216) */
-		DrawBox(&painter, 256, 148, 216, 68, 0xFFF8FAFCu, 0xFF2A3346u, 2);
-		DrawBox(&painter, 258, 150, 212, 22, 0xFF1E293Bu, 0, 0);
-		DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "もちもの", 268, 161, mALIGN_LEFT | mALIGN_VCENTER);
+		/* Held Item Card with Japanese Battle Effect (x=256..504, y=148..216) */
+		struct PoketopiaItemDetailResolved itemDet;
+		bool hasItemDet = ResolveItemDetailWithMode(store, pkt->heldItem, pkt->balanceModeMask, &itemDet);
+		DrawBox(&painter, 256, 148, 248, 68, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+		DrawBox(&painter, 258, 150, 244, 18, 0xFF1E293Bu, 0, 0);
+		DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "もちもの", 266, 159, mALIGN_LEFT | mALIGN_VCENTER);
+		if (hasItemDet && itemDet.balanceModified) {
+			DrawRoundedRectFill(&painter, 434, 152, 64, 14, 3, 0xFF0284C7u);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "バランス調整", 466, 159, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
 		if (pkt->heldItem != 0u) {
 			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, pkt->heldItem);
 			if (itemImg) {
-				CompositeImageScaledAlpha(ext->canvas, itemImg, 264, 181, 24, 24, 1.0f);
+				CompositeImageScaledAlpha(ext->canvas, itemImg, 263, 171, 16, 16, 1.0f);
 			}
 			char itBuf[32];
 			const char* itName = LookupName(itTable, sItemNamesFallback,
 				sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
 				pkt->heldItem, itBuf, sizeof(itBuf), "ITEM");
-			DrawLabelBoldFit(ext, &painter, 9, 7, 170, 0xFF161A22u, itName, 294, 193, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 9, 7, 214, 0xFF161A22u, itName, 283, 179, mALIGN_LEFT | mALIGN_VCENTER);
+
+			const char* itDesc = (hasItemDet && itemDet.effectiveDesc)
+				? itemDet.effectiveDesc
+				: "この道具の対戦効果説明データがありません。";
+			struct DetailLayoutLine itLines[3];
+			int itLineCnt = 0;
+			AppendWrappedDetailLines(&painter, 6, itDesc, 232,
+				DETAIL_LINE_PRIMARY, DETAIL_LINE_PRIMARY, itLines, &itLineCnt, 2);
+			for (int li = 0; li < itLineCnt; ++li) {
+				DrawLabel(&painter, 6, 0xFF334155u, itLines[li].text, 264, 195 + li * 12, mALIGN_LEFT | mALIGN_VCENTER);
+			}
 		} else {
 			DrawLabel(&painter, 9, 0xFF64748Bu, "なし", 270, 193, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
-		/* Mint-Aware Effective Nature Card (x=480..708, y=148..216) */
-		DrawBox(&painter, 480, 148, 228, 68, 0xFFF8FAFCu, 0xFF2A3346u, 2);
-		DrawBox(&painter, 482, 150, 224, 22, 0xFF1E293Bu, 0, 0);
-		DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "せいかく（実効補正）", 492, 161, mALIGN_LEFT | mALIGN_VCENTER);
+		/* Mint-Aware Effective Nature Card (x=512..708, y=148..216) */
+		DrawBox(&painter, 512, 148, 196, 68, 0xFFF8FAFCu, 0xFF2A3346u, 2);
+		DrawBox(&painter, 514, 150, 192, 18, 0xFF1E293Bu, 0, 0);
+		DrawLabelBold(ext, &painter, 7, 0xFFE2E8F0u, "せいかく", 522, 159, mALIGN_LEFT | mALIGN_VCENTER);
 		if (isMinted) {
-			DrawRoundedRectFill(&painter, 636, 153, 66, 16, 3, 0xFF1E9E76u);
-			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "ミント適用", 669, 161, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, 644, 152, 58, 14, 3, 0xFF1E9E76u);
+			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "ミント適用", 673, 159, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
-		DrawLabelBold(ext, &painter, 10, 0xFF161A22u, natVis->name, 492, 188, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 10, 8, 76, 0xFF161A22u, natVis->name, 520, 185, mALIGN_LEFT | mALIGN_VCENTER);
 		static const char* const sStatShort[6] = { "HP", "攻撃", "防御", "特攻", "特防", "素早" };
 		if (natVis->upStat > 0u && natVis->upStat < 6u && natVis->downStat > 0u && natVis->downStat < 6u) {
 			char upTag[16], dnTag[16];
 			snprintf(upTag, sizeof(upTag), "%s▲", sStatShort[natVis->upStat]);
 			snprintf(dnTag, sizeof(dnTag), "%s▼", sStatShort[natVis->downStat]);
-			DrawRoundedRectFill(&painter, 594, 178, 50, 19, 3, 0xFF991B1Bu);
-			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, upTag, 619, 187, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawRoundedRectFill(&painter, 648, 178, 50, 19, 3, 0xFF1D4ED8u);
-			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, dnTag, 673, 187, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, 604, 175, 46, 19, 3, 0xFF991B1Bu);
+			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, upTag, 627, 184, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, 654, 175, 46, 19, 3, 0xFF1D4ED8u);
+			DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, dnTag, 677, 184, mALIGN_HCENTER | mALIGN_VCENTER);
 		} else {
-			DrawLabel(&painter, 7, 0xFF64748Bu, "補正なし", 698, 188, mALIGN_RIGHT | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF64748Bu, "補正なし", 698, 185, mALIGN_RIGHT | mALIGN_VCENTER);
 		}
 		if (isMinted) {
 			char birthLine[40];
 			snprintf(birthLine, sizeof(birthLine), "生まれ: %s", sNatures[birthNat].name);
-			DrawLabel(&painter, 7, 0xFF475569u, birthLine, 492, 206, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelFit(&painter, 7, 6, 178, 0xFF475569u, birthLine, 520, 205, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
 		/* =================================================================
