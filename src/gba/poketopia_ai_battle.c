@@ -4246,8 +4246,12 @@ static void SimCalcDamageCore(
 				continue;
 			}
 			uint8_t immType = SimGetAbilityImmuneType(bdb, dab);
+			/* Only airborne abilities (Levitate, Tempest Veil) lose Ground immunity under Gravity/Iron Ball;
+			 * Earth Eater stays immune even when grounded. */
+			bool isAirborneAb = sa && (dab == sa->levitate || dab == sa->customTempestVeil);
 			if (immType != 0u && immType == moveType
-					&& !(moveType == SIM_T_GROUND && (st->gravityTurns > 0u || SimMonHasItem(bdb, st, def, SIM_ITEM_IRON_BALL)))) {
+					&& !(moveType == SIM_T_GROUND && isAirborneAb
+						&& (st->gravityTurns > 0u || SimMonHasItem(bdb, st, def, SIM_ITEM_IRON_BALL)))) {
 				effX4 = 0u;
 				break;
 			}
@@ -5409,17 +5413,6 @@ static bool SimExecuteHitOnTarget(
 	}
 	const struct PoketopiaAiSimAbilityIds* sa = bdb ? &bdb->simAbilities : NULL;
 
-	/* Venom Cloak absorbs incoming Poison-type moves (healing 1/4 baseMaxHp, ignorable by Mold Breaker). */
-	if (sa && moveType == SIM_T_POISON
-			&& SimDefHasAbility(bdb, st, atk, def, sa->customVenomCloak)) {
-		uint16_t heal = (uint16_t) (SimRefMaxHp(def) / 4u);
-		if (heal == 0u) heal = 1u;
-		SimHealHp(def, heal);
-		SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
-			0u, 0u, 256u, mm->power, true);
-		return false;
-	}
-
 	uint8_t gimmickArg = isZMove ? POKE_AIB_ROM_GIMMICK_Z_MOVE
 		: (isMaxMove ? POKE_AIB_ROM_GIMMICK_DYNAMAX : POKE_AIB_ROM_GIMMICK_NONE);
 	uint32_t rollPct = 85u + (NextXorshift32(rng) % 16u);
@@ -5428,7 +5421,25 @@ static bool SimExecuteHitOnTarget(
 	SimCalcDamageCore(bdb, st, atkSide, atkFlank, defSide, defFlank, moveId, gimmickArg, false,
 		rollPct, spreadTargetCount, &dmg, &calc);
 
-	if (calc.typeEffX4 == 0u || calc.protectScale256 == 0u) {
+	/* Protect / Wide Guard / Max Guard must block before absorption abilities (Venom Cloak) can heal. */
+	if (calc.protectScale256 == 0u) {
+		SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
+			0u, calc.typeEffX4, calc.protectScale256, calc.effectivePower, true);
+		return false;
+	}
+
+	/* Venom Cloak absorbs incoming Poison-type moves (healing 1/4 baseMaxHp, ignorable by Mold Breaker). */
+	if (sa && moveType == SIM_T_POISON
+			&& SimDefHasAbility(bdb, st, atk, def, sa->customVenomCloak)) {
+		uint16_t heal = (uint16_t) (SimRefMaxHp(def) / 4u);
+		if (heal == 0u) heal = 1u;
+		SimHealHp(def, heal);
+		SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
+			0u, 0u, calc.protectScale256, calc.effectivePower, true);
+		return false;
+	}
+
+	if (calc.typeEffX4 == 0u) {
 		SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
 			0u, calc.typeEffX4, calc.protectScale256, calc.effectivePower, true);
 		return false;

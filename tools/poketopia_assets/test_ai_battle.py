@@ -3968,11 +3968,25 @@ int main(int argc, char** argv) {{
             f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
             "STEPS 1",
         ])
+        r_mb_ls = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_EXCADRILL"], ab["ABILITY_MOLD_BREAKER"], 0,
+                         (mv["MOVE_EARTHQUAKE"], 0, 0, 0), 50, 200, 200,
+                         (200, 100, 100, 100, 120), ty["TYPE_GROUND"], ty["TYPE_STEEL"], ty["TYPE_GROUND"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 100, 100,
+                         (100, 80, 100, 80, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            f"MON_PASSIVE 1 0 {ab['ABILITY_CUSTOM_LAST_SPARK']}",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
         d_stack = r_stack["calcDamage"][0]["expectedDamage"]
         d_guts = r_guts_only["calcDamage"][0]["expectedDamage"]
         foe_both = _find_party_mon(r_sw_both, 1, 0)
         foe_ng = _find_party_mon(r_ng, 1, 0)
         mb_def = _find_party_mon(r_mb, 1, 0)
+        mb_ls_def = _find_party_mon(r_mb_ls, 1, 0)
         dual_ok = (
             d_stack > d_guts * 1.8
             and r_fa_one["calcDamage"][0]["expectedDamage"] == r_fa_dup["calcDamage"][0]["expectedDamage"]
@@ -3980,6 +3994,7 @@ int main(int argc, char** argv) {{
             and r_sw_both["weather"] == W_SUN and foe_both["statStages"][0] == -1
             and r_ng["weather"] == W_NONE and foe_ng["statStages"][0] == 0
             and r_mb["calcDamage"][0]["typeEffX4"] == 4 and mb_def["fainted"]
+            and mb_ls_def["fainted"] and mb_ls_def["curHp"] == 0
         )
         check(
             "21. Dual-ability stacking, dup suppression, PASSIVE OFF, Pass0->1 overwrite, NG & Mold Breaker",
@@ -4670,6 +4685,100 @@ int main(int argc, char** argv) {{
         )
     except Exception as exc:
         check("28. Balance Mode 3 (MOVES) & 0x40 isolation", False, str(exc))
+
+    # 29. Fix Round 1 regressions: Earth Eater vs Gravity/Iron Ball & Venom Cloak vs Protect/Wide Guard
+    try:
+        def _ground_case(def_ab, def_item=0, gravity=0):
+            lines = ["FORMAT 0", "BALANCE_MASK 0", "SEED 7"]
+            if gravity > 0:
+                lines.append(f"GRAVITY {gravity}")
+            lines += [
+                _sim_mon_cmd(0, 0, sp["SPECIES_EXCADRILL"], ab["ABILITY_IMMUNITY"], 0,
+                             (mv["MOVE_EARTHQUAKE"], 0, 0, 0), 50, 200, 200,
+                             (120, 100, 100, 100, 120), ty["TYPE_GROUND"], ty["TYPE_GROUND"], ty["TYPE_GROUND"]),
+                _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], def_ab, def_item,
+                             (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                             (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+                "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+                f"CALC_DMG 0 0 1 0 {mv['MOVE_EARTHQUAKE']} {G_NONE}",
+                "STEPS 0",
+            ]
+            return _run_sim_step(cli_bin, assets_dir, lines)["calcDamage"][0]["typeEffX4"]
+
+        ee_grav = _ground_case(ab["ABILITY_EARTH_EATER"], gravity=5)
+        ee_ib = _ground_case(ab["ABILITY_EARTH_EATER"], def_item=it["ITEM_IRON_BALL"])
+        lev_grav = _ground_case(ab["ABILITY_LEVITATE"], gravity=5)
+        lev_ib = _ground_case(ab["ABILITY_LEVITATE"], def_item=it["ITEM_IRON_BALL"])
+        tv_grav = _ground_case(ab["ABILITY_CUSTOM_TEMPEST_VEIL"], gravity=5)
+        tv_ib = _ground_case(ab["ABILITY_CUSTOM_TEMPEST_VEIL"], def_item=it["ITEM_IRON_BALL"])
+
+        # Venom Cloak behind Protect (Singles) must NOT heal from Sludge Bomb.
+        r_vc_prot = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SLUDGE_BOMB"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_VENOM_CLOAK"], 0,
+                         (mv["MOVE_PROTECT"], 0, 0, 0), 50, 100, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        # Venom Cloak behind Wide Guard (Doubles) must NOT heal from Sludge Wave.
+        r_vc_wg = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SLUDGE_WAVE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(0, 1, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_VENOM_CLOAK"], 0,
+                         (mv["MOVE_WIDE_GUARD"], 0, 0, 0), 50, 100, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 1, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        # Control: Venom Cloak NOT protecting heals 1/4 baseMaxHp (100 -> 150).
+        r_vc_open = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SLUDGE_BOMB"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_VENOM_CLOAK"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 100, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        vc_prot_hp = _find_party_mon(r_vc_prot, 1, 0)["curHp"]
+        vc_wg_hp = _find_party_mon(r_vc_wg, 1, 0)["curHp"]
+        vc_open_hp = _find_party_mon(r_vc_open, 1, 0)["curHp"]
+        vc_prot_log = r_vc_prot["damageLog"][0] if r_vc_prot["damageLog"] else {}
+        vc_wg_log = next((d for d in r_vc_wg["damageLog"] if d["defSide"] == 1 and d["defFlank"] == 0), {})
+        fr1_ok = (
+            ee_grav == 0 and ee_ib == 0
+            and lev_grav == 4 and lev_ib == 4
+            and tv_grav == 4 and tv_ib == 4
+            and vc_prot_hp == 100 and vc_prot_log.get("protectScale256") == 0 and vc_prot_log.get("blocked") is True
+            and vc_wg_hp == 100 and vc_wg_log.get("protectScale256") == 0 and vc_wg_log.get("blocked") is True
+            and vc_open_hp == 150
+        )
+        check(
+            "29. Earth Eater stays immune under Gravity/Iron Ball; Venom Cloak blocked by Protect/Wide Guard",
+            fr1_ok,
+            f"ee=({ee_grav},{ee_ib}) lev=({lev_grav},{lev_ib}) tv=({tv_grav},{tv_ib}) vcHp=(prot={vc_prot_hp},wg={vc_wg_hp},open={vc_open_hp}) scales=({vc_prot_log.get('protectScale256')},{vc_wg_log.get('protectScale256')})",
+        )
+    except Exception as exc:
+        check("29. Fix Round 1 regressions", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
