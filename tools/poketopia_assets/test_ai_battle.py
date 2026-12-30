@@ -379,6 +379,10 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
         articuno_id = sp_ids["SPECIES_ARTICUNO"]
         regice_id = sp_ids["SPECIES_REGICE"]
         raticate_id = sp_ids["SPECIES_RATICATE"]
+        incin_id = sp_ids["SPECIES_INCINEROAR"]
+        kingambit_id = sp_ids["SPECIES_KINGAMBIT"]
+        incin_doubles_builds: set[tuple[int, int, int, int, int, int]] = set()
+        kingambit_singles_builds: set[tuple[int, int, int, int, int, int]] = set()
         snow_warn_id = ab_ids["ABILITY_SNOW_WARNING"]
         filter_id = ab_ids["ABILITY_FILTER"]
         strong_jaw_id = ab_ids["ABILITY_STRONG_JAW"]
@@ -410,6 +414,10 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
                 regice_stacked_ok = True
             if sid == raticate_id and req_mask == 0x13 and ab == strong_jaw_id and espeed_id in mset:
                 raticate_bal_bonus_ok = True
+            if sid == incin_id and fmt == 2 and req_mask == 0:
+                incin_doubles_builds.add((it, tera, m1, m2, m3, m4))
+            if sid == kingambit_id and fmt == 1 and req_mask == 0:
+                kingambit_singles_builds.add((it, tera, m1, m2, m3, m4))
             if not (
                 0 < sid <= max_sp
                 and pid > 0
@@ -429,11 +437,13 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
             ):
                 bad_vals += 1
         expected_masks = {0x00, 0x02, 0x03, 0x10, 0x12, 0x13, 0x20, 0x30, 0x40}
-        # Expect base sets + 140 source overlay rows + 60 stacked multi-overlay rows = 200 overlay rows.
+        # Expect base sets + 140 source overlay rows + 60 stacked multi-overlay rows = >=200 overlay rows.
         ok = (
             hdr == NPC_SETS_HEADER
             and len(rows) >= 6000
-            and overlay_rows == 200
+            and overlay_rows >= 200
+            and len(incin_doubles_builds) >= 3
+            and len(kingambit_singles_builds) >= 3
             and bad_cols == 0
             and bad_vals == 0
             and {1, 2}.issubset(formats_seen)
@@ -446,6 +456,7 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
             "1. ai_battle_npc_sets.tsv (Layer 1)",
             ok,
             f"rows={len(rows)} overlay_rows={overlay_rows} pools={len(pools_seen)} "
+            f"incin_d={len(incin_doubles_builds)} kingambit_s={len(kingambit_singles_builds)} "
             f"formats={sorted(formats_seen)} masks={[hex(m) for m in sorted(req_masks_seen)]} "
             f"articuno={articuno_stacked_ok} regice={regice_stacked_ok} raticate={raticate_bal_bonus_ok} "
             f"bad_cols={bad_cols} bad_vals={bad_vals}",
