@@ -11,7 +11,7 @@ names as fallback.
 Outputs under --out-dir (default: <mgba-root>/build/poketopia_assets):
   icons/<species_id>.png      32x32 RGBA 1x party icon (top frame, pal0..pal5 applied)
   fronts/<species_id>.png     64x64 RGBA 1x front sprite (top frame, normal.pal applied)
-  items/<item_id>.png         24x24 RGBA 1x item icon (iconPalette applied)
+  items/<item_id>.png         72x72 RGBA xBRZ 3x item icon (upscaled from 24x24 GBA sprite + iconPalette)
   balls/<ball_id>.png         16x16 RGBA 1x Poke Ball sprite (top closed frame, enum PokeBall 0..27)
   hold_icon.png               8x8 RGBA 1x held-item indicator
   names_species.tsv           <id>\t<utf8 name>
@@ -46,6 +46,7 @@ from PIL import Image
 
 from move_detail_gen import build_champions_move_detail_rows, build_move_detail_row
 from item_detail_gen import build_item_detail_rows
+from xbrz_upscale import upscale_xbrz_3x_rgba
 from ai_meta_gen import generate_ai_metadata
 from ai_battle_meta_gen import generate_ai_battle_metadata
 
@@ -351,7 +352,13 @@ def parse_jasc_pal(pal_path: Path) -> list[tuple[int, int, int]] | None:
     return colors if colors else None
 
 
-def export_gba_sprite(src_png: Path, dst_png: Path, crop_box: tuple[int, int, int, int] | None, pal_colors: list[tuple[int, int, int]] | None = None) -> bool:
+def export_gba_sprite(
+    src_png: Path,
+    dst_png: Path,
+    crop_box: tuple[int, int, int, int] | None,
+    pal_colors: list[tuple[int, int, int]] | None = None,
+    upscale_xbrz_3x: bool = False,
+) -> bool:
     """Convert a GBA indexed PNG (+ optional external JASC-PAL) into RGBA with index 0 transparent."""
     if not src_png.is_file():
         return False
@@ -387,6 +394,9 @@ def export_gba_sprite(src_png: Path, dst_png: Path, crop_box: tuple[int, int, in
             im = rgba
     else:
         im = im.convert("RGBA")
+
+    if upscale_xbrz_3x:
+        im = upscale_xbrz_3x_rgba(im)
 
     dst_png.parent.mkdir(parents=True, exist_ok=True)
     im.save(dst_png, format="PNG", optimize=True)
@@ -1089,7 +1099,7 @@ def main() -> int:
 
     print(f"      species names={len(species_names_out)}, icons={icons_ok}, fronts={fronts_ok}", flush=True)
 
-    print("[5/6] Expanding gItemsInfo, gAbilitiesInfo, gMovesInfo & exporting 24x24 item icons...", flush=True)
+    print("[5/6] Expanding gItemsInfo, gAbilitiesInfo, gMovesInfo & exporting 72x72 xBRZ item icons...", flush=True)
     items_pp = run_cpp(cpp, emerald, """
     #include "config/general.h"
     #include "config/item.h"
@@ -1119,7 +1129,7 @@ def main() -> int:
         if pic_sym and pic_sym in gfx_map:
             src = emerald / gfx_map[pic_sym]
             pal = parse_jasc_pal(emerald / gfx_map[pal_sym]) if (pal_sym and pal_sym in gfx_map) else None
-            if export_gba_sprite(src, out_dir / "items" / f"{iid}.png", (0, 0, 24, 24), pal_colors=pal):
+            if export_gba_sprite(src, out_dir / "items" / f"{iid}.png", (0, 0, 24, 24), pal_colors=pal, upscale_xbrz_3x=True):
                 items_ok += 1
 
     abilities_pp = run_cpp(cpp, emerald, """
@@ -1272,7 +1282,7 @@ def main() -> int:
     print(
         f"DONE -> {out_dir}\n"
         f"  species:   {len(species_names_out)} names, {icons_ok} icons (32x32), {fronts_ok} fronts (64x64)\n"
-        f"  items:     {len(item_names_out)} names, {len(item_detail_out)} details, {items_ok} icons (24x24)\n"
+        f"  items:     {len(item_names_out)} names, {len(item_detail_out)} details, {items_ok} icons (72x72 xBRZ 3x)\n"
         f"  balls:     {balls_ok} sprites (16x16)\n"
         f"  abilities: {len(ability_names_out)} names, {abdesc_rows} descs, {ability_sym_rows} symbols\n"
         f"  moves:     {len(move_names_out)} names, {len(champions_move_detail_out)} champions detail overrides\n"

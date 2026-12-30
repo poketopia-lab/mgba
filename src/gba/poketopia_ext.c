@@ -2348,6 +2348,182 @@ static struct mImage* LoadCachedSprite(struct GBAPoketopiaExt* ext, enum Poketop
 #endif
 }
 
+/*
+ * Exact premultiplied-alpha area-averaging downsampler mapping `src` into logical
+ * box `(logX, logY, logW, logH)` at physical `POKE_EXT_UI_SCALE` resolution.
+ *
+ * Preconditions:
+ *   dst != NULL, src != NULL; handles both opaque XBGR8 framebuffers and
+ *   transparent ABGR8 cached overlay layers.
+ * Postconditions:
+ *   When `src` is larger than or equal to the physical destination box (e.g.
+ *   72x72 xBRZ 3x item icons rendered at 24..64 physical px), integrates exact
+ *   fractional coverage per destination pixel in premultiplied RGBA so outlines
+ *   stay crisp and halo-free. Falls back to CompositeImageScaledAlpha when
+ *   upscaling legacy 24x24 assets.
+ */
+static void CompositeImageDownsampledAlpha(
+	struct mImage* dst, const struct mImage* src,
+	int logX, int logY, int logW, int logH, float alpha) {
+	if (!dst || !src || !dst->data || !src->data || logW <= 0 || logH <= 0 || alpha <= 0.001f) {
+		return;
+	}
+	if (alpha > 1.0f) {
+		alpha = 1.0f;
+	}
+	const int S = (int) POKE_EXT_UI_SCALE;
+	int px = logX * S;
+	int py = logY * S;
+	int pDstW = logW * S;
+	int pDstH = logH * S;
+	int sw = (int) src->width;
+	int sh = (int) src->height;
+	if (sw <= 0 || sh <= 0) {
+		return;
+	}
+	/* Delegate upscaling (e.g. legacy 24x24 asset pack) to existing bilinear compositor. */
+	if (sw < pDstW || sh < pDstH) {
+		CompositeImageScaledAlpha(dst, src, logX, logY, logW, logH, alpha);
+		return;
+	}
+
+	bool dstFast = ((dst->format == mCOLOR_XBGR8 || dst->format == mCOLOR_ABGR8) && dst->depth == 4u);
+	bool srcFast = ((src->format == mCOLOR_ABGR8 || src->format == mCOLOR_XBGR8) && src->depth == 4u);
+	if (!dstFast || !srcFast) {
+		CompositeImageScaledAlpha(dst, src, logX, logY, logW, logH, alpha);
+		return;
+	}
+
+	uint32_t* dBase = (uint32_t*) dst->data;
+	const uint32_t* sBase = (const uint32_t*) src->data;
+	bool dstHasAlpha = (dst->format == mCOLOR_ABGR8);
+	bool srcOpaqueOnly = (src->format == mCOLOR_XBGR8);
+	int dw = (int) dst->width;
+	int dh = (int) dst->height;
+	float scaleX = (float) sw / (float) pDstW;
+	float scaleY = (float) sh / (float) pDstH;
+
+	for (int oy = 0; oy < pDstH; ++oy) {
+		int dy = py + oy;
+		if (dy < 0 || dy >= dh) {
+			continue;
+		}
+		float sy0 = (float) oy * scaleY;
+		float sy1 = (float) (oy + 1) * scaleY;
+		int iy0 = (int) sy0;
+		int iy1 = (int) sy1;
+		if ((float) iy1 < sy1) {
+			iy1++;
+		}
+		if (iy0 < 0) iy0 = 0;
+		if (iy1 > sh) iy1 = sh;
+		uint32_t* dRow = dBase + (size_t) dy * dst->stride;
+
+		for (int ox = 0; ox < pDstW; ++ox) {
+			int dx = px + ox;
+			if (dx < 0 || dx >= dw) {
+				continue;
+			}
+			float sx0 = (float) ox * scaleX;
+			float sx1 = (float) (ox + 1) * scaleX;
+			int ix0 = (int) sx0;
+			int ix1 = (int) sx1;
+			if ((float) ix1 < sx1) {
+				ix1++;
+			}
+			if (ix0 < 0) ix0 = 0;
+			if (ix1 > sw) ix1 = sw;
+
+			float wTotal = 0.0f;
+			float aAcc = 0.0f;
+			float rAcc = 0.0f;
+			float gAcc = 0.0f;
+			float bAcc = 0.0f;
+
+			for (int iy = iy0; iy < iy1; ++iy) {
+				float yTop = ((float) iy > sy0) ? (float) iy : sy0;
+				float yBot = ((float) (iy + 1) < sy1) ? (float) (iy + 1) : sy1;
+				float wy = yBot - yTop;
+				if (wy <= 0.0f) {
+					continue;
+				}
+				const uint32_t* sRow = sBase + (size_t) iy * src->stride;
+				for (int ix = ix0; ix < ix1; ++ix) {
+					float xLeft = ((float) ix > sx0) ? (float) ix : sx0;
+					float xRight = ((float) (ix + 1) < sx1) ? (float) (ix + 1) : sx1;
+					float w = wy * (xRight - xLeft);
+					if (w <= 0.0f) {
+						continue;
+					}
+					wTotal += w;
+					uint32_t sp = sRow[ix];
+					uint32_t sa = srcOpaqueOnly ? 255u : (sp >> 24);
+					if (sa == 0u) {
+						continue;
+					}
+					float wa = w * (float) sa;
+					aAcc += wa;
+					rAcc += wa * (float) (sp & 0xFFu);
+					gAcc += wa * (float) ((sp >> 8) & 0xFFu);
+					bAcc += wa * (float) ((sp >> 16) & 0xFFu);
+				}
+			}
+
+			if (wTotal <= 0.0f || aAcc < 1e-3f) {
+				continue;
+			}
+			uint32_t outA = (uint32_t) ((aAcc / wTotal) * alpha + 0.5f);
+			if (outA == 0u) {
+				continue;
+			}
+			if (outA > 255u) {
+				outA = 255u;
+			}
+			uint32_t outR = (uint32_t) (rAcc / aAcc + 0.5f);
+			uint32_t outG = (uint32_t) (gAcc / aAcc + 0.5f);
+			uint32_t outB = (uint32_t) (bAcc / aAcc + 0.5f);
+			if (outR > 255u) outR = 255u;
+			if (outG > 255u) outG = 255u;
+			if (outB > 255u) outB = 255u;
+
+			if (outA == 255u) {
+				dRow[dx] = 0xFF000000u | (outB << 16) | (outG << 8) | outR;
+			} else if (dstHasAlpha) {
+				dRow[dx] = BlendArgbOverAbgr8(dRow[dx], outA, outR, outG, outB);
+			} else {
+				uint32_t ia = 255u - outA;
+				uint32_t dp = dRow[dx];
+				uint32_t dr = dp & 0xFFu;
+				uint32_t dg = (dp >> 8) & 0xFFu;
+				uint32_t db = (dp >> 16) & 0xFFu;
+				uint32_t or_ = (outR * outA + dr * ia + 127u) / 255u;
+				uint32_t og_ = (outG * outA + dg * ia + 127u) / 255u;
+				uint32_t ob_ = (outB * outA + db * ia + 127u) / 255u;
+				dRow[dx] = 0xFF000000u | (ob_ << 16) | (og_ << 8) | or_;
+			}
+		}
+	}
+}
+
+/*
+ * Draws an item icon from POKE_SPRITE_ITEM (`items/<id>.png`, 72x72 xBRZ 3x or
+ * legacy 24x24) into logical box `(logX, logY, logSize, logSize)` with supersampled
+ * anti-aliasing. Returns true when drawn, false when itemId == 0 or PNG missing.
+ */
+static bool DrawItemIcon(
+	struct GBAPoketopiaExt* ext, struct mImage* dst, uint16_t itemId,
+	int logX, int logY, int logSize, float alpha) {
+	if (itemId == 0u || !dst || logSize <= 0) {
+		return false;
+	}
+	struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, itemId);
+	if (!itemImg) {
+		return false;
+	}
+	CompositeImageDownsampledAlpha(dst, itemImg, logX, logY, logSize, logSize, alpha);
+	return true;
+}
+
 static const char* LookupName(
 	const struct PoketopiaNameTable* dynamicTable,
 	const struct IdNameEntry* fallbackTable,
@@ -8437,8 +8613,8 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 			} else if (monPol == POKE_TYPE_DISPLAY_BASE_ONLY) {
 				DrawBaseOnlyTypeBadge(ext, &painter, ext->canvas, baseX + 230, y + 9, 104, 18, mon->type1);
 			} else {
-				int bw = 64;
-				int badgeRightX = (side == 0) ? (baseX + 258) : (baseX + 272);
+				int bw = (side == 0) ? 62 : 64;
+				int badgeRightX = (side == 0) ? (baseX + 256) : (baseX + 272);
 				int badgeLeftX = badgeRightX - (bw + 3);
 				if (mon->type2 != 0 && mon->type2 != mon->type1) {
 					DrawTypeBadgeWithIcon(ext, &painter, ext->canvas, badgeLeftX, y + 9, bw, 18, mon->type1, NULL, 0);
@@ -8448,9 +8624,11 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 				}
 			}
 
-			/* 8x8 1x held-item indicator at player row right edge (never overlapping Pokemon icon) */
-			if (side == 0 && mon->item != 0 && holdIcon) {
-				BlitUiSprite(ext->canvas, holdIcon, baseX + 326, y + 14);
+			/* Held-item xBRZ icon at player row right edge (opponent rows keep held items redacted) */
+			if (side == 0 && mon->item != 0) {
+				if (!DrawItemIcon(ext, ext->canvas, mon->item, baseX + 321, y + 9, 18, 1.0f) && holdIcon) {
+					BlitUiSprite(ext->canvas, holdIcon, baseX + 326, y + 14);
+				}
 			}
 		}
 	}
@@ -8493,11 +8671,9 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 		}
 
 		if (fSide == 0) {
-			/* Real 24x24 1x held-item icon + Bold item name */
+			/* Smooth xBRZ held-item icon + Bold item name */
 			if (focusMon->item != 0) {
-				struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, focusMon->item);
-				if (itemImg) {
-					BlitUiSprite(ext->canvas, itemImg, 100, 368);
+				if (DrawItemIcon(ext, ext->canvas, focusMon->item, 100, 368, 24, 1.0f)) {
 					DrawLabelBold(ext, &painter, 9, 0xFF161A22u, fItName, 128, 380, mALIGN_LEFT | mALIGN_VCENTER);
 				} else {
 					snprintf(lineBuf, sizeof(lineBuf), "もちもの: %s", fItName);
@@ -8773,10 +8949,7 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 		}
 
 		if (slot->effectiveItem != 0) {
-			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, slot->effectiveItem);
-			if (itemImg) {
-				BlitUiSprite(ext->canvas, itemImg, 270, y + 6);
-			} else if (holdIcon) {
+			if (!DrawItemIcon(ext, ext->canvas, slot->effectiveItem, 271, y + 7, 22, 1.0f) && holdIcon) {
 				BlitUiSprite(ext->canvas, holdIcon, 282, y + 14);
 			}
 		}
@@ -8825,10 +8998,7 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 			if (itemId == 0) {
 				DrawLabel(&painter, 8, sel ? 0xFF1B5E4Bu : 0xFF5E7066u, "上書き解除（原本を使用）", cx + 12, cy + 22, mALIGN_LEFT | mALIGN_VCENTER);
 			} else {
-				struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, itemId);
-				if (itemImg) {
-					BlitUiSprite(ext->canvas, itemImg, cx + 10, cy + 10);
-				}
+				DrawItemIcon(ext, ext->canvas, itemId, cx + 10, cy + 11, 22, 1.0f);
 				char itBuf[32];
 				const char* itName = LookupName(itTable, sItemNamesFallback, sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]), itemId, itBuf, sizeof(itBuf), "ITEM");
 				DrawLabel(&painter, 8, 0xFF343A37u, itName, cx + 40, cy + 22, mALIGN_LEFT | mALIGN_VCENTER);
@@ -8873,8 +9043,10 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 			if (iconImg) {
 				BlitUiSprite(ext->canvas, iconImg, cx + 15, cy + 3);
 			}
-			if (cell->heldItem != 0 && holdIcon) {
-				BlitUiSprite(ext->canvas, holdIcon, cx + 51, cy + 4);
+			if (cell->heldItem != 0) {
+				if (!DrawItemIcon(ext, ext->canvas, cell->heldItem, cx + 46, cy + 3, 14, 1.0f) && holdIcon) {
+					BlitUiSprite(ext->canvas, holdIcon, cx + 51, cy + 4);
+				}
 			}
 			if (inCurTeam) {
 				DrawBox(&painter, cx + 4, cy + 31, 34, 11, 0xFFF6C038u, 0xFFC57B00u, 1);
@@ -8920,9 +9092,7 @@ static void RenderTeamEditorOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabel(&painter, 8, 0xFF607067u, lineBuf, 102, 358, mALIGN_LEFT | mALIGN_VCENTER);
 
 		if (fMon->item != 0) {
-			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, fMon->item);
-			if (itemImg) {
-				BlitUiSprite(ext->canvas, itemImg, 100, 371);
+			if (DrawItemIcon(ext, ext->canvas, fMon->item, 100, 371, 24, 1.0f)) {
 				DrawLabel(&painter, 9, 0xFF343A37u, fItName, 128, 383, mALIGN_LEFT | mALIGN_VCENTER);
 			} else {
 				snprintf(lineBuf, sizeof(lineBuf), "もちもの: %s", fItName);
@@ -10466,10 +10636,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectBorder(&painter, 18, eqY, 278, eqH, 5, 0xFFB8C4D4u, 1);
 
 		if (pkt->heldItem != 0) {
-			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, pkt->heldItem);
-			if (itemImg) {
-				BlitUiSprite(ext->canvas, itemImg, 22, eqY + (eqH - 24) / 2);
-			}
+			DrawItemIcon(ext, ext->canvas, pkt->heldItem, 22, eqY + (eqH - 22) / 2, 22, 1.0f);
 			DrawLabelBoldFit(ext, &painter, 7, 6, 100, 0xFF1E293Bu, itName, 48, eqMidY, mALIGN_LEFT | mALIGN_VCENTER);
 		} else {
 			DrawLabel(&painter, 7, 0xFF64748Bu, "もちものなし", 26, eqMidY, mALIGN_LEFT | mALIGN_VCENTER);
@@ -10593,10 +10760,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 			if (itemId == 0) {
 				DrawLabelBold(ext, &painter, 8, sel ? 0xFFD92344u : 0xFF475569u, "もちものを外す（なし）", cx + 14, cy + 24, mALIGN_LEFT | mALIGN_VCENTER);
 			} else {
-				struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, itemId);
-				if (itemImg) {
-					BlitUiSprite(ext->canvas, itemImg, cx + 10, cy + 12);
-				}
+				DrawItemIcon(ext, ext->canvas, itemId, cx + 10, cy + 13, 22, 1.0f);
 				char itNameBuf[32];
 				const char* nm = LookupName(itTable, sItemNamesFallback, sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]), itemId, itNameBuf, sizeof(itNameBuf), "ITEM");
 				DrawLabelBoldFit(ext, &painter, 8, 6, 138, sel ? 0xFF161A22u : 0xFF1E293Bu, nm, cx + 40, cy + (equipped ? 17 : 24), mALIGN_LEFT | mALIGN_VCENTER);
@@ -10826,10 +10990,7 @@ static void RenderStatusEditorOverlay(struct GBAPoketopiaExt* ext) {
 						: "なし";
 					DrawLabelBold(ext, &painter, 8, 0xFF475569u, "もちもの", 334, ry + 16, mALIGN_LEFT | mALIGN_VCENTER);
 					if (pkt->heldItem != 0) {
-						struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, pkt->heldItem);
-						if (itemImg) {
-							BlitUiSprite(ext->canvas, itemImg, 404, ry + 4);
-						}
+						DrawItemIcon(ext, ext->canvas, pkt->heldItem, 404, ry + 5, 22, 1.0f);
 					}
 					DrawLabelBoldFit(ext, &painter, 10, 7, 250,
 						focused ? 0xFFF06824u : (pkt->heldItem != 0 ? 0xFF161A22u : 0xFF64748Bu),
@@ -14093,19 +14254,11 @@ static void DrawColosseumMiniMonGridEx(
 			continue;
 		}
 
-		int iconTop = hasNg ? (cy + 8) : (cy + (cardH - 32) / 2);
 		struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, mons[i].species);
 		if (icon) {
 			int ix = cx + (hasNg ? 7 : 4);
 			int iy = hasNg ? (cy + 6) : (cy + (cardH - (int) icon->height) / 2);
 			BlitUiSprite(ext->canvas, icon, ix, iy);
-			iconTop = iy;
-		}
-		if (showHeldItem && mons[i].heldItem != 0) {
-			struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
-			if (holdImg) {
-				BlitUiSprite(ext->canvas, holdImg, cx + (hasNg ? 30 : 28), hasNg ? (iconTop + 22) : (cy + cardH - 12));
-			}
 		}
 
 		if (anyNg) {
@@ -14136,10 +14289,25 @@ static void DrawColosseumMiniMonGridEx(
 				: "もちものなし";
 			bool itemNg = (ng & POKE_SLOT_NG_DUPLICATE_ITEM) != 0u;
 			int itY = hasNg ? (cy + 34) : (cy + 40);
+			int itTextX = cx + 40;
+			int itTextMaxW = cardW - 46;
+			if (mons[i].heldItem != 0) {
+				if (DrawItemIcon(ext, ext->canvas, mons[i].heldItem, cx + 40, itY - 7, 14, 1.0f)) {
+					itTextX = cx + 56;
+					itTextMaxW = cardW - 62;
+				} else {
+					struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+					if (holdImg) {
+						BlitUiSprite(ext->canvas, holdImg, cx + 40, itY - 4);
+						itTextX = cx + 50;
+						itTextMaxW = cardW - 56;
+					}
+				}
+			}
 			if (itemNg) {
-				DrawLabelBoldFit(ext, painter, 7, 6, cardW - 46, 0xFFB45309u, itName, cx + 40, itY, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelBoldFit(ext, painter, 7, 6, itTextMaxW, 0xFFB45309u, itName, itTextX, itY, mALIGN_LEFT | mALIGN_VCENTER);
 			} else {
-				DrawLabelFit(painter, 7, 6, cardW - 46, 0xFF526074u, itName, cx + 40, itY, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelFit(painter, 7, 6, itTextMaxW, 0xFF526074u, itName, itTextX, itY, mALIGN_LEFT | mALIGN_VCENTER);
 			}
 		}
 
@@ -17109,10 +17277,7 @@ static void DrawBattleHdPopups(
 		DrawRoundedRectFill(p, icoX, icoY, 32, 32, 5, 0xFF1D2638u);
 		DrawRoundedRectBorder(p, icoX, icoY, 32, 32, 5, 0xFF334155u, 1);
 		if (isItem) {
-			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, pop->entryId);
-			if (itemImg) {
-				BlitUiSprite(frameImg, itemImg, icoX + 4, icoY + 4);
-			}
+			DrawItemIcon(ext, frameImg, pop->entryId, icoX + 4, icoY + 4, 24, 1.0f);
 		} else if (sv->species != 0u) {
 			uint16_t spDisp = ResolveBattleUiSpriteSpecies(sv);
 			struct mImage* monImg = LoadCachedSprite(ext, POKE_SPRITE_ICON, spDisp);
@@ -17689,9 +17854,7 @@ static void DrawBattleUiOverlayToImage(struct GBAPoketopiaExt* ext, struct mImag
 			/* Keep text right of the recessed 24x24 item socket when ctxImg is active. */
 			int textX = ctxImg ? (cx + 38) : (cx + 10);
 			if (actMon->heldItem != 0) {
-				struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, actMon->heldItem);
-				if (itemImg) {
-					BlitUiSprite(&frameImg, itemImg, cx + 8, cy + 14);
+				if (DrawItemIcon(ext, &frameImg, actMon->heldItem, cx + 8, cy + 14, 24, 1.0f)) {
 					textX = cx + 38;
 				}
 			} else if (ctxImg) {
@@ -20181,9 +20344,11 @@ static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
 			}
 
 			if (sl->heldItem != 0) {
-				struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
-				if (holdImg) {
-					CompositeImageNearestScaledAlpha(ext->canvas, holdImg, lx + ox + lw - 24, cy + lh - 20, 2, faint ? 0.65f : 1.0f, false);
+				if (!DrawItemIcon(ext, ext->canvas, sl->heldItem, lx + ox + lw - 26, cy + lh - 23, 20, faint ? 0.65f : 1.0f)) {
+					struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+					if (holdImg) {
+						CompositeImageNearestScaledAlpha(ext->canvas, holdImg, lx + ox + lw - 24, cy + lh - 20, 2, faint ? 0.65f : 1.0f, false);
+					}
 				}
 			}
 		} else {
@@ -20331,10 +20496,7 @@ static void RenderPartyUiOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, ix, itY, rx + rw - 14 - ix, itH, 5, boxBg);
 		DrawRoundedRectBorder(&painter, ix, itY, rx + rw - 14 - ix, itH, 5, boxBd, 1);
 		if (fd->heldItem != 0) {
-			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, fd->heldItem);
-			if (itemImg) {
-				BlitUiSprite(ext->canvas, itemImg, ix + 5, itY + (itH - 24) / 2);
-			}
+			DrawItemIcon(ext, ext->canvas, fd->heldItem, ix + 5, itY + (itH - 22) / 2, 22, 1.0f);
 			DrawLabelBoldFit(ext, &painter, 9, 7, rx + rw - 14 - (ix + 38), 0xFF18201Eu, itName, ix + 34, itY + itH / 2, mALIGN_LEFT | mALIGN_VCENTER);
 		} else {
 			DrawLabel(&painter, 8, 0xFF6B7B74u, "もちもの：なし", ix + 10, itY + itH / 2, mALIGN_LEFT | mALIGN_VCENTER);
@@ -21379,9 +21541,11 @@ static void RenderHomePrepPage(
 			BlitUiSprite(ext->canvas, icon, cx + 6, cy + 4);
 		}
 		if (slot->heldItem != 0) {
-			struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
-			if (holdImg) {
-				BlitUiSprite(ext->canvas, holdImg, cx + 38, cy + 28);
+			if (!DrawItemIcon(ext, ext->canvas, slot->heldItem, cx + 42, cy + 19, 18, 1.0f)) {
+				struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+				if (holdImg) {
+					BlitUiSprite(ext->canvas, holdImg, cx + 38, cy + 28);
+				}
 			}
 		}
 		if (slot->isShiny != 0) {
@@ -22542,12 +22706,6 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 					BlitUiSprite(ext->canvas, icon, cx + 4, cy + 8);
 				}
 			}
-			if (cell->heldItem != 0) {
-				struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
-				if (holdImg) {
-					BlitUiSprite(ext->canvas, holdImg, cx + 26, cy + 32);
-				}
-			}
 			if (cell->flags & POKE_BOX_CELL_FLAG_SHINY) {
 				struct mImage* shImg = LoadUiSprite(ext, POKE_UI_ICON_SHINY);
 				if (shImg) {
@@ -22562,11 +22720,20 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 				spName, cx + 38, cy + 15, mALIGN_LEFT | mALIGN_VCENTER);
 
 			char lvBuf[16];
-			snprintf(lvBuf, sizeof(lvBuf), "Lv.%u", (unsigned) cell->level);
-			DrawLabel(&painter, 7, dimmed ? 0xFF94A3B8u : 0xFF475569u, lvBuf, cx + 38, cy + 34, mALIGN_LEFT | mALIGN_VCENTER);
+			snprintf(lvBuf, sizeof(lvBuf), (cell->level >= 100u) ? "Lv%u" : "Lv.%u", (unsigned) cell->level);
+			DrawLabel(&painter, 6, dimmed ? 0xFF94A3B8u : 0xFF475569u, lvBuf, cx + 37, cy + 34, mALIGN_LEFT | mALIGN_VCENTER);
+
+			if (cell->heldItem != 0) {
+				if (!DrawItemIcon(ext, ext->canvas, cell->heldItem, cx + 64, cy + 28, 13, dimmed ? 0.35f : 1.0f)) {
+					struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+					if (holdImg) {
+						BlitUiSprite(ext->canvas, holdImg, cx + 66, cy + 30);
+					}
+				}
+			}
 
 			if (cell->teraType > 0 && cell->teraType < 21u) {
-				DrawTypeBadge(&painter, cx + 76, cy + 28, 42, 13, cell->teraType, NULL, 0);
+				DrawTypeBadge(&painter, cx + 79, cy + 28, 41, 13, cell->teraType, NULL, 0);
 			}
 		} else {
 			DrawLabel(&painter, 7, 0xFF94A3B8u, "---", cx + 62, cy + 24, mALIGN_HCENTER | mALIGN_VCENTER);
@@ -22684,11 +22851,13 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 				}
 			}
 			if (cell->heldItem != 0) {
-				struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
-				if (holdImg) {
-					BlitUiSprite(ext->canvas, holdImg, cx + 38, cy + 46);
-				} else {
-					DrawRoundedRectFill(&painter, cx + 38, cy + 48, 8, 6, 2, 0xFFF59E0Bu);
+				if (!DrawItemIcon(ext, ext->canvas, cell->heldItem, cx + 36, cy + 44, 12, dimmed ? 0.35f : 1.0f)) {
+					struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+					if (holdImg) {
+						BlitUiSprite(ext->canvas, holdImg, cx + 38, cy + 46);
+					} else {
+						DrawRoundedRectFill(&painter, cx + 38, cy + 48, 8, 6, 2, 0xFFF59E0Bu);
+					}
 				}
 			}
 		}
@@ -22801,9 +22970,7 @@ static void RenderBoxUiOverlay(struct GBAPoketopiaExt* ext) {
 		DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFF161A22u, natLine, 536, 199, mALIGN_LEFT | mALIGN_VCENTER);
 		DrawLabel(&painter, 7, 0xFF64748Bu, "持物", 508, 216, mALIGN_LEFT | mALIGN_VCENTER);
 		if (fm->item != 0) {
-			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, fm->item);
-			if (itemImg) {
-				CompositeImageFitBox(ext->canvas, itemImg, 534, 208, 16, 16);
+			if (DrawItemIcon(ext, ext->canvas, fm->item, 532, 207, 18, 1.0f)) {
 				DrawLabelBoldFit(ext, &painter, 8, 6, 144, 0xFF161A22u, itName, 552, 216, mALIGN_LEFT | mALIGN_VCENTER);
 			} else {
 				DrawLabelBoldFit(ext, &painter, 8, 6, 158, 0xFF161A22u, itName, 536, 216, mALIGN_LEFT | mALIGN_VCENTER);
@@ -24158,10 +24325,7 @@ static void RenderSummaryUiOverlay(struct GBAPoketopiaExt* ext) {
 			DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "バランス調整", 466, 159, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 		if (pkt->heldItem != 0u) {
-			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, pkt->heldItem);
-			if (itemImg) {
-				CompositeImageScaledAlpha(ext->canvas, itemImg, 263, 171, 16, 16, 1.0f);
-			}
+			DrawItemIcon(ext, ext->canvas, pkt->heldItem, 262, 170, 18, 1.0f);
 			char itBuf[32];
 			const char* itName = LookupName(itTable, sItemNamesFallback,
 				sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
@@ -25290,12 +25454,6 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 			if (icon) {
 				BlitUiSprite(ext->canvas, icon, cx + (hasNg ? 6 : 3), cy + 5);
 			}
-			if (mon->heldItem != 0) {
-				struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
-				if (holdImg) {
-					BlitUiSprite(ext->canvas, holdImg, cx + (hasNg ? 29 : 27), cy + 28);
-				}
-			}
 
 			char spBuf[32];
 			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
@@ -25321,10 +25479,25 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 					mon->heldItem, itBuf, sizeof(itBuf), "ITEM")
 				: "もちものなし";
 			bool itemNg = (ng & POKE_SLOT_NG_DUPLICATE_ITEM) != 0u;
+			int itTextX = cx + 39;
+			int itTextMaxW = 120;
+			if (mon->heldItem != 0) {
+				if (DrawItemIcon(ext, ext->canvas, mon->heldItem, cx + 39, cy + 22, 14, 1.0f)) {
+					itTextX = cx + 55;
+					itTextMaxW = 104;
+				} else {
+					struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+					if (holdImg) {
+						BlitUiSprite(ext->canvas, holdImg, cx + 39, cy + 25);
+						itTextX = cx + 49;
+						itTextMaxW = 110;
+					}
+				}
+			}
 			if (itemNg) {
-				DrawLabelBoldFit(ext, &painter, 7, 6, 120, 0xFFB45309u, itName, cx + 39, cy + 29, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelBoldFit(ext, &painter, 7, 6, itTextMaxW, 0xFFB45309u, itName, itTextX, cy + 29, mALIGN_LEFT | mALIGN_VCENTER);
 			} else {
-				DrawLabelFit(&painter, 7, 6, 120, 0xFF526074u, itName, cx + 39, cy + 29, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelFit(&painter, 7, 6, itTextMaxW, 0xFF526074u, itName, itTextX, cy + 29, mALIGN_LEFT | mALIGN_VCENTER);
 			}
 
 			/* Bottom strip inside card: NG badges when offending, else Type badges + Tera/Gimmick indicator */
@@ -27737,10 +27910,7 @@ static void DrawItemUiDetailModal(
 		itemName = LookupName(itTable, sItemNamesFallback,
 			sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
 			row->itemOrShopId, nameBuf, sizeof(nameBuf), "ITEM");
-		struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, row->itemOrShopId);
-		if (itemImg) {
-			CompositeImageScaledAlpha(ext->canvas, itemImg, 100, 108, 32, 32, 1.0f);
-		}
+		DrawItemIcon(ext, ext->canvas, row->itemOrShopId, 100, 108, 32, 1.0f);
 	}
 
 	int titleX = isNonItem ? 172 : (isNone ? 100 : 142);
@@ -27878,10 +28048,7 @@ static void DrawItemUiConfirmModal(
 		itemName = LookupName(itTable, sItemNamesFallback,
 			sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
 			pkt->confirmItemId, nameBuf, sizeof(nameBuf), "ITEM");
-		struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, pkt->confirmItemId);
-		if (itemImg) {
-			CompositeImageScaledAlpha(ext->canvas, itemImg, 152, 150, 28, 28, 1.0f);
-		}
+		DrawItemIcon(ext, ext->canvas, pkt->confirmItemId, 152, 150, 28, 1.0f);
 		if (ResolveItemDetailWithMode(store, pkt->confirmItemId, pkt->balanceModeMask, &det) && det.effectiveDesc) {
 			shortDesc = det.effectiveDesc;
 		}
@@ -28143,10 +28310,7 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 				nameX = 84;
 				nameMaxW = 248;
 			} else {
-				struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, row->itemOrShopId);
-				if (itemImg) {
-					CompositeImageScaledAlpha(ext->canvas, itemImg, 24, ry + 6, 20, 20, isUnlocked ? 1.0f : 0.45f);
-				}
+				DrawItemIcon(ext, ext->canvas, row->itemOrShopId, 24, ry + 6, 20, isUnlocked ? 1.0f : 0.45f);
 				rowName = LookupName(itTable, sItemNamesFallback,
 					sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
 					row->itemOrShopId, nameBuf, sizeof(nameBuf), "ITEM");
@@ -28242,10 +28406,7 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 			detName = LookupName(itTable, sItemNamesFallback,
 				sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
 				selRow->itemOrShopId, detNameBuf, sizeof(detNameBuf), "ITEM");
-			struct mImage* itemImg = LoadCachedSprite(ext, POKE_SPRITE_ITEM, selRow->itemOrShopId);
-			if (itemImg) {
-				CompositeImageScaledAlpha(ext->canvas, itemImg, 460, 113, 32, 32, 1.0f);
-			}
+			DrawItemIcon(ext, ext->canvas, selRow->itemOrShopId, 460, 113, 32, 1.0f);
 		}
 		int dnx = isNonItem ? 520 : (isNone ? 462 : 498);
 		int dnw = 700 - dnx;
