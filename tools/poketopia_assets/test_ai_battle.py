@@ -2105,6 +2105,13 @@ int main(int argc, char** argv) {{
     PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &treq);
     int w0_unrev = treq.baseState.party[1][0].passiveAbility;
 
+    /* Untransformed active packet with ab=Drought, passive_or_0=0 must suppress pre-filled passive Drought. */
+    WriteLE16(ap + 0x02u, {drought}u);
+    WriteLE16(ap + 0x06u, 0u);
+    ap[0x2Cu] = 0u;
+    PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &treq);
+    int w0_dup_ov = treq.baseState.party[1][0].passiveAbility;
+
     /* Transformed active battler with passive_or_0=Chlorophyll must NOT corrupt persistent opp[0]. */
     WriteLE16(ap + 0x00u, {sp['SPECIES_VENUSAUR']}u);
     WriteLE16(ap + 0x02u, {ab['ABILITY_OVERGROW']}u);
@@ -2147,6 +2154,7 @@ int main(int argc, char** argv) {{
 
     int ok = (init_prior == 750
         && w0_unrev == {drought}
+        && w0_dup_ov == 0
         && w0_trans == {chloro}
         && sess_uncorrupted
         && sess.opp[0].revealedPassiveAbility == {drought}u
@@ -2157,9 +2165,9 @@ int main(int argc, char** argv) {{
         && total_perm == 1000
         && w0_off == 0
         && sessOff.opp[0].passivePriorPermille == 0u);
-    printf("{{\\"ok\\":%s,\\"initPrior\\":%d,\\"w0Unrev\\":%d,\\"w0Trans\\":%d,\\"uncorrupt\\":%d,"
+    printf("{{\\"ok\\":%s,\\"initPrior\\":%d,\\"w0Unrev\\":%d,\\"w0DupOv\\":%d,\\"w0Trans\\":%d,\\"uncorrupt\\":%d,"
            "\\"dupPerm\\":%d,\\"validPerm\\":%d,\\"totalPerm\\":%d,\\"w0Off\\":%d}}\\n",
-           ok ? "true" : "false", init_prior, w0_unrev, w0_trans, sess_uncorrupted,
+           ok ? "true" : "false", init_prior, w0_unrev, w0_dup_ov, w0_trans, sess_uncorrupted,
            dup_perm, valid_perm, total_perm, w0_off);
     PoketopiaAiBattleDbDeinit(&bdb);
     PoketopiaAiDbDeinit(&baseDb);
@@ -2203,6 +2211,128 @@ int main(int argc, char** argv) {{
                     "12b. Passive dup-suppression eliminates matching normal ability and transformedFlag stays transient",
                     rr.returncode == 0,
                     rr.stdout.strip() or rr.stderr.strip(),
+                )
+
+            # 12c: White-box PIMC test for passive-only uncertainty (hypCount==1) & reveal-suppressed zeroing.
+            syn1 = td_path / "syn_single"
+            syn1.mkdir()
+            (syn1 / "ai_battle_species_builds.tsv").write_text(
+                f"{SPECIES_BUILDS_HEADER}\n"
+                f"{sunkern}\t1\t{chloro}\t0\t{t_grass}\t{protect}\t{tackle}\t0\t0\t{protect},{tackle}\n",
+                encoding="utf-8",
+            )
+            pimc_src = f"""
+#include "poketopia_ai_battle.c"
+#include <mgba/internal/gba/poketopia_ext.h>
+#include <stdio.h>
+
+static void TestWriteLE16(uint8_t* p, uint16_t v) {{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 3) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[2])) {{
+        PoketopiaAiDbDeinit(&baseDb);
+        return 4;
+    }}
+
+    struct PoketopiaAiBattleInitReq req;
+    memset(&req, 0, sizeof(req));
+    req.format = POKE_AI_FORMAT_SINGLES;
+    req.actingSide = 1u;
+    req.oppCount = 1u;
+    req.balanceModeMask = POKE_AI_BALANCE_MASK_PASSIVE;
+    req.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    req.oppSpecies[0] = {sunkern}u;
+    req.oppLevel[0] = 50u;
+    req.oppType1[0] = {t_grass}u;
+    req.oppType2[0] = {t_grass}u;
+
+    struct PoketopiaAiBattleSession sess;
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &req);
+
+    uint8_t pkt[sizeof(struct PoketopiaAiBattlePacket)];
+    memset(pkt, 0, sizeof(pkt));
+    uint8_t* tp = pkt + 0x010u;
+    TestWriteLE16(tp + 0x00u, 1u);
+    tp[0x05u] = 0x01u;
+    uint8_t* ap = tp + 0x18u;
+    TestWriteLE16(ap + 0x00u, {sunkern}u);
+    ap[0x23u] = 0u;
+
+    struct PoketopiaAiBattleThinkReq treq;
+    PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &treq);
+
+    int maxWorldsUnrev = 0;
+    int sawActive = 0;
+    int sawInactive = 0;
+    for (uint32_t seed = 1u; seed <= 12u; ++seed) {{
+        treq.searchSeed = seed;
+        struct SearchPimcWorld worlds[SEARCH_MAX_PIMC_WORLDS];
+        uint8_t wc = SearchBuildPimcWorlds(&bdb, &sess, &treq, 1000u, worlds);
+        if ((int) wc > maxWorldsUnrev) maxWorldsUnrev = (int) wc;
+        for (uint8_t w = 1u; w < wc; ++w) {{
+            uint16_t p = worlds[w].st.party[1][0].passiveAbility;
+            if (p == {drought}u) sawActive = 1;
+            else if (p == 0u) sawInactive = 1;
+        }}
+    }}
+
+    /* Reveal normal ability == species passive (Drought): passivePriorPermille must zero & collapse to 1 world. */
+    struct PoketopiaAiBattleObsEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.eventSeq = 1u;
+    ev.eventType = POKE_AIB_EVT_ABILITY_REVEALED;
+    ev.battler = 0u;
+    ev.partySlot = 0u;
+    ev.arg0 = {drought}u;
+    PoketopiaAiBattleSessionObserve(&sess, &ev);
+
+    struct SearchPimcWorld worldsAfter[SEARCH_MAX_PIMC_WORLDS];
+    uint8_t wcAfter = SearchBuildPimcWorlds(&bdb, &sess, &treq, 1000u, worldsAfter);
+
+    int ok = (sess.opp[0].hypCount == 1u
+        && maxWorldsUnrev > 1
+        && sawActive
+        && sawInactive
+        && sess.opp[0].passivePriorPermille == 0u
+        && wcAfter == 1u);
+    printf("{{\\"ok\\":%s,\\"hypCount\\":%u,\\"maxWorldsUnrev\\":%d,\\"sawActive\\":%d,\\"sawInactive\\":%d,"
+           "\\"priorAfter\\":%u,\\"wcAfter\\":%u}}\\n",
+           ok ? "true" : "false", sess.opp[0].hypCount, maxWorldsUnrev, sawActive, sawInactive,
+           sess.opp[0].passivePriorPermille, wcAfter);
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return ok ? 0 : 1;
+}}
+"""
+            pimc_file = td_path / "pimc_pas.c"
+            pimc_bin = td_path / "pimc_pas"
+            pimc_file.write_text(pimc_src, encoding="utf-8")
+            comp2 = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    f"-I{mgba_root / 'src' / 'gba'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(pimc_file),
+                    "-o", str(pimc_bin),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp2.returncode != 0:
+                check("12c. PIMC passive-only uncertainty & reveal-suppressed collapse", False, comp2.stderr)
+            else:
+                rr2 = subprocess.run([str(pimc_bin), str(assets_dir), str(syn1)], text=True, capture_output=True, check=False)
+                check(
+                    "12c. SearchBuildPimcWorlds samples passive-only uncertainty (hypCount==1) and collapses when suppressed",
+                    rr2.returncode == 0,
+                    rr2.stdout.strip() or rr2.stderr.strip(),
                 )
     except Exception as exc:
         check("12. Passive Bayesian prior and reveal locking", False, str(exc))

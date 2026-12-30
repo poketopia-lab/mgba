@@ -2608,6 +2608,15 @@ void PoketopiaAiBattleSessionObserve(
 				}
 			} else if (slot->revealedAbility != ev->arg0) {
 				slot->revealedAbility = ev->arg0;
+				/* Clear passive prior if revealed normal ability duplicate-suppresses the species passive. */
+				if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) != 0u
+						&& slot->revealedPassiveAbility == 0u
+						&& sess->db && sess->db->baseDb
+						&& PoketopiaAiGetPassiveForMask(
+							sess->db->baseDb, sess->balanceModeMask,
+							slot->species, slot->revealedAbility) == 0u) {
+					slot->passivePriorPermille = 0u;
+				}
 				needsRefilter = true;
 			}
 		}
@@ -6265,7 +6274,14 @@ static uint8_t SearchBuildPimcWorlds(
 	}
 	bool hasUncertainty = false;
 	for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
-		if (sess->opp[i].species != 0u && !sess->opp[i].fainted && sess->opp[i].hypCount > 1u) {
+		if (sess->opp[i].species == 0u || sess->opp[i].fainted) {
+			continue;
+		}
+		bool hasPassiveUnc = (sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) != 0u
+			&& sess->opp[i].revealedPassiveAbility == 0u
+			&& sess->opp[i].passivePriorPermille > 0u
+			&& sess->opp[i].passivePriorPermille < 1000u;
+		if (sess->opp[i].hypCount > 1u || hasPassiveUnc) {
 			hasUncertainty = true;
 			break;
 		}
@@ -7412,6 +7428,10 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 			m->passiveAbility = (passiveRaw != 0u && passiveRaw != m->ability) ? passiveRaw : 0u;
 		} else if (passiveRaw != 0u) {
 			m->passiveAbility = (passiveRaw != m->ability) ? passiveRaw : 0u;
+		}
+		/* Enforce duplicate suppression even when passiveRaw == 0 and live ability overrides pre-fill. */
+		if (m->passiveAbility == m->ability) {
+			m->passiveAbility = 0u;
 		}
 		m->activeGimmick = activeGimmick;
 		m->turnsOnField = WireComputeEffectiveTurnsOnField(sess, simSide, flank, partySlot, req.turnNumber);
