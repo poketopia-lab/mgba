@@ -15,15 +15,107 @@
 #include FT_STROKER_H
 
 #define DPI 100
+#define MFONT_GLYPH_CACHE_BUCKETS 4096u
+#define MFONT_GLYPH_CACHE_MASK (MFONT_GLYPH_CACHE_BUCKETS - 1u)
 
 static _Atomic size_t libraryOpen = 0;
 static FT_Library library;
+
+struct mFontGlyphCacheEntry {
+	uint64_t key;
+	int32_t advanceX;
+	int32_t advanceY;
+	int16_t bitmapLeft;
+	int16_t bitmapTop;
+	uint16_t width;
+	uint16_t height;
+	uint8_t* bitmap;
+	bool occupied;
+	bool hasBitmap;
+};
 
 struct mFont {
 	FT_Face face;
 	FT_Stroker stroker;
 	unsigned emHeight;
+	bool sizeInitialized;
+	bool hasKerning;
+	struct mFontGlyphCacheEntry* glyphCache;
 };
+
+/*
+ * Looks up or rasterizes a single LIGHT-hinted grayscale glyph for the font's
+ * current emHeight and caches both advance metrics and tightly packed L8 bitmap.
+ *
+ * Params:
+ *   font      - Open mFont instance with an active emHeight.
+ *   codepoint - Unicode scalar value to resolve.
+ * Returns:
+ *   Pointer to the cached entry on success, or NULL if FreeType fails to load.
+ * Preconditions:
+ *   font != NULL and font->face != NULL.
+ * Postconditions:
+ *   Returned entry stays valid until the next lookup evicts its hash bucket or
+ *   mFontDestroy(font) runs.
+ */
+static const struct mFontGlyphCacheEntry* _mFontGetCachedGlyph(struct mFont* font, uint32_t codepoint) {
+	if (!font->glyphCache) {
+		font->glyphCache = calloc(MFONT_GLYPH_CACHE_BUCKETS, sizeof(*font->glyphCache));
+		if (!font->glyphCache) {
+			return NULL;
+		}
+	}
+
+	uint64_t key = (((uint64_t) font->emHeight) << 32) | (uint64_t) codepoint;
+	uint32_t slot = (uint32_t) (((key * 0x9E3779B97F4A7C15ULL) >> 52) & MFONT_GLYPH_CACHE_MASK);
+	struct mFontGlyphCacheEntry* entry = &font->glyphCache[slot];
+	if (entry->occupied && entry->key == key) {
+		return entry;
+	}
+
+	FT_Face face = font->face;
+	if (FT_Load_Char(face, codepoint, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LIGHT)) {
+		return NULL;
+	}
+
+	/* Evict prior occupant cleanly before populating new glyph data. */
+	free(entry->bitmap);
+	memset(entry, 0, sizeof(*entry));
+	entry->key = key;
+	entry->occupied = true;
+	entry->advanceX = (int32_t) face->glyph->advance.x;
+	entry->advanceY = (int32_t) face->glyph->advance.y;
+
+	if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_LIGHT) == 0) {
+		FT_Bitmap* bmp = &face->glyph->bitmap;
+		if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY) {
+			entry->bitmapLeft = (int16_t) face->glyph->bitmap_left;
+			entry->bitmapTop = (int16_t) face->glyph->bitmap_top;
+			entry->width = (uint16_t) bmp->width;
+			entry->height = (uint16_t) bmp->rows;
+			entry->hasBitmap = true;
+			if (bmp->width > 0 && bmp->rows > 0 && bmp->buffer) {
+				size_t bytes = (size_t) bmp->width * (size_t) bmp->rows;
+				entry->bitmap = malloc(bytes);
+				if (entry->bitmap) {
+					int pitch = bmp->pitch;
+					for (unsigned r = 0; r < bmp->rows; ++r) {
+						const uint8_t* srcRow = (pitch >= 0)
+							? (bmp->buffer + (size_t) r * (size_t) pitch)
+							: (bmp->buffer + (size_t) (bmp->rows - 1u - r) * (size_t) (-pitch));
+						memcpy(entry->bitmap + (size_t) r * (size_t) bmp->width, srcRow, bmp->width);
+					}
+				} else {
+					entry->width = 0;
+					entry->height = 0;
+					entry->hasBitmap = false;
+				}
+			}
+		}
+	}
+
+	return entry;
+}
 
 static void _makeTemporaryImage(struct mImage* out, FT_Bitmap* in) {
 	out->data = in->buffer;
@@ -61,11 +153,18 @@ struct mFont* mFontOpen(const char* path) {
 	struct mFont* font = calloc(1, sizeof(*font));
 	font->face = face;
 	font->stroker = stroker;
+	font->hasKerning = FT_HAS_KERNING(face) != 0;
 	mFontSetSize(font, 8 << mFONT_FRACT_BITS);
 	return font;
 }
 
 void mFontDestroy(struct mFont* font) {
+	if (font->glyphCache) {
+		for (unsigned i = 0; i < MFONT_GLYPH_CACHE_BUCKETS; ++i) {
+			free(font->glyphCache[i].bitmap);
+		}
+		free(font->glyphCache);
+	}
 	FT_Done_Face(font->face);
 	FT_Stroker_Done(font->stroker);
 	free(font);
@@ -81,7 +180,11 @@ unsigned mFontSize(const struct mFont* font) {
 }
 
 void mFontSetSize(struct mFont* font, unsigned pt) {
+	if (font->sizeInitialized && font->emHeight == pt) {
+		return;
+	}
 	font->emHeight = pt;
+	font->sizeInitialized = true;
 	FT_Set_Char_Size(font->face, 0, pt, DPI, DPI);
 }
 
@@ -106,14 +209,28 @@ const char* mFontRunMetrics(struct mFont* font, const char* text, struct mTextRu
 			return text;
 		}
 
+		const struct mFontGlyphCacheEntry* cached = _mFontGetCachedGlyph(font, codepoint);
+		if (cached) {
+			if (font->hasKerning && lastGlyph != 0) {
+				FT_Vector kerning = {0};
+				FT_Get_Kerning(face, lastGlyph, codepoint, FT_KERNING_DEFAULT, &kerning);
+				width += kerning.x;
+			}
+			width += cached->advanceX;
+			lastGlyph = codepoint;
+			continue;
+		}
+
 		if (FT_Load_Char(face, codepoint, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LIGHT)) {
 			lastGlyph = 0;
 			continue;
 		}
 
-		FT_Vector kerning = {0};
-		FT_Get_Kerning(face, lastGlyph, codepoint, FT_KERNING_DEFAULT, &kerning);
-		width += kerning.x;
+		if (font->hasKerning && lastGlyph != 0) {
+			FT_Vector kerning = {0};
+			FT_Get_Kerning(face, lastGlyph, codepoint, FT_KERNING_DEFAULT, &kerning);
+			width += kerning.x;
+		}
 		width += face->glyph->advance.x;
 
 		lastGlyph = codepoint;
@@ -165,6 +282,34 @@ static const char* mPainterDrawTextRun(struct mPainter* painter, const char* tex
 			return text;
 		}
 
+		if (!stroke) {
+			const struct mFontGlyphCacheEntry* cached = _mFontGetCachedGlyph(painter->font, codepoint);
+			if (cached && cached->hasBitmap) {
+				if (painter->font->hasKerning && lastCodepoint != 0) {
+					FT_Vector kerning = {0};
+					FT_Get_Kerning(face, lastCodepoint, codepoint, FT_KERNING_DEFAULT, &kerning);
+					x += kerning.x;
+					y += kerning.y;
+				}
+				if (cached->width > 0 && cached->height > 0 && cached->bitmap) {
+					struct mImage image = {
+						.data = cached->bitmap,
+						.width = cached->width,
+						.height = cached->height,
+						.stride = cached->width,
+						.palette = NULL,
+						.format = mCOLOR_L8,
+						.depth = 1,
+					};
+					mPainterDrawMask(painter, &image, (x >> mFONT_FRACT_BITS) + cached->bitmapLeft, (y >> mFONT_FRACT_BITS) - cached->bitmapTop);
+				}
+				x += cached->advanceX;
+				y += cached->advanceY;
+				lastCodepoint = codepoint;
+				continue;
+			}
+		}
+
 		if (FT_Load_Char(face, codepoint, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_LIGHT)) {
 			lastCodepoint = 0;
 			continue;
@@ -208,10 +353,12 @@ static const char* mPainterDrawTextRun(struct mPainter* painter, const char* tex
 		struct mImage image;
 		_makeTemporaryImage(&image, bitmap);
 
-		FT_Vector kerning = {0};
-		FT_Get_Kerning(face, lastCodepoint, codepoint, FT_KERNING_DEFAULT, &kerning);
-		x += kerning.x;
-		y += kerning.y;
+		if (painter->font->hasKerning && lastCodepoint != 0) {
+			FT_Vector kerning = {0};
+			FT_Get_Kerning(face, lastCodepoint, codepoint, FT_KERNING_DEFAULT, &kerning);
+			x += kerning.x;
+			y += kerning.y;
+		}
 
 		mPainterDrawMask(painter, &image, (x >> mFONT_FRACT_BITS) + left, (y >> mFONT_FRACT_BITS) - top);
 		x += face->glyph->advance.x;

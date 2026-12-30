@@ -879,6 +879,74 @@ void mPainterDrawMask(struct mPainter* painter, const struct mImage* mask, int x
 
 	COMPOSITE_BOUNDS_INIT(mask, painter->backing);
 
+	/*
+	 * Fast L8 glyph-mask blending path for 32-bit native XBGR8 and cached ABGR8
+	 * surfaces: skips zero-alpha mask pixels and avoids per-pixel mColorConvert
+	 * switches and 32-bit divisions when blending onto opaque or empty pixels.
+	 */
+	if (mask->format == mCOLOR_L8 && mask->depth == 1
+	 && (painter->blend || painter->fillColor < 0xFF000000u)
+	 && painter->backing->depth == 4
+	 && (painter->backing->format == mCOLOR_XBGR8 || painter->backing->format == mCOLOR_ABGR8)) {
+		uint32_t fillA = painter->fillColor >> 24;
+		if (fillA == 0u) {
+			return;
+		}
+		uint32_t sr = (painter->fillColor >> 16) & 0xFFu;
+		uint32_t sg = (painter->fillColor >> 8) & 0xFFu;
+		uint32_t sb = painter->fillColor & 0xFFu;
+		uint32_t opaqueNative = 0xFF000000u | (sb << 16) | (sg << 8) | sr;
+		bool dstHasAlpha = (painter->backing->format == mCOLOR_ABGR8);
+		uint32_t* dstBase = (uint32_t*) painter->backing->data;
+		const uint8_t* maskBase = (const uint8_t*) mask->data;
+
+		for (int ry = 0; ry < srcRect.height; ++ry) {
+			uint32_t* dstRow = dstBase + (size_t) (dstStartY + ry) * painter->backing->stride + dstStartX;
+			const uint8_t* maskRow = maskBase + (size_t) (srcStartY + ry) * mask->stride + srcStartX;
+			for (int rx = 0; rx < srcRect.width; ++rx) {
+				uint32_t ma = maskRow[rx];
+				if (ma == 0u) {
+					continue;
+				}
+				uint32_t sa = (fillA == 255u) ? ma : ((fillA * ma) / 255u);
+				if (sa == 0u) {
+					continue;
+				}
+				if (sa == 255u) {
+					dstRow[rx] = opaqueNative;
+					continue;
+				}
+				uint32_t dp = dstRow[rx];
+				uint32_t da = dstHasAlpha ? (dp >> 24) : 255u;
+				if (da == 0u) {
+					dstRow[rx] = (sa << 24) | (sb << 16) | (sg << 8) | sr;
+					continue;
+				}
+				uint32_t ia = 255u - sa;
+				uint32_t dr = dp & 0xFFu;
+				uint32_t dg = (dp >> 8) & 0xFFu;
+				uint32_t db = (dp >> 16) & 0xFFu;
+				if (da == 255u) {
+					uint32_t or_ = (sr * sa + dr * ia + 127u) / 255u;
+					uint32_t og_ = (sg * sa + dg * ia + 127u) / 255u;
+					uint32_t ob_ = (sb * sa + db * ia + 127u) / 255u;
+					dstRow[rx] = 0xFF000000u | (ob_ << 16) | (og_ << 8) | or_;
+				} else {
+					uint32_t wSrc = sa * 255u;
+					uint32_t wDst = da * ia;
+					uint32_t wOut = wSrc + wDst;
+					uint32_t outA = (wOut + 127u) / 255u;
+					uint32_t half = wOut >> 1;
+					uint32_t or_ = (sr * wSrc + dr * wDst + half) / wOut;
+					uint32_t og_ = (sg * wSrc + dg * wDst + half) / wOut;
+					uint32_t ob_ = (sb * wSrc + db * wDst + half) / wOut;
+					dstRow[rx] = (outA << 24) | (ob_ << 16) | (og_ << 8) | or_;
+				}
+			}
+		}
+		return;
+	}
+
 	for (y = 0; y < srcRect.height; ++y) {
 		uintptr_t dstPixel = (uintptr_t) PIXEL(painter->backing, dstStartX, dstStartY + y);
 		uintptr_t maskPixel = (uintptr_t) PIXEL(mask, srcStartX, srcStartY + y);

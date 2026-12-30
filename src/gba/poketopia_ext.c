@@ -1806,8 +1806,42 @@ static struct mImage* LoadUiSprite(struct GBAPoketopiaExt* ext, enum PoketopiaUi
 }
 
 /*
+ * Blends an ARGB source color (sa, sr, sg, sb) over a destination ABGR8 pixel
+ * using exact straight-alpha Porter-Duff source-over semantics so cached
+ * transparent battle overlays match direct compositing over the live arena.
+ */
+static inline uint32_t BlendArgbOverAbgr8(uint32_t dp, uint32_t sa, uint32_t sr, uint32_t sg, uint32_t sb) {
+	if (sa == 255u) {
+		return 0xFF000000u | (sb << 16) | (sg << 8) | sr;
+	}
+	uint32_t da = dp >> 24;
+	if (da == 0u) {
+		return (sa << 24) | (sb << 16) | (sg << 8) | sr;
+	}
+	uint32_t ia = 255u - sa;
+	uint32_t dr = dp & 0xFFu;
+	uint32_t dg = (dp >> 8) & 0xFFu;
+	uint32_t db = (dp >> 16) & 0xFFu;
+	if (da == 255u) {
+		uint32_t or_ = (sr * sa + dr * ia + 127u) / 255u;
+		uint32_t og_ = (sg * sa + dg * ia + 127u) / 255u;
+		uint32_t ob_ = (sb * sa + db * ia + 127u) / 255u;
+		return 0xFF000000u | (ob_ << 16) | (og_ << 8) | or_;
+	}
+	uint32_t wSrc = sa * 255u;
+	uint32_t wDst = da * ia;
+	uint32_t wOut = wSrc + wDst;
+	uint32_t outA = (wOut + 127u) / 255u;
+	uint32_t half = wOut >> 1;
+	uint32_t or_ = (sr * wSrc + dr * wDst + half) / wOut;
+	uint32_t og_ = (sg * wSrc + dg * wDst + half) / wOut;
+	uint32_t ob_ = (sb * wSrc + db * wDst + half) / wOut;
+	return (outA << 24) | (ob_ << 16) | (og_ << 8) | or_;
+}
+
+/*
  * Fast direct-buffer rectangle fill/blend in physical canvas pixels (1440x960).
- * Uses direct 32-bit XBGR8 row fills for opaque rects (memcpy row duplication)
+ * Uses direct 32-bit XBGR8/ABGR8 row fills for opaque rects (memcpy row duplication)
  * and fast fixed-point source-over blending for translucent panels/scrims.
  */
 static void FillRectPhysFast(struct mImage* dst, int px, int py, int pw, int ph, uint32_t argb) {
@@ -1829,7 +1863,7 @@ static void FillRectPhysFast(struct mImage* dst, int px, int py, int pw, int ph,
 	}
 	int span = x1 - x0;
 
-	if (dst->format == mCOLOR_XBGR8 && dst->depth == 4u) {
+	if ((dst->format == mCOLOR_XBGR8 || dst->format == mCOLOR_ABGR8) && dst->depth == 4u) {
 		uint32_t* base = (uint32_t*) dst->data;
 		uint32_t sr = (argb >> 16) & 0xFFu;
 		uint32_t sg = (argb >> 8) & 0xFFu;
@@ -1843,6 +1877,13 @@ static void FillRectPhysFast(struct mImage* dst, int px, int py, int pw, int ph,
 			size_t rowBytes = (size_t) span * sizeof(uint32_t);
 			for (int y = y0 + 1; y < y1; ++y) {
 				memcpy(base + (size_t) y * dst->stride + x0, firstRow, rowBytes);
+			}
+		} else if (dst->format == mCOLOR_ABGR8) {
+			for (int y = y0; y < y1; ++y) {
+				uint32_t* row = base + (size_t) y * dst->stride + x0;
+				for (int i = 0; i < span; ++i) {
+					row[i] = BlendArgbOverAbgr8(row[i], sa, sr, sg, sb);
+				}
 			}
 		} else {
 			uint32_t ia = 255u - sa;
@@ -1881,6 +1922,8 @@ static void FillRectPhysFast(struct mImage* dst, int px, int py, int pw, int ph,
 /*
  * Fast 2x integer sprite compositor mapping logical (logX, logY) onto the
  * 1440x960 physical canvas with optional global opacity alpha in [0, 1].
+ * Uses direct 32-bit reads for loaded ABGR8/XBGR8 PNG sprites and supports both
+ * opaque XBGR8 framebuffers and transparent ABGR8 cached overlay layers.
  */
 static void BlitUiSpriteAlpha(struct mImage* dst, const struct mImage* src, int logX, int logY, float alpha) {
 	if (!dst || !src || !dst->data || !src->data || alpha <= 0.001f) {
@@ -1910,15 +1953,35 @@ static void BlitUiSpriteAlpha(struct mImage* dst, const struct mImage* src, int 
 		return;
 	}
 
-	if (dst->format == mCOLOR_XBGR8 && dst->depth == 4u) {
+	if ((dst->format == mCOLOR_XBGR8 || dst->format == mCOLOR_ABGR8) && dst->depth == 4u) {
 		uint32_t* dBase = (uint32_t*) dst->data;
+		bool dstHasAlpha = (dst->format == mCOLOR_ABGR8);
+		bool srcFastAbgr = (src->depth == 4u && (src->format == mCOLOR_ABGR8 || src->format == mCOLOR_XBGR8));
+		bool srcOpaqueOnly = (src->format == mCOLOR_XBGR8);
+		const uint32_t* sBase = srcFastAbgr ? (const uint32_t*) src->data : NULL;
 		for (int sy = syStart; sy < syEnd; ++sy) {
 			int ty = py0 + sy * S;
+			const uint32_t* sRow = sBase ? (sBase + (size_t) sy * src->stride) : NULL;
 			for (int sx = sxStart; sx < sxEnd; ++sx) {
-				uint32_t sp = mImageGetPixel(src, (unsigned) sx, (unsigned) sy);
-				uint32_t sa = (sp >> 24) & 0xFFu;
-				if (sa == 0u) {
-					continue;
+				uint32_t sa, sr, sg, sb;
+				if (sRow) {
+					uint32_t sp = sRow[sx];
+					sa = srcOpaqueOnly ? 255u : (sp >> 24);
+					if (sa == 0u) {
+						continue;
+					}
+					sr = sp & 0xFFu;
+					sg = (sp >> 8) & 0xFFu;
+					sb = (sp >> 16) & 0xFFu;
+				} else {
+					uint32_t sp = mImageGetPixel(src, (unsigned) sx, (unsigned) sy);
+					sa = (sp >> 24) & 0xFFu;
+					if (sa == 0u) {
+						continue;
+					}
+					sr = (sp >> 16) & 0xFFu;
+					sg = (sp >> 8) & 0xFFu;
+					sb = sp & 0xFFu;
 				}
 				if (aScale < 256u) {
 					sa = (sa * aScale) >> 8;
@@ -1927,9 +1990,6 @@ static void BlitUiSpriteAlpha(struct mImage* dst, const struct mImage* src, int 
 					}
 				}
 				int tx = px0 + sx * S;
-				uint32_t sr = (sp >> 16) & 0xFFu;
-				uint32_t sg = (sp >> 8) & 0xFFu;
-				uint32_t sb = sp & 0xFFu;
 				if (sa == 255u) {
 					uint32_t native = 0xFF000000u | (sb << 16) | (sg << 8) | sr;
 					for (int oy = 0; oy < S; ++oy) {
@@ -1939,6 +1999,16 @@ static void BlitUiSpriteAlpha(struct mImage* dst, const struct mImage* src, int 
 						for (int ox = 0; ox < S; ++ox) {
 							int xx = tx + ox;
 							if (xx >= 0 && xx < dw) row[xx] = native;
+						}
+					}
+				} else if (dstHasAlpha) {
+					for (int oy = 0; oy < S; ++oy) {
+						int yy = ty + oy;
+						if (yy < 0 || yy >= dh) continue;
+						uint32_t* row = dBase + (size_t) yy * dst->stride;
+						for (int ox = 0; ox < S; ++ox) {
+							int xx = tx + ox;
+							if (xx >= 0 && xx < dw) row[xx] = BlendArgbOverAbgr8(row[xx], sa, sr, sg, sb);
 						}
 					}
 				} else {
@@ -2039,6 +2109,51 @@ static void CompositeImageAlphaClipped(
 	}
 
 	uint32_t aScale = (uint32_t) (alpha * 256.0f + 0.5f);
+	if ((dst->format == mCOLOR_XBGR8 || dst->format == mCOLOR_ABGR8) && dst->depth == 4u
+	 && (src->format == mCOLOR_ABGR8 || src->format == mCOLOR_XBGR8) && src->depth == 4u) {
+		uint32_t* dBase = (uint32_t*) dst->data;
+		const uint32_t* sBase = (const uint32_t*) src->data;
+		bool dstHasAlpha = (dst->format == mCOLOR_ABGR8);
+		bool srcOpaqueOnly = (src->format == mCOLOR_XBGR8);
+		for (int dy = y0; dy < y1; ++dy) {
+			unsigned sy = (unsigned) ((dy - py) / S);
+			const uint32_t* sRow = sBase + (size_t) sy * src->stride;
+			uint32_t* dRow = dBase + (size_t) dy * dst->stride;
+			for (int dx = x0; dx < x1; ++dx) {
+				unsigned sx = (unsigned) ((dx - px) / S);
+				uint32_t sp = sRow[sx];
+				uint32_t sa = srcOpaqueOnly ? 255u : (sp >> 24);
+				if (sa == 0u) {
+					continue;
+				}
+				sa = (sa * aScale) >> 8;
+				if (sa == 0u) {
+					continue;
+				}
+				if (sa > 255u) {
+					sa = 255u;
+				}
+				uint32_t sr = sp & 0xFFu;
+				uint32_t sg = (sp >> 8) & 0xFFu;
+				uint32_t sb = (sp >> 16) & 0xFFu;
+				if (dstHasAlpha) {
+					dRow[dx] = BlendArgbOverAbgr8(dRow[dx], sa, sr, sg, sb);
+				} else {
+					uint32_t ia = 255u - sa;
+					uint32_t dp = dRow[dx];
+					uint32_t dr = dp & 0xFFu;
+					uint32_t dg = (dp >> 8) & 0xFFu;
+					uint32_t db = (dp >> 16) & 0xFFu;
+					uint32_t or_ = (sr * sa + dr * ia + 127u) / 255u;
+					uint32_t og_ = (sg * sa + dg * ia + 127u) / 255u;
+					uint32_t ob_ = (sb * sa + db * ia + 127u) / 255u;
+					dRow[dx] = 0xFF000000u | (ob_ << 16) | (og_ << 8) | or_;
+				}
+			}
+		}
+		return;
+	}
+
 	for (int dy = y0; dy < y1; ++dy) {
 		unsigned sy = (unsigned) ((dy - py) / S);
 		for (int dx = x0; dx < x1; ++dx) {
@@ -4726,6 +4841,8 @@ static void PlayLogDiagEvent(const struct GBA* gba, struct GBAPoketopiaExt* ext)
 }
 
 static void DestroyAiBattleWorker(struct GBAPoketopiaExt* ext);
+static void ResetBattleRenderCache(struct GBAPoketopiaExt* ext);
+static void DestroyBattleRenderCache(struct GBAPoketopiaExt* ext);
 
 void GBAPoketopiaInit(struct GBAPoketopiaExt* ext) {
 	memset(ext, 0, sizeof(*ext));
@@ -4844,6 +4961,7 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	ext->hudFrameCounter = 0;
 	ext->modalCacheValid = false;
 	ext->modalCacheKey = 0;
+	ResetBattleRenderCache(ext);
 	ext->diagArg0 = 0;
 	ext->diagArg1 = 0;
 	PlayLogResetTrackers(ext);
@@ -4888,6 +5006,7 @@ void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext) {
 		mImageDestroy(ext->modalCanvas);
 		ext->modalCanvas = NULL;
 	}
+	DestroyBattleRenderCache(ext);
 	ext->modalCacheValid = false;
 	ext->fontChecked = false;
 }
@@ -16463,27 +16582,192 @@ static void DrawBattleMoveDetailOverlay(
 }
 
 /*
- * Renders the 720x480 HD Battle Command UI (HPT8 v1) over the live 3x arena,
- * including top-bar BAL/BONUS/PAS pills and the 3-row acting context strip
- * (held item, normal ability, and passive ability when actingPassiveAbility != 0).
+ * Draws the 27px HPT8 top stadium bar (y=0..26, physical rows 0..53) during
+ * Command phases (ACTION / MOVE / TARGET), strictly clearing the y=30+ healthbar
+ * plates below so timer-only ticks can refresh this strip in isolation.
+ */
+static void DrawBattleCommandTopBar(
+	struct GBAPoketopiaExt* ext, struct mPainter* painter, struct mImage* frameImg,
+	const struct PoketopiaBattleUiPacket* pkt) {
+	bool isWild = (pkt->isWild != 0);
+	bool isDoubles = (pkt->isDoubles != 0);
+	bool canForfeit = ((pkt->uiFlags & POKE_BATTLE_UI_FLAG_CAN_FORFEIT) != 0);
+	bool surrPressed = ((ext->vkeys & POKE_EXT_VKEY_SURRENDER) != 0) || (pkt->surrenderHoldPct > 0);
+	bool zlPressed = ((ext->vkeys & POKE_EXT_VKEY_ZL) != 0);
+	const char* surrenderVerb = isWild ? "逃げる" : "降参";
+
+	/* =====================================================================
+	 * 1. Top Stadium Bar (y=0..26, 27px; strictly clears y=30+ double plates)
+	 *    Slanted obsidian slabs + 6-slot Pokeball rows + field countdown pills.
+	 * ===================================================================== */
+	struct mImage* topBarImg = LoadUiSprite(ext, POKE_UI_BATTLE_TOP_BAR_RICH);
+	if (!topBarImg) {
+		topBarImg = LoadUiSprite(ext, POKE_UI_TOP_BAR_BG);
+	}
+	if (topBarImg) {
+		BlitUiSprite(frameImg, topBarImg, 0, 0);
+	} else {
+		DrawBox(painter, 0, 0, POKE_EXT_WIDTH, 27, 0xFF161A22u, 0, 0);
+		DrawBox(painter, 0, 24, 360, 2, 0xFF1E9E76u, 0, 0);
+		DrawBox(painter, 360, 24, 360, 2, 0xFFE62845u, 0, 0);
+		DrawBox(painter, 352, 24, 16, 2, 0xFFF6C038u, 0, 0);
+		DrawBox(painter, 0, 26, POKE_EXT_WIDTH, 1, 0xFF0B0E14u, 0, 0);
+	}
+
+	if (canForfeit && pkt->surrenderHoldPct > 0) {
+		uint8_t pct = (pkt->surrenderHoldPct <= 100u) ? pkt->surrenderHoldPct : 100u;
+		DrawSlantedSlab(painter, 0, 2, 420, 21, 0, -10, 0xFF161A22u, 0xFFF6C038u, 0xFF283040u);
+		int fillW = (int) ((406u * pct) / 100u);
+		DrawSlantedProgressFill(painter, 0, 2, 420, 21, 0, -10, fillW, 0xFFE62845u);
+		int chipW = DrawUiButtonChip(painter, 10, 12, "SEL", POKE_UI_CHIP_PRESSED, true);
+		char holdBuf[64];
+		snprintf(holdBuf, sizeof(holdBuf), "%s %u%%  %s",
+			surrenderVerb, (unsigned) pct,
+			(pkt->surrenderMode == 1u) ? "長押しで確定..." : "長押しで確認を開く...");
+		DrawLabelBold(ext, painter, 8, 0xFFFFFFFFu, holdBuf, 10 + chipW + 8, 12, mALIGN_LEFT | mALIGN_VCENTER);
+		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
+		int pillMaxX = 568;
+		int holdRightMinX = 424;
+		int timerW = DrawBattleTimerPill(
+			ext, painter, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+			false, pillMaxX, 5, 16, pillMaxX - holdRightMinX, true, 1.0f);
+		if (timerW > 0) {
+			pillMaxX -= timerW + 4;
+		}
+		int balMaxW = (timerW > 0) ? (pillMaxX - holdRightMinX) : 142;
+		if (balMaxW > 0) {
+			DrawBalanceModePills(ext, painter, pkt->balanceModeMask, pillMaxX, 5, 16, balMaxW, true, 1.0f);
+		}
+	} else {
+		bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
+		bool hasTimerPill = ((pkt->timerFlags & POKE_BUI_TIMER_FLAG_ENABLED) != 0u);
+		bool compactTopBar = hasBalPills || hasTimerPill;
+		/* Compact left/ball slabs when BAL/BONUS/PAS or timer pills are active so 2+ field pills still fit. */
+		int forfeitW = compactTopBar ? 104 : 138;
+		int fmtX = compactTopBar ? 106 : 140;
+		int fmtW = compactTopBar ? 68 : 86;
+		int fmtCx = compactTopBar ? 135 : 178;
+		int pBallX = compactTopBar ? 176 : 228;
+		int pBallW = compactTopBar ? 102 : 106;
+		int pBallsDrawX = compactTopBar ? 178 : 232;
+		int vsX = compactTopBar ? 283 : 342;
+		int oBallX = compactTopBar ? 298 : 356;
+		int oBallW = compactTopBar ? 102 : 106;
+		int oBallsDrawX = compactTopBar ? 300 : 360;
+
+		if (canForfeit) {
+			DrawSlantedSlab(painter, 0, 2, forfeitW, 21, 0, -10, 0xFF161A22u, 0xFFE62845u, 0xFF262D3Bu);
+			DrawBox(painter, 0, 3, 4, 19, 0xFFE62845u, 0, 0);
+			int chipW = DrawUiButtonChip(
+				painter, 8, 12, "SEL",
+				surrPressed ? POKE_UI_CHIP_PRESSED : POKE_UI_CHIP_DEFAULT, true);
+			char chipBuf[24];
+			if (pkt->surrenderMode == 0u) {
+				snprintf(chipBuf, sizeof(chipBuf), "%s", surrenderVerb);
+			} else {
+				snprintf(chipBuf, sizeof(chipBuf), "%s(長押)", surrenderVerb);
+			}
+			int chipTextX = 8 + chipW + 5;
+			int chipTextMaxW = (forfeitW - 7) - chipTextX;
+			DrawLabelBoldFit(ext, painter, 7, 5, (chipTextMaxW > 12) ? chipTextMaxW : 12,
+				0xFFFFFFFFu, chipBuf, chipTextX, 12, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+
+		/* Format & Turn Slanted Slab */
+		char fmtBuf[48];
+		snprintf(fmtBuf, sizeof(fmtBuf), "%s T%u",
+			isDoubles ? "ダブル" : (isWild ? "野生" : "シングル"),
+			(unsigned) (pkt->turnNumber > 0 ? pkt->turnNumber : 1u));
+		DrawSlantedSlab(painter, fmtX, 2, fmtW, 21, -10, -10, 0xFF1D2330u, 0xFF64748Bu, 0xFF2F384Cu);
+		DrawLabelBoldFit(ext, painter, 7, 5, fmtW - 14, 0xFFF3F6F9u, fmtBuf, fmtCx, 12, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		/* Player 6-Slot Pokeball Row */
+		DrawSlantedSlab(painter, pBallX, 2, pBallW, 21, -10, -10, 0xFF141E24u, 0xFF1E9E76u, 0xFF203038u);
+		DrawPartyBallRow(ext, painter, frameImg, pkt->playerBallState, pBallsDrawX, 5, 1.0f);
+
+		/* Opponent 6-Slot Pokeball Row (strictly hidden in wild battles) */
+		int nextX = pBallX + pBallW + 4;
+		if (!isWild) {
+			DrawLabelBold(ext, painter, 7, 0xFFF6C038u, "VS", vsX, 12, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawSlantedSlab(painter, oBallX, 2, oBallW, 21, -10, -10, 0xFF22161Cu, 0xFFE62845u, 0xFF332028u);
+			DrawPartyBallRow(ext, painter, frameImg, pkt->oppBallState, oBallsDrawX, 5, 1.0f);
+			nextX = oBallX + oBallW + 4;
+		}
+
+		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
+		int pillMaxX = 568;
+		int timerW = DrawBattleTimerPill(
+			ext, painter, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+			false, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
+		if (timerW > 0) {
+			pillMaxX -= timerW + 4;
+		}
+		int balW = DrawBalanceModePills(ext, painter, pkt->balanceModeMask, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
+		if (balW > 0) {
+			pillMaxX -= balW + 4;
+		}
+		char fBuf[28];
+		if (pkt->weather > 0 && pkt->weather < 11u) {
+			if (pkt->weatherTurns == 0xFFu || pkt->weatherTurns == 0) {
+				snprintf(fBuf, sizeof(fBuf), "%s∞", sBattleUiWeatherShort[pkt->weather]);
+			} else {
+				snprintf(fBuf, sizeof(fBuf), "%s%u", sBattleUiWeatherShort[pkt->weather], (unsigned) pkt->weatherTurns);
+			}
+			TryDrawIconPill(ext, painter, frameImg, &nextX, pillMaxX, 4, 17, 6, true,
+				sBattleUiWeatherBg[pkt->weather], 0xFF161A22u, 0xFFFFFFFFu,
+				BattleWeatherAssetId(pkt->weather), fBuf, 1.0f);
+		}
+		if (pkt->terrain > 0 && pkt->terrain < 5u) {
+			if (pkt->terrainTurns == 0xFFu || pkt->terrainTurns == 0) {
+				snprintf(fBuf, sizeof(fBuf), "%s∞", sBattleUiTerrainShort[pkt->terrain]);
+			} else {
+				snprintf(fBuf, sizeof(fBuf), "%s%u", sBattleUiTerrainShort[pkt->terrain], (unsigned) pkt->terrainTurns);
+			}
+			TryDrawIconPill(ext, painter, frameImg, &nextX, pillMaxX, 4, 17, 6, true,
+				sBattleUiTerrainBg[pkt->terrain], 0xFF161A22u, 0xFFFFFFFFu,
+				BattleTerrainAssetId(pkt->terrain), fBuf, 1.0f);
+		}
+		if (pkt->trickRoomTurns > 0) {
+			if (pkt->trickRoomTurns == 0xFFu) {
+				snprintf(fBuf, sizeof(fBuf), "TR∞");
+			} else {
+				snprintf(fBuf, sizeof(fBuf), "TR%u", (unsigned) pkt->trickRoomTurns);
+			}
+			TryDrawIconPill(ext, painter, frameImg, &nextX, pillMaxX, 4, 17, 6, true,
+				0xFF6A4CA8u, 0xFF161A22u, 0xFFFFFFFFu, POKE_UI_FIELD_TRICKROOM, fBuf, 1.0f);
+		}
+	}
+
+	/* Top-Right Slanted [ZL] 場の状態 Slab */
+	DrawSlantedSlab(painter, 580, 2, 140, 21, -10, 0, 0xFF161A22u, 0xFF1E9E76u, 0xFF262D3Bu);
+	{
+		int zlW = DrawUiButtonChip(
+			painter, 592, 12, "ZL",
+			zlPressed ? POKE_UI_CHIP_PRESSED : POKE_UI_CHIP_DEFAULT, true);
+		DrawLabelBold(ext, painter, 8, 0xFFFFFFFFu, "場の状態", 592 + zlW + 6, 12, mALIGN_LEFT | mALIGN_VCENTER);
+	}
+}
+
+/*
+ * Renders the 720x480 HD Battle Command UI (HPT8 v1) onto target frameImg
+ * (either direct mCOLOR_NATIVE output or a cached mCOLOR_ABGR8 overlay layer).
  *
  * Params:
- *   ext        - Extension context holding battleUiPacket, fonts, and assets.
- *   out720x480 - Destination 720x480 frame buffer.
- *   outStride  - Row stride in pixels of out720x480.
+ *   ext      - Extension context holding battleUiPacket, fonts, and assets.
+ *   frameImg - Target 1440x960 image (mCOLOR_NATIVE or mCOLOR_ABGR8).
  * Returns:
  *   None (void).
  * Preconditions:
- *   ext != NULL, out720x480 != NULL, and ext->battleUiPacket is active.
+ *   ext != NULL, frameImg != NULL, frameImg->data != NULL, and ext->battleUiPacket is active.
  * Postconditions:
  *   Draws top stadium bar, healthbars, popups, and command dock strictly within
  *   720x480; preserves 2-row acting context strip when actingPassiveAbility == 0.
  * Edge cases:
  *   Uses compact top-bar slabs when any POKE_BALANCE_MASK_VISIBLE_PILLS bit is set.
  */
-static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
+static void DrawBattleUiOverlayToImage(struct GBAPoketopiaExt* ext, struct mImage* targetImg) {
 	const struct PoketopiaBattleUiPacket* pkt = &ext->battleUiPacket;
-	if (!ext->battleUiActive || !pkt->active || pkt->phase == POKE_BATTLE_UI_PHASE_NONE) {
+	if (!ext->battleUiActive || !pkt->active || pkt->phase == POKE_BATTLE_UI_PHASE_NONE || !targetImg || !targetImg->data) {
 		return;
 	}
 #ifdef USE_FREETYPE
@@ -16497,16 +16781,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 	const struct PoketopiaNameTable* abTable = store ? &store->abilityNames : NULL;
 	const struct PoketopiaNameTable* mvTable = store ? &store->moveNames : NULL;
 
-	struct mImage frameImg = {
-		.data = out720x480,
-		.palette = NULL,
-		.width = POKE_EXT_OUT_WIDTH,
-		.height = POKE_EXT_OUT_HEIGHT,
-		.stride = (unsigned) outStride,
-		.depth = BYTES_PER_PIXEL,
-		.palSize = 0,
-		.format = mCOLOR_NATIVE,
-	};
+	struct mImage frameImg = *targetImg;
 	struct mPainter painter;
 	mPainterInit(&painter, &frameImg);
 	painter.blend = true;
@@ -16530,158 +16805,7 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 	bool zlPressed = ((ext->vkeys & POKE_EXT_VKEY_ZL) != 0);
 	bool yPressed = ((ext->vkeys & POKE_EXT_VKEY_Y) != 0);
 	bool xPressed = ((ext->vkeys & POKE_EXT_VKEY_X) != 0);
-	const char* surrenderVerb = isWild ? "逃げる" : "降参";
-
-	/* =====================================================================
-	 * 1. Top Stadium Bar (y=0..26, 27px; strictly clears y=30+ double plates)
-	 *    Slanted obsidian slabs + 6-slot Pokeball rows + field countdown pills.
-	 * ===================================================================== */
-	struct mImage* topBarImg = LoadUiSprite(ext, POKE_UI_BATTLE_TOP_BAR_RICH);
-	if (!topBarImg) {
-		topBarImg = LoadUiSprite(ext, POKE_UI_TOP_BAR_BG);
-	}
-	if (topBarImg) {
-		BlitUiSprite(&frameImg, topBarImg, 0, 0);
-	} else {
-		DrawBox(&painter, 0, 0, POKE_EXT_WIDTH, 27, 0xFF161A22u, 0, 0);
-		DrawBox(&painter, 0, 24, 360, 2, 0xFF1E9E76u, 0, 0);
-		DrawBox(&painter, 360, 24, 360, 2, 0xFFE62845u, 0, 0);
-		DrawBox(&painter, 352, 24, 16, 2, 0xFFF6C038u, 0, 0);
-		DrawBox(&painter, 0, 26, POKE_EXT_WIDTH, 1, 0xFF0B0E14u, 0, 0);
-	}
-
-	if (canForfeit && pkt->surrenderHoldPct > 0) {
-		uint8_t pct = (pkt->surrenderHoldPct <= 100u) ? pkt->surrenderHoldPct : 100u;
-		DrawSlantedSlab(&painter, 0, 2, 420, 21, 0, -10, 0xFF161A22u, 0xFFF6C038u, 0xFF283040u);
-		int fillW = (int) ((406u * pct) / 100u);
-		DrawSlantedProgressFill(&painter, 0, 2, 420, 21, 0, -10, fillW, 0xFFE62845u);
-		int chipW = DrawUiButtonChip(&painter, 10, 12, "SEL", POKE_UI_CHIP_PRESSED, true);
-		char holdBuf[64];
-		snprintf(holdBuf, sizeof(holdBuf), "%s %u%%  %s",
-			surrenderVerb, (unsigned) pct,
-			(pkt->surrenderMode == 1u) ? "長押しで確定..." : "長押しで確認を開く...");
-		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, holdBuf, 10 + chipW + 8, 12, mALIGN_LEFT | mALIGN_VCENTER);
-		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
-		int pillMaxX = 568;
-		int holdRightMinX = 424;
-		int timerW = DrawBattleTimerPill(
-			ext, &painter, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
-			false, pillMaxX, 5, 16, pillMaxX - holdRightMinX, true, 1.0f);
-		if (timerW > 0) {
-			pillMaxX -= timerW + 4;
-		}
-		int balMaxW = (timerW > 0) ? (pillMaxX - holdRightMinX) : 142;
-		if (balMaxW > 0) {
-			DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, pillMaxX, 5, 16, balMaxW, true, 1.0f);
-		}
-	} else {
-		bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
-		bool hasTimerPill = ((pkt->timerFlags & POKE_BUI_TIMER_FLAG_ENABLED) != 0u);
-		bool compactTopBar = hasBalPills || hasTimerPill;
-		/* Compact left/ball slabs when BAL/BONUS/PAS or timer pills are active so 2+ field pills still fit. */
-		int forfeitW = compactTopBar ? 104 : 138;
-		int fmtX = compactTopBar ? 106 : 140;
-		int fmtW = compactTopBar ? 68 : 86;
-		int fmtCx = compactTopBar ? 135 : 178;
-		int pBallX = compactTopBar ? 176 : 228;
-		int pBallW = compactTopBar ? 102 : 106;
-		int pBallsDrawX = compactTopBar ? 178 : 232;
-		int vsX = compactTopBar ? 283 : 342;
-		int oBallX = compactTopBar ? 298 : 356;
-		int oBallW = compactTopBar ? 102 : 106;
-		int oBallsDrawX = compactTopBar ? 300 : 360;
-
-		if (canForfeit) {
-			DrawSlantedSlab(&painter, 0, 2, forfeitW, 21, 0, -10, 0xFF161A22u, 0xFFE62845u, 0xFF262D3Bu);
-			DrawBox(&painter, 0, 3, 4, 19, 0xFFE62845u, 0, 0);
-			int chipW = DrawUiButtonChip(
-				&painter, 8, 12, "SEL",
-				surrPressed ? POKE_UI_CHIP_PRESSED : POKE_UI_CHIP_DEFAULT, true);
-			char chipBuf[24];
-			if (pkt->surrenderMode == 0u) {
-				snprintf(chipBuf, sizeof(chipBuf), "%s", surrenderVerb);
-			} else {
-				snprintf(chipBuf, sizeof(chipBuf), "%s(長押)", surrenderVerb);
-			}
-			int chipTextX = 8 + chipW + 5;
-			int chipTextMaxW = (forfeitW - 7) - chipTextX;
-			DrawLabelBoldFit(ext, &painter, 7, 5, (chipTextMaxW > 12) ? chipTextMaxW : 12,
-				0xFFFFFFFFu, chipBuf, chipTextX, 12, mALIGN_LEFT | mALIGN_VCENTER);
-		}
-
-		/* Format & Turn Slanted Slab */
-		char fmtBuf[48];
-		snprintf(fmtBuf, sizeof(fmtBuf), "%s T%u",
-			isDoubles ? "ダブル" : (isWild ? "野生" : "シングル"),
-			(unsigned) (pkt->turnNumber > 0 ? pkt->turnNumber : 1u));
-		DrawSlantedSlab(&painter, fmtX, 2, fmtW, 21, -10, -10, 0xFF1D2330u, 0xFF64748Bu, 0xFF2F384Cu);
-		DrawLabelBoldFit(ext, &painter, 7, 5, fmtW - 14, 0xFFF3F6F9u, fmtBuf, fmtCx, 12, mALIGN_HCENTER | mALIGN_VCENTER);
-
-		/* Player 6-Slot Pokeball Row */
-		DrawSlantedSlab(&painter, pBallX, 2, pBallW, 21, -10, -10, 0xFF141E24u, 0xFF1E9E76u, 0xFF203038u);
-		DrawPartyBallRow(ext, &painter, &frameImg, pkt->playerBallState, pBallsDrawX, 5, 1.0f);
-
-		/* Opponent 6-Slot Pokeball Row (strictly hidden in wild battles) */
-		int nextX = pBallX + pBallW + 4;
-		if (!isWild) {
-			DrawLabelBold(ext, &painter, 7, 0xFFF6C038u, "VS", vsX, 12, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawSlantedSlab(&painter, oBallX, 2, oBallW, 21, -10, -10, 0xFF22161Cu, 0xFFE62845u, 0xFF332028u);
-			DrawPartyBallRow(ext, &painter, &frameImg, pkt->oppBallState, oBallsDrawX, 5, 1.0f);
-			nextX = oBallX + oBallW + 4;
-		}
-
-		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
-		int pillMaxX = 568;
-		int timerW = DrawBattleTimerPill(
-			ext, &painter, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
-			false, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
-		if (timerW > 0) {
-			pillMaxX -= timerW + 4;
-		}
-		int balW = DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
-		if (balW > 0) {
-			pillMaxX -= balW + 4;
-		}
-		char fBuf[28];
-		if (pkt->weather > 0 && pkt->weather < 11u) {
-			if (pkt->weatherTurns == 0xFFu || pkt->weatherTurns == 0) {
-				snprintf(fBuf, sizeof(fBuf), "%s∞", sBattleUiWeatherShort[pkt->weather]);
-			} else {
-				snprintf(fBuf, sizeof(fBuf), "%s%u", sBattleUiWeatherShort[pkt->weather], (unsigned) pkt->weatherTurns);
-			}
-			TryDrawIconPill(ext, &painter, &frameImg, &nextX, pillMaxX, 4, 17, 6, true,
-				sBattleUiWeatherBg[pkt->weather], 0xFF161A22u, 0xFFFFFFFFu,
-				BattleWeatherAssetId(pkt->weather), fBuf, 1.0f);
-		}
-		if (pkt->terrain > 0 && pkt->terrain < 5u) {
-			if (pkt->terrainTurns == 0xFFu || pkt->terrainTurns == 0) {
-				snprintf(fBuf, sizeof(fBuf), "%s∞", sBattleUiTerrainShort[pkt->terrain]);
-			} else {
-				snprintf(fBuf, sizeof(fBuf), "%s%u", sBattleUiTerrainShort[pkt->terrain], (unsigned) pkt->terrainTurns);
-			}
-			TryDrawIconPill(ext, &painter, &frameImg, &nextX, pillMaxX, 4, 17, 6, true,
-				sBattleUiTerrainBg[pkt->terrain], 0xFF161A22u, 0xFFFFFFFFu,
-				BattleTerrainAssetId(pkt->terrain), fBuf, 1.0f);
-		}
-		if (pkt->trickRoomTurns > 0) {
-			if (pkt->trickRoomTurns == 0xFFu) {
-				snprintf(fBuf, sizeof(fBuf), "TR∞");
-			} else {
-				snprintf(fBuf, sizeof(fBuf), "TR%u", (unsigned) pkt->trickRoomTurns);
-			}
-			TryDrawIconPill(ext, &painter, &frameImg, &nextX, pillMaxX, 4, 17, 6, true,
-				0xFF6A4CA8u, 0xFF161A22u, 0xFFFFFFFFu, POKE_UI_FIELD_TRICKROOM, fBuf, 1.0f);
-		}
-	}
-
-	/* Top-Right Slanted [ZL] 場の状態 Slab */
-	DrawSlantedSlab(&painter, 580, 2, 140, 21, -10, 0, 0xFF161A22u, 0xFF1E9E76u, 0xFF262D3Bu);
-	{
-		int zlW = DrawUiButtonChip(
-			&painter, 592, 12, "ZL",
-			zlPressed ? POKE_UI_CHIP_PRESSED : POKE_UI_CHIP_DEFAULT, true);
-		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "場の状態", 592 + zlW + 6, 12, mALIGN_LEFT | mALIGN_VCENTER);
-	}
+	DrawBattleCommandTopBar(ext, &painter, &frameImg, pkt);
 
 	/* Phase B.5 Real-Time 1-Line Inline Prompt Banner (D12/C10; non-blocking, clears 3x arena sprites) */
 	if (pkt->onboardingTipId != 0) {
@@ -17301,6 +17425,282 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			dx + 12, dy + dh - 16, dx + dw - 12,
 			0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, dlgDisTok);
 	}
+}
+
+static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
+	if (!ext || !out720x480 || outStride < POKE_EXT_OUT_WIDTH) {
+		return;
+	}
+	struct mImage frameImg = {
+		.data = out720x480,
+		.palette = NULL,
+		.width = POKE_EXT_OUT_WIDTH,
+		.height = POKE_EXT_OUT_HEIGHT,
+		.stride = (unsigned) outStride,
+		.depth = BYTES_PER_PIXEL,
+		.palSize = 0,
+		.format = mCOLOR_NATIVE,
+	};
+	DrawBattleUiOverlayToImage(ext, &frameImg);
+}
+
+#define POKE_BUI_TOP_BAR_CLEAR_ROWS  (28u * POKE_EXT_UI_SCALE)
+#define POKE_BMSG_TRAY_LOG_Y         336
+#define POKE_BMSG_TRAY_LOG_H         144
+#define POKE_BMSG_TRAY_PHYS_Y        (POKE_BMSG_TRAY_LOG_Y * POKE_EXT_UI_SCALE)
+#define POKE_BMSG_TRAY_PHYS_H        (POKE_BMSG_TRAY_LOG_H * POKE_EXT_UI_SCALE)
+
+struct PoketopiaBattleRenderCache {
+	/* Cached 1440x960 ABGR8 HPT8 overlay layer + per-row non-empty span metadata. */
+	struct mImage* uiCanvas;
+	bool uiValid;
+	struct PoketopiaBattleUiPacket uiPkt;
+	uint16_t uiVkeys;
+	float uiAnimAlpha;
+	float uiDispHp[4];
+	float uiTrailHp[4];
+	uint8_t uiTrailHoldActive[4];
+	uint16_t uiRowMinX[POKE_EXT_OUT_HEIGHT];
+	uint16_t uiRowMaxX[POKE_EXT_OUT_HEIGHT];
+	uint8_t uiRowOpaque[POKE_EXT_OUT_HEIGHT];
+
+	/* Cached 1440x288 opaque HPTG narration & mini-log tray (logical y=336..479). */
+	struct mImage* msgCanvas;
+	bool msgValid;
+	bool msgHasActive;
+	uint8_t msgEffTier;
+	uint8_t msgWaitingKey;
+	uint8_t msgBobState;
+	uint16_t msgRevealChars;
+	uint8_t msgLogHead;
+	uint8_t msgLogCount;
+	char msgRenderedUtf8[256];
+};
+
+static struct PoketopiaBattleRenderCache* EnsureBattleRenderCache(struct GBAPoketopiaExt* ext) {
+	if (!ext) {
+		return NULL;
+	}
+	if (!ext->battleRenderCache) {
+		ext->battleRenderCache = calloc(1, sizeof(*ext->battleRenderCache));
+	}
+	return ext->battleRenderCache;
+}
+
+static void ResetBattleRenderCache(struct GBAPoketopiaExt* ext) {
+	if (!ext || !ext->battleRenderCache) {
+		return;
+	}
+	ext->battleRenderCache->uiValid = false;
+	ext->battleRenderCache->msgValid = false;
+}
+
+static void DestroyBattleRenderCache(struct GBAPoketopiaExt* ext) {
+	if (!ext || !ext->battleRenderCache) {
+		return;
+	}
+	if (ext->battleRenderCache->uiCanvas) {
+		mImageDestroy(ext->battleRenderCache->uiCanvas);
+		ext->battleRenderCache->uiCanvas = NULL;
+	}
+	if (ext->battleRenderCache->msgCanvas) {
+		mImageDestroy(ext->battleRenderCache->msgCanvas);
+		ext->battleRenderCache->msgCanvas = NULL;
+	}
+	free(ext->battleRenderCache);
+	ext->battleRenderCache = NULL;
+}
+
+/*
+ * Indexes per-row alpha spans [uiRowMinX[y], uiRowMaxX[y]) and full-row opacity
+ * flags across physical rows [rowStart, rowEnd) of cache->uiCanvas so steady-state
+ * compositing skips empty arena rows and memcpy's fully opaque top-bar/dock rows.
+ */
+static void ScanBattleOverlayRows(struct PoketopiaBattleRenderCache* cache, unsigned rowStart, unsigned rowEnd) {
+	if (!cache || !cache->uiCanvas || !cache->uiCanvas->data) {
+		return;
+	}
+	if (rowEnd > POKE_EXT_OUT_HEIGHT) {
+		rowEnd = POKE_EXT_OUT_HEIGHT;
+	}
+	const uint32_t* base = (const uint32_t*) cache->uiCanvas->data;
+	for (unsigned y = rowStart; y < rowEnd; ++y) {
+		const uint32_t* row = base + (size_t) y * POKE_EXT_OUT_WIDTH;
+		unsigned minX = POKE_EXT_OUT_WIDTH;
+		unsigned maxX = 0u;
+		bool allOpaque = true;
+		for (unsigned x = 0u; x < POKE_EXT_OUT_WIDTH; ++x) {
+			uint32_t a = row[x] >> 24;
+			if (a != 255u) {
+				allOpaque = false;
+			}
+			if (a != 0u) {
+				if (minX == POKE_EXT_OUT_WIDTH) {
+					minX = x;
+				}
+				maxX = x + 1u;
+			}
+		}
+		cache->uiRowOpaque[y] = allOpaque ? 1u : 0u;
+		cache->uiRowMinX[y] = (uint16_t) minX;
+		cache->uiRowMaxX[y] = (uint16_t) maxX;
+	}
+}
+
+/*
+ * Composites the cached 1440x960 ABGR8 HPT8 overlay onto the live upscaled
+ * XBGR8 arena framebuffer using memcpy for fully opaque rows and tight-span
+ * fixed-point blending for translucent arena plates and floating text.
+ */
+static void CompositeBattleOverlayOntoFrame(
+	const struct PoketopiaBattleRenderCache* cache,
+	mColor* out720x480, size_t outStride) {
+	const uint32_t* srcBase = (const uint32_t*) cache->uiCanvas->data;
+	uint32_t* dstBase = (uint32_t*) out720x480;
+	const size_t fullRowBytes = (size_t) POKE_EXT_OUT_WIDTH * sizeof(uint32_t);
+
+	for (unsigned y = 0u; y < POKE_EXT_OUT_HEIGHT; ++y) {
+		const uint32_t* srcRow = srcBase + (size_t) y * POKE_EXT_OUT_WIDTH;
+		uint32_t* dstRow = dstBase + (size_t) y * outStride;
+		if (cache->uiRowOpaque[y]) {
+			memcpy(dstRow, srcRow, fullRowBytes);
+			continue;
+		}
+		unsigned minX = cache->uiRowMinX[y];
+		unsigned maxX = cache->uiRowMaxX[y];
+		if (minX >= maxX) {
+			continue;
+		}
+		for (unsigned x = minX; x < maxX; ++x) {
+			uint32_t sp = srcRow[x];
+			uint32_t sa = sp >> 24;
+			if (sa == 0u) {
+				continue;
+			}
+			if (sa == 255u) {
+				dstRow[x] = sp;
+				continue;
+			}
+			uint32_t ia = 255u - sa;
+			uint32_t sr = sp & 0xFFu;
+			uint32_t sg = (sp >> 8) & 0xFFu;
+			uint32_t sb = (sp >> 16) & 0xFFu;
+			uint32_t dp = dstRow[x];
+			uint32_t dr = dp & 0xFFu;
+			uint32_t dg = (dp >> 8) & 0xFFu;
+			uint32_t db = (dp >> 16) & 0xFFu;
+			uint32_t or_ = (sr * sa + dr * ia + 127u) / 255u;
+			uint32_t og_ = (sg * sa + dg * ia + 127u) / 255u;
+			uint32_t ob_ = (sb * sa + db * ia + 127u) / 255u;
+			dstRow[x] = 0xFF000000u | (ob_ << 16) | (og_ << 8) | or_;
+		}
+	}
+}
+
+/*
+ * Renders or reuses the cached HPT8 overlay layer (full redraw on state change,
+ * top-bar-only refresh on 0.1s Battle Timer ticks, or pure composite on hit)
+ * so 120fps battle command and LIVE frames avoid per-frame CPU FreeType stalls.
+ *
+ * Params:
+ *   ext        - Extension context with validated active battleUiPacket.
+ *   out720x480 - Destination 1440x960 XBGR8 frame already holding upscaled arena.
+ *   outStride  - Row stride in pixels of out720x480.
+ * Returns:
+ *   None (void).
+ */
+static void DrawBattleUiOverlayCached(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
+	const struct PoketopiaBattleUiPacket* pkt = &ext->battleUiPacket;
+	if (!ext->battleUiActive || !pkt->active || pkt->phase == POKE_BATTLE_UI_PHASE_NONE) {
+		return;
+	}
+	if (BYTES_PER_PIXEL != 4u) {
+		DrawBattleUiOverlay(ext, out720x480, outStride);
+		return;
+	}
+
+	struct PoketopiaBattleRenderCache* cache = EnsureBattleRenderCache(ext);
+	if (!cache) {
+		DrawBattleUiOverlay(ext, out720x480, outStride);
+		return;
+	}
+	if (!cache->uiCanvas) {
+		cache->uiCanvas = mImageCreate(POKE_EXT_OUT_WIDTH, POKE_EXT_OUT_HEIGHT, mCOLOR_ABGR8);
+		cache->uiValid = false;
+	}
+	if (!cache->uiCanvas || !cache->uiCanvas->data) {
+		DrawBattleUiOverlay(ext, out720x480, outStride);
+		return;
+	}
+
+	struct PoketopiaBattleUiPacket normPkt = *pkt;
+	normPkt.sequence = 0u;
+
+	uint8_t curHold[4];
+	for (unsigned s = 0u; s < 4u; ++s) {
+		curHold[s] = (ext->hudTrailHold[s] > 0u) ? 1u : 0u;
+	}
+
+	bool animMatch = cache->uiValid
+		&& cache->uiVkeys == ext->vkeys
+		&& cache->uiAnimAlpha == ext->hudAnimAlpha
+		&& memcmp(cache->uiDispHp, ext->hudDispHp, sizeof(cache->uiDispHp)) == 0
+		&& memcmp(cache->uiTrailHp, ext->hudTrailHp, sizeof(cache->uiTrailHp)) == 0
+		&& memcmp(cache->uiTrailHoldActive, curHold, sizeof(curHold)) == 0;
+
+	bool exactMatch = animMatch && (memcmp(&cache->uiPkt, &normPkt, sizeof(normPkt)) == 0);
+	if (!exactMatch) {
+		bool timerOnlyUpdate = false;
+		if (animMatch
+		 && normPkt.surrenderDialogOpen == 0u && cache->uiPkt.surrenderDialogOpen == 0u
+		 && normPkt.moveDetailOpen == 0u && cache->uiPkt.moveDetailOpen == 0u
+		 && normPkt.surrenderHoldPct == 0u && cache->uiPkt.surrenderHoldPct == 0u) {
+			struct PoketopiaBattleUiPacket cmpPrev = cache->uiPkt;
+			struct PoketopiaBattleUiPacket cmpNext = normPkt;
+			cmpPrev.timerTurnTenths = 0u;
+			cmpPrev.timerTotalSeconds = 0u;
+			cmpPrev.timerFlags = 0u;
+			cmpNext.timerTurnTenths = 0u;
+			cmpNext.timerTotalSeconds = 0u;
+			cmpNext.timerFlags = 0u;
+			timerOnlyUpdate = (memcmp(&cmpPrev, &cmpNext, sizeof(cmpPrev)) == 0);
+		}
+
+		if (timerOnlyUpdate) {
+			/* Timer ticks only touch the top bar (y=0..26, physical rows 0..55), strictly above y=30 healthbars. */
+#ifdef USE_FREETYPE
+			EnsureFontLoaded(ext);
+#endif
+			EnsureAssetsLoaded(ext);
+			memset(cache->uiCanvas->data, 0,
+				(size_t) POKE_BUI_TOP_BAR_CLEAR_ROWS * POKE_EXT_OUT_WIDTH * sizeof(uint32_t));
+			struct mPainter painter;
+			mPainterInit(&painter, cache->uiCanvas);
+			painter.blend = true;
+			painter.font = ext->font;
+			if (pkt->phase == POKE_BATTLE_UI_PHASE_LIVE) {
+				DrawBattleLiveTopStrip(ext, &painter, cache->uiCanvas, pkt);
+			} else {
+				DrawBattleCommandTopBar(ext, &painter, cache->uiCanvas, pkt);
+			}
+			ScanBattleOverlayRows(cache, 0u, POKE_BUI_TOP_BAR_CLEAR_ROWS);
+		} else {
+			memset(cache->uiCanvas->data, 0,
+				(size_t) POKE_EXT_OUT_WIDTH * POKE_EXT_OUT_HEIGHT * sizeof(uint32_t));
+			DrawBattleUiOverlayToImage(ext, cache->uiCanvas);
+			ScanBattleOverlayRows(cache, 0u, POKE_EXT_OUT_HEIGHT);
+		}
+
+		cache->uiPkt = normPkt;
+		cache->uiVkeys = ext->vkeys;
+		cache->uiAnimAlpha = ext->hudAnimAlpha;
+		memcpy(cache->uiDispHp, ext->hudDispHp, sizeof(cache->uiDispHp));
+		memcpy(cache->uiTrailHp, ext->hudTrailHp, sizeof(cache->uiTrailHp));
+		memcpy(cache->uiTrailHoldActive, curHold, sizeof(curHold));
+		cache->uiValid = true;
+	}
+
+	CompositeBattleOverlayOntoFrame(cache, out720x480, outStride);
 }
 
 /*
@@ -23958,10 +24358,10 @@ static void GBAPoketopiaRenderBaseFrame(struct GBA* gba, const mColor* native240
 		/*
 		 * LIVE & Command phases (ACTION / MOVE / TARGET):
 		 * Pixel-locked 6x integer upscale of GBA arena rows [0..111] -> outY [0..671]
-		 * (zero vertical jump vs PHASE_LIVE!), with the 288px HD Command Dock / narration tray below.
+		 * (zero vertical jump vs PHASE_LIVE!), with cached HD HUD/Command Dock composited over it.
 		 */
 		UpscaleGbaNative6x(native240x160, out720x480, outStride, 112u);
-		DrawBattleUiOverlay(ext, out720x480, outStride);
+		DrawBattleUiOverlayCached(ext, out720x480, outStride);
 		return;
 	}
 
@@ -24147,6 +24547,43 @@ static void DrawBattleMsgOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480
 		}
 	}
 
+	uint8_t waitingKey = (hasActiveMsg && (pkt->flags & POKE_BMSG_FLAG_WAITING_KEY) != 0u) ? 1u : 0u;
+	uint8_t bobState = waitingKey ? (uint8_t) ((ext->battleMsgFrameTick / 14u) & 1u) : 0u;
+	uint8_t effTier = hasActiveMsg ? pkt->effTier : 0u;
+	uint16_t revealChars = hasActiveMsg ? ext->battleMsgRevealChars : 0u;
+
+	struct PoketopiaBattleRenderCache* cache = EnsureBattleRenderCache(ext);
+	struct mImage* trayTarget = NULL;
+	int yOff = POKE_BMSG_TRAY_LOG_Y;
+	if (cache) {
+		if (!cache->msgCanvas) {
+			cache->msgCanvas = mImageCreate(POKE_EXT_OUT_WIDTH, POKE_BMSG_TRAY_PHYS_H, mCOLOR_NATIVE);
+			cache->msgValid = false;
+		}
+		if (cache->msgCanvas && cache->msgCanvas->data) {
+			bool msgMatch = cache->msgValid
+				&& cache->msgHasActive == hasActiveMsg
+				&& cache->msgEffTier == effTier
+				&& cache->msgWaitingKey == waitingKey
+				&& cache->msgBobState == bobState
+				&& cache->msgRevealChars == revealChars
+				&& cache->msgLogHead == ext->battleLogHead
+				&& cache->msgLogCount == ext->battleLogCount
+				&& (!hasActiveMsg || strcmp(cache->msgRenderedUtf8, ext->battleMsgRenderedUtf8) == 0);
+			if (msgMatch) {
+				const mColor* src = (const mColor*) cache->msgCanvas->data;
+				for (unsigned y = 0u; y < POKE_BMSG_TRAY_PHYS_H; ++y) {
+					memcpy(out720x480 + (POKE_BMSG_TRAY_PHYS_Y + y) * outStride,
+						src + (size_t) y * POKE_EXT_OUT_WIDTH,
+						(size_t) POKE_EXT_OUT_WIDTH * sizeof(mColor));
+				}
+				return;
+			}
+			trayTarget = cache->msgCanvas;
+			yOff = 0;
+		}
+	}
+
 	struct mImage frameImg = {
 		.data = out720x480,
 		.palette = NULL,
@@ -24158,20 +24595,20 @@ static void DrawBattleMsgOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480
 		.format = mCOLOR_NATIVE,
 	};
 	struct mPainter painter;
-	mPainterInit(&painter, &frameImg);
+	mPainterInit(&painter, trayTarget ? trayTarget : &frameImg);
 	painter.blend = true;
 	painter.font = ext->font;
 
 	/* Solid Stadium bottom tray completely replaces GBA rows 112..159 (y=336..479). */
-	DrawBox(&painter, 0, 336, POKE_EXT_WIDTH, 144, 0xFF0E131Du, 0, 0);
-	DrawBox(&painter, 0, 336, POKE_EXT_WIDTH / 2, 2, 0xFF1E9E76u, 0, 0);
-	DrawBox(&painter, POKE_EXT_WIDTH / 2, 336, POKE_EXT_WIDTH / 2, 2, 0xFFE62845u, 0, 0);
+	DrawBox(&painter, 0, yOff, POKE_EXT_WIDTH, POKE_BMSG_TRAY_LOG_H, 0xFF0E131Du, 0, 0);
+	DrawBox(&painter, 0, yOff, POKE_EXT_WIDTH / 2, 2, 0xFF1E9E76u, 0, 0);
+	DrawBox(&painter, POKE_EXT_WIDTH / 2, yOff, POKE_EXT_WIDTH / 2, 2, 0xFFE62845u, 0, 0);
 
 	/* ---------------------------------------------------------------------
 	 * Left Column (x=12..466, w=454, h=126): Enlarged Main Battle Narration
 	 * --------------------------------------------------------------------- */
 	const int bx = 12;
-	const int by = 344;
+	const int by = yOff + 8;
 	const int bw = 454;
 	const int bh = 126;
 
@@ -24260,8 +24697,8 @@ static void DrawBattleMsgOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480
 			DrawLabelBold(ext, &painter, pt, textColor, lines[li], textX, startY + li * lineH, mALIGN_LEFT | mALIGN_VCENTER);
 		}
 
-		if ((pkt->flags & POKE_BMSG_FLAG_WAITING_KEY) != 0u) {
-			int bob = ((ext->battleMsgFrameTick / 14u) & 1u) ? 2 : 0;
+		if (waitingKey) {
+			int bob = bobState ? 2 : 0;
 			DrawLabelBold(ext, &painter, 8, 0xFFF6C038u, "▼", bx + bw - 18, by + bh - 15 + bob, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 	} else {
@@ -24273,7 +24710,7 @@ static void DrawBattleMsgOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480
 	 * Right Column (x=474..708, w=234, h=126): Live Mini Battle Log (3 rows)
 	 * --------------------------------------------------------------------- */
 	const int lx = 474;
-	const int ly = 344;
+	const int ly = yOff + 8;
 	const int lw = 234;
 	const int lh = 126;
 	DrawRoundedRectFill(&painter, lx, ly, lw, lh, 8, 0xFF121826u);
@@ -24310,6 +24747,28 @@ static void DrawBattleMsgOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480
 			FitUtf8SingleLineEllipsis(ext, &painter, 7, lw - 24, ext->battleLog[ringIdx], fitLine, sizeof(fitLine));
 			uint32_t col = sLogColors[(showCount == 1u) ? 2u : ((showCount == 2u) ? (r + 1u) : r)];
 			DrawLabelBold(ext, &painter, 7, col, fitLine, lx + 14, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+	}
+
+	if (trayTarget) {
+		cache->msgHasActive = hasActiveMsg;
+		cache->msgEffTier = effTier;
+		cache->msgWaitingKey = waitingKey;
+		cache->msgBobState = bobState;
+		cache->msgRevealChars = revealChars;
+		cache->msgLogHead = ext->battleLogHead;
+		cache->msgLogCount = ext->battleLogCount;
+		if (hasActiveMsg) {
+			snprintf(cache->msgRenderedUtf8, sizeof(cache->msgRenderedUtf8), "%s", ext->battleMsgRenderedUtf8);
+		} else {
+			cache->msgRenderedUtf8[0] = '\0';
+		}
+		cache->msgValid = true;
+		const mColor* src = (const mColor*) trayTarget->data;
+		for (unsigned y = 0u; y < POKE_BMSG_TRAY_PHYS_H; ++y) {
+			memcpy(out720x480 + (POKE_BMSG_TRAY_PHYS_Y + y) * outStride,
+				src + (size_t) y * POKE_EXT_OUT_WIDTH,
+				(size_t) POKE_EXT_OUT_WIDTH * sizeof(mColor));
 		}
 	}
 }
