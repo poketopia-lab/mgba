@@ -4632,8 +4632,8 @@ int main(int argc, char** argv) {{
         rs_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_ROCK_SMASH"], BM_CHAMPIONS)
         pg_mv_bal = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_POWER_GEM"], BM_MOVES)
         pg_mv_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_POWER_GEM"], BM_CHAMPIONS)
-        wb_mv_bal = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_WICKED_BLOW"], BM_MOVES)
-        wb_mv_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_WICKED_BLOW"], BM_CHAMPIONS)
+        fb_mv_bal = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_FOCUS_BLAST"], BM_MOVES)
+        fb_mv_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_FOCUS_BLAST"], BM_CHAMPIONS)
         hp_unown_bal = _mv_case(sp["SPECIES_UNOWN"], mv["MOVE_HIDDEN_POWER"], BM_MOVES)
         hp_unown_van = _mv_case(sp["SPECIES_UNOWN"], mv["MOVE_HIDDEN_POWER"], BM_CHAMPIONS)
         slash_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_SLASH"], BM_CHAMPIONS)
@@ -4673,7 +4673,7 @@ int main(int argc, char** argv) {{
             and rs_bal["turnOrder"][0]["side"] == 0 and rs_bal["turnOrder"][0]["priority"] == 1
             and rs_ch["turnOrder"][0]["side"] == 1 and rs_ch["turnOrder"][0]["priority"] == 0
             and pg_mv_bal["calcDamage"][0]["effectivePower"] == 90 and pg_mv_ch["calcDamage"][0]["effectivePower"] == 80
-            and wb_mv_bal["calcDamage"][0]["effectivePower"] == 70 and wb_mv_ch["calcDamage"][0]["effectivePower"] == 75
+            and fb_mv_bal["calcAccuracy"][0] == 80 and fb_mv_ch["calcAccuracy"][0] == 70
             and hp_unown_bal["calcDamage"][0]["effectivePower"] == 85 and hp_unown_van["calcDamage"][0]["effectivePower"] == 60
             and slash_ch["calcDamage"][0]["effectivePower"] == 80 and slash_van["calcDamage"][0]["effectivePower"] == 70
             and r_iso["calcDamage"][0]["expectedDamage"] == r_iso_0["calcDamage"][0]["expectedDamage"]
@@ -4682,7 +4682,7 @@ int main(int argc, char** argv) {{
         check(
             "28. Balance Mode 3 (MOVES), Unown HP 85 BP, Champions slash 80 BP, and 0x40 isolation",
             b3_ok,
-            f"cut=({cut_bal['calcDamage'][0]['effectivePower']},{cut_bal['calcDamage'][0]['typeEffX4']}) rsPrio=({rs_bal['turnOrder'][0]['priority']},{rs_ch['turnOrder'][0]['priority']}) pg=({pg_mv_bal['calcDamage'][0]['effectivePower']},{pg_mv_ch['calcDamage'][0]['effectivePower']}) wb=({wb_mv_bal['calcDamage'][0]['effectivePower']},{wb_mv_ch['calcDamage'][0]['effectivePower']}) unown=({hp_unown_bal['calcDamage'][0]['effectivePower']},{hp_unown_van['calcDamage'][0]['effectivePower']}) slash=({slash_ch['calcDamage'][0]['effectivePower']},{slash_van['calcDamage'][0]['effectivePower']}) iso=({r_iso['calcDamage'][0]['expectedDamage']},{r_iso_0['calcDamage'][0]['expectedDamage']},ss={_find_party_mon(r_iso, 0, 0)['slowStartTurns']})",
+            f"cut=({cut_bal['calcDamage'][0]['effectivePower']},{cut_bal['calcDamage'][0]['typeEffX4']}) rsPrio=({rs_bal['turnOrder'][0]['priority']},{rs_ch['turnOrder'][0]['priority']}) pg=({pg_mv_bal['calcDamage'][0]['effectivePower']},{pg_mv_ch['calcDamage'][0]['effectivePower']}) fbAcc=({fb_mv_bal['calcAccuracy'][0]},{fb_mv_ch['calcAccuracy'][0]}) unown=({hp_unown_bal['calcDamage'][0]['effectivePower']},{hp_unown_van['calcDamage'][0]['effectivePower']}) slash=({slash_ch['calcDamage'][0]['effectivePower']},{slash_van['calcDamage'][0]['effectivePower']}) iso=({r_iso['calcDamage'][0]['expectedDamage']},{r_iso_0['calcDamage'][0]['expectedDamage']},ss={_find_party_mon(r_iso, 0, 0)['slowStartTurns']})",
         )
     except Exception as exc:
         check("28. Balance Mode 3 (MOVES) & 0x40 isolation", False, str(exc))
