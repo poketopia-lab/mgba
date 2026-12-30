@@ -11575,6 +11575,10 @@ static bool SearchSinglesExpectiminimax(
 			int64_t worldSum = 0;
 			uint32_t worldWeightSum = 0u;
 			for (uint8_t wk = 0; wk < activeWorlds; ++wk) {
+				if (SearchShouldAbort(clk)) {
+					depthComplete = false;
+					break;
+				}
 				const struct PoketopiaSimState* ws = &worlds[wk].st;
 				struct SearchScoredSlotAction oppBuf[SEARCH_MAX_SLOT_ACTIONS];
 				uint8_t oppCount = GenerateLegalSlotActions(bdb, w, ws, 1u, 0u, false, oppBuf, (depth == 2u) ? 3u : 2u);
@@ -11718,6 +11722,10 @@ static bool SearchDoublesExpectiminimax(
 	uint8_t oppJointCount[SEARCH_MAX_PIMC_WORLDS];
 	memset(oppJointCount, 0, sizeof(oppJointCount));
 	for (uint8_t wk = 0; wk < worldCount; ++wk) {
+		if (SearchShouldAbort(clk)) {
+			depth1Complete = false;
+			break;
+		}
 		const struct PoketopiaSimState* ws = &worlds[wk].st;
 		struct SearchScoredSlotAction op0[SEARCH_MAX_SLOT_ACTIONS];
 		struct SearchScoredSlotAction op1[SEARCH_MAX_SLOT_ACTIONS];
@@ -11742,7 +11750,7 @@ static bool SearchDoublesExpectiminimax(
 	}
 
 	/* Depth 1: coordinated 2v2 joint action matrix across PIMC worlds. */
-	for (uint8_t i = 0; i < jointCount; ++i) {
+	for (uint8_t i = 0; i < jointCount && depth1Complete; ++i) {
 		if (SearchShouldAbort(clk)) {
 			depth1Complete = false;
 			break;
@@ -11820,6 +11828,10 @@ static bool SearchDoublesExpectiminimax(
 			int64_t worldSum = 0;
 			uint32_t worldWeightSum = 0u;
 			for (uint8_t wk = 0; wk < activeWorlds; ++wk) {
+				if (SearchShouldAbort(clk)) {
+					depthComplete = false;
+					break;
+				}
 				const struct PoketopiaSimState* ws = &worlds[wk].st;
 				uint8_t maxOp = (oppJointCount[wk] < 3u) ? oppJointCount[wk] : 3u;
 				int64_t sum = 0;
