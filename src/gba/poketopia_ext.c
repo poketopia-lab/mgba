@@ -3152,6 +3152,21 @@ static bool SnapshotColosseumPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 	pkt->survivalAliveMask = raw[0x1CEu];
 	pkt->phaseCFlags = raw[0x1CFu];
 
+	memset(&ext->colosseumLobbyMeta, 0, sizeof(ext->colosseumLobbyMeta));
+	if (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY) {
+		struct PoketopiaColosseumLobbyMeta* lm = &ext->colosseumLobbyMeta;
+		memcpy(lm->slotNgMask, raw + 0x188u, sizeof(lm->slotNgMask));
+		memcpy(lm->slotDupGroup, raw + 0x18Eu, sizeof(lm->slotDupGroup));
+		lm->partyNgMask = raw[0x195u];
+		lm->ngIssueCount = raw[0x196u];
+		lm->auditFlags = raw[0x197u];
+		lm->modalKind = raw[0x1CAu];
+		lm->modalCursor = raw[0x1CBu];
+		lm->offendingMove = (uint16_t) ((uint16_t) raw[0x1CCu] | ((uint16_t) raw[0x1CDu] << 8));
+		lm->restrictedCount = (uint8_t) (raw[0x1CEu] & 0x0Fu);
+		lm->restrictedCap = (uint8_t) ((raw[0x1CEu] >> 4) & 0x0Fu);
+	}
+
 	if (pkt->screenMode == POKE_COLOSSEUM_MODE_RESULT && pkt->runCleared != 0) {
 		ext->uiPopFrames = 8u;
 	}
@@ -4851,6 +4866,18 @@ static void PlayLogDiagEvent(const struct GBA* gba, struct GBAPoketopiaExt* ext)
 			PlayLogEntrySourceName((uint8_t) ((arg1 >> 5) & 3u)),
 			(unsigned) ((arg1 >> 7) & 0xFu));
 		break;
+	case POKE_DIAG_EVENT_SAVE_STATE: {
+		static const char* const kSaveStates[6] = {
+			"manual_writing", "manual_done", "manual_error",
+			"auto_writing", "auto_done", "auto_error"
+		};
+		const char* stName = (detail < 6u) ? kSaveStates[detail] : "unknown";
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"diag_save_state\",\"state\":\"%s\",\"detail\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba),
+			(detail == POKE_SAVE_IND_MANUAL_ERROR || detail == POKE_SAVE_IND_AUTO_ERROR) ? "error" : "info",
+			stName, (unsigned) detail);
+		break;
+	}
 	default:
 		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"diag_unknown\",\"eventId\":%u,\"detail\":%u,\"arg1\":\"0x%04X\"}\n",
 			ts, (unsigned) PlayLogFrame(gba), (unsigned) eventId, (unsigned) detail, (unsigned) arg1);
@@ -4949,6 +4976,10 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 	ext->vkeys = 0;
 	ext->lastRenderedVkeys = 0;
 	ext->activeBalanceModeMask = 0u;
+	ext->saveIndState = 0u;
+	ext->saveIndIsAuto = false;
+	ext->saveIndSkipSlideIn = false;
+	ext->saveIndTimer = 0u;
 	ext->validPacketsReceived = 0;
 	ext->invalidPacketsRejected = 0;
 	memset(&ext->packet, 0, sizeof(ext->packet));
@@ -6431,9 +6462,9 @@ static bool SnapshotOptionPacketFromEwram(struct GBA* gba, struct GBAPoketopiaEx
 	pkt->windowFrameType = raw[0x011u];
 	pkt->flags = raw[0x012u];
 	memcpy(pkt->entryIds, raw + 0x014u, POKE_OPTION_MAX_ITEMS);
-	memcpy(pkt->choices, raw + 0x034u, POKE_OPTION_MAX_ITEMS);
-	memcpy(pkt->choiceCounts, raw + 0x054u, POKE_OPTION_MAX_ITEMS);
-	memcpy(pkt->categories, raw + 0x074u, POKE_OPTION_MAX_ITEMS);
+	memcpy(pkt->choices, raw + 0x044u, POKE_OPTION_MAX_ITEMS);
+	memcpy(pkt->choiceCounts, raw + 0x074u, POKE_OPTION_MAX_ITEMS);
+	memcpy(pkt->categories, raw + 0x0A4u, POKE_OPTION_MAX_ITEMS);
 
 	ext->validPacketsReceived++;
 	return true;
@@ -6660,6 +6691,11 @@ static bool SnapshotPartyPickerPacketFromEwram(struct GBA* gba, struct GBAPoketo
 	pkt->conceptUtf8[sizeof(pkt->conceptUtf8) - 1u] = '\0';
 	memcpy(pkt->statusUtf8, raw + 0x178u, sizeof(pkt->statusUtf8));
 	pkt->statusUtf8[sizeof(pkt->statusUtf8) - 1u] = '\0';
+	memcpy(pkt->focusedSlotNgMask, raw + 0x1B8u, sizeof(pkt->focusedSlotNgMask));
+	memcpy(pkt->focusedSlotDupGroup, raw + 0x1BEu, sizeof(pkt->focusedSlotDupGroup));
+	pkt->focusedPartyNgMask = raw[0x1C4u];
+	pkt->focusedNgIssueCount = raw[0x1C5u];
+	pkt->focusedOffendingMove = ReadLE16(raw + 0x1C6u);
 
 	ext->validPacketsReceived++;
 	return true;
@@ -6767,6 +6803,18 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 			}
 		} else if (value == POKE_EXT_CMD_DIAG_EVENT_V1) {
 			/* Lightweight structured diagnostic event from ROM: never alters overlay state. */
+			uint8_t diagId = (uint8_t) (ext->diagArg0 & 0xFFu);
+			uint8_t diagDetail = (uint8_t) ((ext->diagArg0 >> 8) & 0xFFu);
+			if (diagId == POKE_DIAG_EVENT_SAVE_STATE && diagDetail <= POKE_SAVE_IND_AUTO_ERROR) {
+				ext->saveIndIsAuto = (diagDetail >= POKE_SAVE_IND_AUTO_WRITING);
+				uint8_t phase = (uint8_t) (diagDetail % 3u); /* 0=writing, 1=done, 2=error */
+				uint8_t nextState = (uint8_t) (phase + 1u);
+				/* Stay anchored cleanly without re-sliding when WRITING transitions directly into DONE/ERROR. */
+				ext->saveIndSkipSlideIn = (ext->saveIndState == 1u && nextState != 1u && ext->saveIndTimer >= 7u);
+				ext->saveIndState = nextState;
+				ext->saveIndTimer = 0u;
+				ext->dirty = true;
+			}
 			PlayLogDiagEvent(gba, ext);
 		} else if (value == POKE_EXT_CMD_HIDE) {
 			ext->lastCmd = value;
@@ -13642,10 +13690,207 @@ static const char* ColosseumViolationReason(uint8_t code) {
 	case 6: return "同種ポケモン重複あり";
 	case 7: return "禁止伝説の上限超過";
 	case 8: return "幻のポケモンは参加不可";
+	case 9: return "単体コスト上限超過";
+	case 10: return "合計コスト上限超過";
+	case 11: return "無効な追加タマゴ技あり";
 	case 0xFD: return "このカップでは使用不可";
 	case 0xFE: return "未解放のレンタル構築";
 	case 0xFF: return "未解放のカップ/ランク";
 	default: return "ルール条件を満たしていません";
+	}
+}
+
+/*
+ * Resolves accessible card tint, border, and accent colors for a slot's NG bitmask
+ * and duplicate-item group index, keeping color semantics consistent with HPT2.
+ */
+static void ResolveSlotNgVisualStyle(
+	uint8_t ngMask,
+	uint8_t dupGroup,
+	uint32_t* outBg,
+	uint32_t* outBd,
+	uint32_t* outAccent) {
+	uint8_t itemGrp = (uint8_t) (dupGroup & 0x0Fu);
+	if ((ngMask & (POKE_SLOT_NG_DUPLICATE_SPECIES | POKE_SLOT_NG_EGG_OR_EMPTY | POKE_SLOT_NG_RESTRICTED_LIMIT)) != 0u) {
+		*outBg = 0xFFFFF1F2u;
+		*outBd = 0xFFE11D48u;
+		*outAccent = 0xFFDC2626u;
+	} else if ((ngMask & POKE_SLOT_NG_DUPLICATE_ITEM) != 0u) {
+		if (itemGrp == 2u) {
+			*outBg = 0xFFFFF7EDu;
+			*outBd = 0xFFEA580Cu;
+			*outAccent = 0xFFC2410Cu;
+		} else if (itemGrp >= 3u) {
+			*outBg = 0xFFFEFCE8u;
+			*outBd = 0xFFCA8A04u;
+			*outAccent = 0xFFA16207u;
+		} else {
+			*outBg = 0xFFFFFBEBu;
+			*outBd = 0xFFD97706u;
+			*outAccent = 0xFFE68A1Eu;
+		}
+	} else if ((ngMask & POKE_SLOT_NG_MYTHICAL) != 0u) {
+		*outBg = 0xFFFDF4FFu;
+		*outBd = 0xFFC026D3u;
+		*outAccent = 0xFFA21CAFu;
+	} else if ((ngMask & POKE_SLOT_NG_SPECIES_COST) != 0u) {
+		*outBg = 0xFFFFF7EDu;
+		*outBd = 0xFFEA580Cu;
+		*outAccent = 0xFFEA580Cu;
+	} else if ((ngMask & POKE_SLOT_NG_BONUS_MOVE) != 0u) {
+		*outBg = 0xFFF5F3FFu;
+		*outBd = 0xFF7C3AEDu;
+		*outAccent = 0xFF7C3AEDu;
+	} else {
+		*outBg = 0xFFFFFFFFu;
+		*outBd = 0xFFCBD5E1u;
+		*outAccent = 0xFFCBD5E1u;
+	}
+}
+
+/*
+ * Draws up to 2 compact color-coded NG pill badges (plus "+N" overflow count)
+ * inside a slot card so multiple simultaneous violations remain legible at a glance.
+ */
+static void DrawSlotNgBadgeStrip(
+	struct GBAPoketopiaExt* ext,
+	struct mPainter* painter,
+	uint8_t ngMask,
+	uint8_t dupGroup,
+	int x,
+	int y,
+	int maxW,
+	int h) {
+	struct NgPillSpec {
+		uint32_t bg;
+		char text[20];
+	};
+	struct NgPillSpec pills[7];
+	unsigned count = 0;
+	uint8_t itemGrp = (uint8_t) (dupGroup & 0x0Fu);
+	uint8_t spGrp = (uint8_t) ((dupGroup >> 4) & 0x0Fu);
+
+	if (ngMask & POKE_SLOT_NG_DUPLICATE_ITEM) {
+		uint32_t bg = (itemGrp == 2u) ? 0xFFC2410Cu : ((itemGrp >= 3u) ? 0xFFA16207u : 0xFFD97706u);
+		pills[count].bg = bg;
+		if (itemGrp > 0u) {
+			snprintf(pills[count].text, sizeof(pills[count].text), "道具重複%u", (unsigned) itemGrp);
+		} else {
+			snprintf(pills[count].text, sizeof(pills[count].text), "道具重複");
+		}
+		count++;
+	}
+	if (ngMask & POKE_SLOT_NG_DUPLICATE_SPECIES) {
+		pills[count].bg = 0xFFDC2626u;
+		if (spGrp > 0u) {
+			snprintf(pills[count].text, sizeof(pills[count].text), "同種%u", (unsigned) spGrp);
+		} else {
+			snprintf(pills[count].text, sizeof(pills[count].text), "同種NG");
+		}
+		count++;
+	}
+	if (ngMask & POKE_SLOT_NG_EGG_OR_EMPTY) {
+		pills[count].bg = 0xFFB91C1Cu;
+		snprintf(pills[count].text, sizeof(pills[count].text), "タマゴ");
+		count++;
+	}
+	if (ngMask & POKE_SLOT_NG_RESTRICTED_LIMIT) {
+		pills[count].bg = 0xFFBE123Cu;
+		snprintf(pills[count].text, sizeof(pills[count].text), "禁伝超過");
+		count++;
+	}
+	if (ngMask & POKE_SLOT_NG_MYTHICAL) {
+		pills[count].bg = 0xFFA21CAFu;
+		snprintf(pills[count].text, sizeof(pills[count].text), "幻不可");
+		count++;
+	}
+	if (ngMask & POKE_SLOT_NG_SPECIES_COST) {
+		pills[count].bg = 0xFFEA580Cu;
+		snprintf(pills[count].text, sizeof(pills[count].text), "コスト超");
+		count++;
+	}
+	if (ngMask & POKE_SLOT_NG_BONUS_MOVE) {
+		pills[count].bg = 0xFF7C3AEDu;
+		snprintf(pills[count].text, sizeof(pills[count].text), "無効技");
+		count++;
+	}
+
+	int curX = x;
+	int endX = x + maxW;
+	unsigned drawn = 0;
+	for (unsigned i = 0; i < count && drawn < 2u; ++i) {
+		int tw = TextWidthPxBold(ext, painter, 6, pills[i].text);
+		int pw = tw + 10;
+		if (pw < 34) {
+			pw = 34;
+		}
+		int reserveOverflow = (count > drawn + 1u && drawn == 1u) ? 24 : 0;
+		if (curX + pw + reserveOverflow > endX) {
+			pw = endX - curX - reserveOverflow;
+			if (pw < 26) {
+				break;
+			}
+		}
+		DrawRoundedRectFill(painter, curX, y, pw, h, 3, pills[i].bg);
+		DrawLabelBoldFit(ext, painter, 6, 5, pw - 4, 0xFFFFFFFFu, pills[i].text,
+			curX + pw / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+		curX += pw + 3;
+		drawn++;
+	}
+	if (count > drawn && curX + 20 <= endX) {
+		char ov[8];
+		snprintf(ov, sizeof(ov), "+%u", (unsigned) (count - drawn));
+		DrawRoundedRectFill(painter, curX, y, 22, h, 3, 0xFF334155u);
+		DrawLabelBold(ext, painter, 6, 0xFFFFFFFFu, ov, curX + 11, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+}
+
+/*
+ * Formats a concise multi-category summary string (e.g. "道具重複・同種重複")
+ * from per-slot and party-wide NG masks for HPT7/HPTJ eligibility strips.
+ */
+static void FormatMultiNgSummary(
+	const uint8_t slotNgMask[6],
+	uint8_t partyNgMask,
+	uint8_t fallbackViolation,
+	char* out,
+	size_t outSize) {
+	uint8_t allSlot = 0;
+	for (unsigned i = 0; i < 6u; ++i) {
+		allSlot |= slotNgMask[i];
+	}
+	size_t pos = 0;
+	out[0] = '\0';
+	const struct { bool active; const char* label; } parts[] = {
+		{ (allSlot & POKE_SLOT_NG_DUPLICATE_ITEM) != 0u,    "道具重複" },
+		{ (allSlot & POKE_SLOT_NG_DUPLICATE_SPECIES) != 0u, "同種重複" },
+		{ (allSlot & POKE_SLOT_NG_EGG_OR_EMPTY) != 0u,      "タマゴ不可" },
+		{ (allSlot & POKE_SLOT_NG_RESTRICTED_LIMIT) != 0u,  "禁伝超過" },
+		{ (allSlot & POKE_SLOT_NG_MYTHICAL) != 0u,          "幻不可" },
+		{ (allSlot & POKE_SLOT_NG_SPECIES_COST) != 0u,      "単体コスト超" },
+		{ (allSlot & POKE_SLOT_NG_BONUS_MOVE) != 0u,        "無効技" },
+		{ (partyNgMask & POKE_PARTY_NG_TOO_FEW_MONS) != 0u, "人数不足" },
+		{ (partyNgMask & POKE_PARTY_NG_TOO_MANY_MONS) != 0u,"人数超過" },
+		{ (partyNgMask & POKE_PARTY_NG_COST_LIMIT) != 0u,   "合計コスト超" },
+	};
+	unsigned added = 0;
+	for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+		if (!parts[i].active) {
+			continue;
+		}
+		if (added > 0 && pos + 4 < outSize) {
+			pos += (size_t) snprintf(out + pos, outSize - pos, "・");
+		}
+		if (pos + 1 < outSize) {
+			pos += (size_t) snprintf(out + pos, outSize - pos, "%s", parts[i].label);
+		}
+		added++;
+		if (added >= 3u) {
+			break;
+		}
+	}
+	if (added == 0) {
+		snprintf(out, outSize, "%s", ColosseumViolationReason(fallbackViolation));
 	}
 }
 
@@ -13789,6 +14034,121 @@ static void DrawPartyGuideFaqModal(
 	}
 }
 
+static void DrawColosseumMiniMonGridEx(
+	struct GBAPoketopiaExt* ext,
+	struct mPainter* painter,
+	const struct PoketopiaColosseumMonSlot* mons,
+	uint8_t count,
+	const uint8_t* slotNgMask,
+	const uint8_t* slotDupGroup,
+	int startX,
+	int startY,
+	int cardW,
+	int cardH,
+	int gapX,
+	int gapY,
+	bool showHeldItem) {
+	const struct PoketopiaAssetStore* store = ext->assets;
+	const struct PoketopiaNameTable* spTable = store ? &store->speciesNames : NULL;
+	const struct PoketopiaNameTable* itTable = store ? &store->itemNames : NULL;
+	bool anyNg = false;
+	if (slotNgMask) {
+		for (unsigned k = 0; k < 6u; ++k) {
+			if (slotNgMask[k] != 0u) {
+				anyNg = true;
+				break;
+			}
+		}
+	}
+
+	for (unsigned i = 0; i < 6u; ++i) {
+		int col = (int) (i % 2u);
+		int row = (int) (i / 2u);
+		int cx = startX + col * (cardW + gapX);
+		int cy = startY + row * (cardH + gapY);
+		bool present = (i < count && mons[i].species != 0);
+		uint8_t ng = (slotNgMask && i < 6u) ? slotNgMask[i] : 0u;
+		uint8_t grp = (slotDupGroup && i < 6u) ? slotDupGroup[i] : 0u;
+		bool hasNg = (ng != 0u);
+		uint32_t bg = present ? 0xFFFFFFFFu : 0xFFE9EEF5u;
+		uint32_t bd = present ? 0xFFCBD5E1u : 0xFFD5DCE6u;
+		uint32_t accent = bd;
+		if (hasNg) {
+			ResolveSlotNgVisualStyle(ng, grp, &bg, &bd, &accent);
+		}
+
+		DrawRoundedRectFill(painter, cx, cy, cardW, cardH, 4, bg);
+		DrawRoundedRectBorder(painter, cx, cy, cardW, cardH, 4, bd, hasNg ? 2 : 1);
+		if (hasNg) {
+			DrawBox(painter, cx + 1, cy + 2, 4, cardH - 4, accent, 0, 0);
+		}
+
+		if (!present) {
+			if (hasNg) {
+				DrawLabelBold(ext, painter, 7, 0xFFB01C32u, "タマゴ / 空き枠", cx + cardW / 2, cy + cardH / 2 - 8, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawSlotNgBadgeStrip(ext, painter, ng, grp, cx + 8, cy + cardH - 19, cardW - 16, 14);
+			} else {
+				DrawLabel(painter, 7, 0xFF8896AAu, "---", cx + cardW / 2, cy + cardH / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
+			continue;
+		}
+
+		int iconTop = hasNg ? (cy + 8) : (cy + (cardH - 32) / 2);
+		struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, mons[i].species);
+		if (icon) {
+			int ix = cx + (hasNg ? 7 : 4);
+			int iy = hasNg ? (cy + 6) : (cy + (cardH - (int) icon->height) / 2);
+			BlitUiSprite(ext->canvas, icon, ix, iy);
+			iconTop = iy;
+		}
+		if (showHeldItem && mons[i].heldItem != 0) {
+			struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
+			if (holdImg) {
+				BlitUiSprite(ext->canvas, holdImg, cx + (hasNg ? 30 : 28), hasNg ? (iconTop + 22) : (cy + cardH - 12));
+			}
+		}
+
+		if (anyNg) {
+			char slotTag[8];
+			snprintf(slotTag, sizeof(slotTag), "枠%u", i + 1u);
+			DrawLabelBold(ext, painter, 6, hasNg ? accent : 0xFF94A3B8u, slotTag, cx + cardW - 5, cy + 9, mALIGN_RIGHT | mALIGN_VCENTER);
+		}
+
+		char spBuf[32];
+		const char* spName = LookupName(spTable, sSpeciesNamesFallback,
+			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+			mons[i].species, spBuf, sizeof(spBuf), "MON");
+		bool spNg = (ng & (POKE_SLOT_NG_DUPLICATE_SPECIES | POKE_SLOT_NG_MYTHICAL | POKE_SLOT_NG_RESTRICTED_LIMIT | POKE_SLOT_NG_SPECIES_COST | POKE_SLOT_NG_EGG_OR_EMPTY)) != 0u;
+		int nameMaxW = cardW - (anyNg ? 64 : 44);
+		int spPt = 8;
+		while (spPt > 6 && TextWidthPxBold(ext, painter, spPt, spName) > nameMaxW) {
+			spPt--;
+		}
+		int spY = hasNg ? (cy + 16) : (cy + (showHeldItem ? 18 : cardH / 2));
+		DrawLabelBold(ext, painter, spPt, spNg ? 0xFFB01C32u : 0xFF161A22u, spName, cx + 40, spY, mALIGN_LEFT | mALIGN_VCENTER);
+
+		if (showHeldItem) {
+			char itBuf[32];
+			const char* itName = (mons[i].heldItem != 0)
+				? LookupName(itTable, sItemNamesFallback,
+					sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
+					mons[i].heldItem, itBuf, sizeof(itBuf), "ITEM")
+				: "もちものなし";
+			bool itemNg = (ng & POKE_SLOT_NG_DUPLICATE_ITEM) != 0u;
+			int itY = hasNg ? (cy + 34) : (cy + 40);
+			if (itemNg) {
+				DrawLabelBoldFit(ext, painter, 7, 6, cardW - 46, 0xFFB45309u, itName, cx + 40, itY, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				DrawLabelFit(painter, 7, 6, cardW - 46, 0xFF526074u, itName, cx + 40, itY, mALIGN_LEFT | mALIGN_VCENTER);
+			}
+		}
+
+		if (hasNg) {
+			DrawSlotNgBadgeStrip(ext, painter, ng, grp, cx + 8, cy + cardH - 20, cardW - 14, 15);
+		}
+	}
+}
+
 static void DrawColosseumMiniMonGrid(
 	struct GBAPoketopiaExt* ext,
 	struct mPainter* painter,
@@ -13801,59 +14161,402 @@ static void DrawColosseumMiniMonGrid(
 	int gapX,
 	int gapY,
 	bool showHeldItem) {
-	const struct PoketopiaAssetStore* store = ext->assets;
-	const struct PoketopiaNameTable* spTable = store ? &store->speciesNames : NULL;
-	const struct PoketopiaNameTable* itTable = store ? &store->itemNames : NULL;
+	DrawColosseumMiniMonGridEx(ext, painter, mons, count, NULL, NULL,
+		startX, startY, cardW, cardH, gapX, gapY, showHeldItem);
+}
 
-	for (unsigned i = 0; i < 6u; ++i) {
-		int col = (int) (i % 2u);
-		int row = (int) (i / 2u);
-		int cx = startX + col * (cardW + gapX);
-		int cy = startY + row * (cardH + gapY);
-		bool present = (i < count && mons[i].species != 0);
+/*
+ * Draws centered HPT7 Lobby modals for pre-entry Report Save Confirm/Writing/Done/Error,
+ * Auto-Save Writing, and Color-Coded NG Breakdown + Return-to-Training confirmation.
+ */
+static void DrawColosseumLobbyModal(
+	struct GBAPoketopiaExt* ext,
+	struct mPainter* painter,
+	const struct PoketopiaColosseumPacket* pkt,
+	const struct PoketopiaColosseumLobbyMeta* meta) {
+	if (!meta || meta->modalKind == POKE_COLOSSEUM_MODAL_NONE) {
+		return;
+	}
 
-		DrawRoundedRectFill(painter, cx, cy, cardW, cardH, 4,
-			present ? 0xFFFFFFFFu : 0xFFE9EEF5u);
-		DrawRoundedRectBorder(painter, cx, cy, cardW, cardH, 4,
-			present ? 0xFFCBD5E1u : 0xFFD5DCE6u, 1);
+	/* Translucent full-screen obsidian dim scrim */
+	DrawBox(painter, 0, 0, 720, 480, 0xB8090D16u, 0, 0);
 
-		if (!present) {
-			DrawLabel(painter, 7, 0xFF8896AAu, "---", cx + cardW / 2, cy + cardH / 2, mALIGN_HCENTER | mALIGN_VCENTER);
-			continue;
-		}
+	if (meta->modalKind == POKE_COLOSSEUM_MODAL_NG_RETURN_TRAINING) {
+		const struct PoketopiaAssetStore* store = ext->assets;
+		const struct PoketopiaNameTable* spTable = store ? &store->speciesNames : NULL;
+		const struct PoketopiaNameTable* itTable = store ? &store->itemNames : NULL;
+		const struct PoketopiaNameTable* mvTable = store ? &store->moveNames : NULL;
+		bool canJump = (meta->auditFlags & POKE_COLOSSEUM_LFLAG_CAN_JUMP_TRAINING) != 0u;
+		bool btOverride = (meta->auditFlags & POKE_COLOSSEUM_LFLAG_BT_ITEM_OVERRIDE) != 0u;
+		int mx = 74, my = 56, mw = 572, mh = 368;
 
-		struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, mons[i].species);
-		if (icon) {
-			int ix = cx + 4;
-			int iy = cy + (cardH - (int) icon->height) / 2;
-			BlitUiSprite(ext->canvas, icon, ix, iy);
-		}
-		if (showHeldItem && mons[i].heldItem != 0) {
-			struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
-			if (holdImg) {
-				BlitUiSprite(ext->canvas, holdImg, cx + 28, cy + cardH - 12);
+		DrawRoundedRectFill(painter, mx, my, mw, mh, 8, 0xFFF8FAFCu);
+		DrawRoundedRectBorder(painter, mx, my, mw, mh, 8, 0xFFE11D48u, 2);
+		DrawRoundedRectFill(painter, mx + 2, my + 2, mw - 4, 42, 6, 0xFF161A22u);
+		DrawBox(painter, mx + 2, my + 42, mw - 4, 3, 0xFFE11D48u, 0, 0);
+
+		char hdr[64];
+		snprintf(hdr, sizeof(hdr), "参加できない項目があります（NG %u件）",
+			(unsigned) (meta->ngIssueCount > 0 ? meta->ngIssueCount : 1u));
+		DrawLabelBold(ext, painter, 11, 0xFFFFE57Au, hdr, mx + 18, my + 23, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabel(painter, 7, 0xFFCBD5E1u, "色分けされた箇所を直すと参加できます", mx + mw - 18, my + 23, mALIGN_RIGHT | mALIGN_VCENTER);
+
+		/* Build up to 5 crisp color-coded NG explanation rows */
+		struct NgRowItem {
+			uint32_t pillBg;
+			char pillText[20];
+			char detailText[128];
+		};
+		struct NgRowItem rows[5];
+		unsigned rowCount = 0;
+
+		/* 1. Duplicate held-item groups (1..3) */
+		for (unsigned grp = 1u; grp <= 3u && rowCount < 5u; ++grp) {
+			uint16_t dupItemId = 0;
+			char slotsBuf[88];
+			size_t sp = 0;
+			unsigned matched = 0;
+			slotsBuf[0] = '\0';
+			for (unsigned m = 0; m < 6u; ++m) {
+				if ((meta->slotNgMask[m] & POKE_SLOT_NG_DUPLICATE_ITEM) != 0u
+					&& (meta->slotDupGroup[m] & 0x0Fu) == grp) {
+					if (dupItemId == 0 && m < pkt->previewCount) {
+						dupItemId = pkt->previewTeam[m].heldItem;
+					}
+					char spFb[24];
+					const char* spNm = (m < pkt->previewCount && pkt->previewTeam[m].species != 0)
+						? LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+							pkt->previewTeam[m].species, spFb, sizeof(spFb), "MON")
+						: "???";
+					if (matched > 0 && sp + 4 < sizeof(slotsBuf)) {
+						sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "・");
+					}
+					sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "枠%u %s", m + 1u, spNm);
+					matched++;
+				}
+			}
+			if (matched > 0) {
+				char itFb[24];
+				const char* itNm = LookupName(itTable, sItemNamesFallback, sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
+					dupItemId, itFb, sizeof(itFb), "どうぐ");
+				rows[rowCount].pillBg = (grp == 2u) ? 0xFFC2410Cu : ((grp >= 3u) ? 0xFFA16207u : 0xFFD97706u);
+				snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "道具重複%u", grp);
+				snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText), "%s が重複（%s）", itNm, slotsBuf);
+				rowCount++;
 			}
 		}
 
-		char spBuf[32];
-		const char* spName = LookupName(spTable, sSpeciesNamesFallback,
-			sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
-			mons[i].species, spBuf, sizeof(spBuf), "MON");
-		int spPt = 8;
-		while (spPt > 6 && TextWidthPxBold(ext, painter, spPt, spName) > cardW - 44) {
-			spPt--;
+		/* 2. Duplicate species groups (1..3) */
+		for (unsigned grp = 1u; grp <= 3u && rowCount < 5u; ++grp) {
+			uint16_t dupSpId = 0;
+			char slotsBuf[64];
+			size_t sp = 0;
+			unsigned matched = 0;
+			slotsBuf[0] = '\0';
+			for (unsigned m = 0; m < 6u; ++m) {
+				if ((meta->slotNgMask[m] & POKE_SLOT_NG_DUPLICATE_SPECIES) != 0u
+					&& ((meta->slotDupGroup[m] >> 4) & 0x0Fu) == grp) {
+					if (dupSpId == 0 && m < pkt->previewCount) {
+						dupSpId = pkt->previewTeam[m].species;
+					}
+					if (matched > 0 && sp + 4 < sizeof(slotsBuf)) {
+						sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "・");
+					}
+					sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "枠%u", m + 1u);
+					matched++;
+				}
+			}
+			if (matched > 0) {
+				char spFb[24];
+				const char* spNm = LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+					dupSpId, spFb, sizeof(spFb), "ポケモン");
+				rows[rowCount].pillBg = 0xFFDC2626u;
+				snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "種族重複%u", grp);
+				snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText), "%s が重複（%s）", spNm, slotsBuf);
+				rowCount++;
+			}
 		}
-		DrawLabelBold(ext, painter, spPt, 0xFF161A22u, spName, cx + 40, cy + (showHeldItem ? 18 : cardH / 2), mALIGN_LEFT | mALIGN_VCENTER);
 
-		if (showHeldItem) {
-			char itBuf[32];
-			const char* itName = (mons[i].heldItem != 0)
-				? LookupName(itTable, sItemNamesFallback,
-					sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
-					mons[i].heldItem, itBuf, sizeof(itBuf), "ITEM")
-				: "もちものなし";
-			DrawLabel(painter, 7, 0xFF526074u, itName, cx + 40, cy + 40, mALIGN_LEFT | mALIGN_VCENTER);
+		/* 3. Restricted Legendary limit */
+		if (rowCount < 5u) {
+			char slotsBuf[88];
+			size_t sp = 0;
+			unsigned matched = 0;
+			slotsBuf[0] = '\0';
+			for (unsigned m = 0; m < 6u; ++m) {
+				if ((meta->slotNgMask[m] & POKE_SLOT_NG_RESTRICTED_LIMIT) != 0u) {
+					char spFb[24];
+					const char* spNm = (m < pkt->previewCount && pkt->previewTeam[m].species != 0)
+						? LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+							pkt->previewTeam[m].species, spFb, sizeof(spFb), "MON")
+						: "???";
+					if (matched > 0 && sp + 4 < sizeof(slotsBuf)) {
+						sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "・");
+					}
+					sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "枠%u %s", m + 1u, spNm);
+					matched++;
+				}
+			}
+			if (matched > 0) {
+				rows[rowCount].pillBg = 0xFFBE123Cu;
+				snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "禁伝超過");
+				if (meta->restrictedCap == 0u) {
+					snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText), "禁止伝説は参加不可（%s）", slotsBuf);
+				} else {
+					snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText), "禁止伝説 %u/%u体（%s）",
+						(unsigned) meta->restrictedCount, (unsigned) meta->restrictedCap, slotsBuf);
+				}
+				rowCount++;
+			}
 		}
+
+		/* 4. Mythical / Egg / Species Cost / Bonus Move */
+		if (rowCount < 5u) {
+			char slotsBuf[88];
+			size_t sp = 0;
+			unsigned matched = 0;
+			slotsBuf[0] = '\0';
+			for (unsigned m = 0; m < 6u; ++m) {
+				if ((meta->slotNgMask[m] & POKE_SLOT_NG_MYTHICAL) != 0u) {
+					char spFb[24];
+					const char* spNm = (m < pkt->previewCount && pkt->previewTeam[m].species != 0)
+						? LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+							pkt->previewTeam[m].species, spFb, sizeof(spFb), "MON")
+						: "???";
+					if (matched > 0 && sp + 4 < sizeof(slotsBuf)) sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "・");
+					sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "枠%u %s", m + 1u, spNm);
+					matched++;
+				}
+			}
+			if (matched > 0) {
+				rows[rowCount].pillBg = 0xFFA21CAFu;
+				snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "幻不可");
+				snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText), "幻のポケモンは参加不可（%s）", slotsBuf);
+				rowCount++;
+			}
+		}
+		if (rowCount < 5u) {
+			char slotsBuf[64];
+			size_t sp = 0;
+			unsigned matched = 0;
+			slotsBuf[0] = '\0';
+			for (unsigned m = 0; m < 6u; ++m) {
+				if ((meta->slotNgMask[m] & POKE_SLOT_NG_BONUS_MOVE) != 0u) {
+					char spFb[24];
+					const char* spNm = (m < pkt->previewCount && pkt->previewTeam[m].species != 0)
+						? LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+							pkt->previewTeam[m].species, spFb, sizeof(spFb), "MON")
+						: "???";
+					if (matched > 0 && sp + 4 < sizeof(slotsBuf)) sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "・");
+					sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "枠%u %s", m + 1u, spNm);
+					matched++;
+				}
+			}
+			if (matched > 0) {
+				char mvFb[24];
+				const char* mvNm = (meta->offendingMove != 0)
+					? LookupName(mvTable, sMoveNamesFallback, sizeof(sMoveNamesFallback) / sizeof(sMoveNamesFallback[0]),
+						meta->offendingMove, mvFb, sizeof(mvFb), "追加技")
+					: "追加タマゴ技";
+				rows[rowCount].pillBg = 0xFF7C3AEDu;
+				snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "無効技");
+				snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText), "「%s」が現在OFF（%s）", mvNm, slotsBuf);
+				rowCount++;
+			}
+		}
+		if (rowCount < 5u) {
+			char slotsBuf[64];
+			size_t sp = 0;
+			unsigned matched = 0;
+			slotsBuf[0] = '\0';
+			for (unsigned m = 0; m < 6u; ++m) {
+				if ((meta->slotNgMask[m] & POKE_SLOT_NG_EGG_OR_EMPTY) != 0u) {
+					if (matched > 0 && sp + 4 < sizeof(slotsBuf)) sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "・");
+					sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "枠%u", m + 1u);
+					matched++;
+				}
+			}
+			if (matched > 0) {
+				rows[rowCount].pillBg = 0xFFB91C1Cu;
+				snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "タマゴ不可");
+				snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText), "タマゴまたは空き枠が含まれます（%s）", slotsBuf);
+				rowCount++;
+			}
+		}
+		if (rowCount < 5u) {
+			char slotsBuf[64];
+			size_t sp = 0;
+			unsigned matched = 0;
+			slotsBuf[0] = '\0';
+			for (unsigned m = 0; m < 6u; ++m) {
+				if ((meta->slotNgMask[m] & POKE_SLOT_NG_SPECIES_COST) != 0u) {
+					char spFb[24];
+					const char* spNm = (m < pkt->previewCount && pkt->previewTeam[m].species != 0)
+						? LookupName(spTable, sSpeciesNamesFallback, sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
+							pkt->previewTeam[m].species, spFb, sizeof(spFb), "MON")
+						: "???";
+					if (matched > 0 && sp + 4 < sizeof(slotsBuf)) sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "・");
+					sp += (size_t) snprintf(slotsBuf + sp, sizeof(slotsBuf) - sp, "枠%u %s", m + 1u, spNm);
+					matched++;
+				}
+			}
+			if (matched > 0) {
+				rows[rowCount].pillBg = 0xFFEA580Cu;
+				snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "コスト超過");
+				snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText), "単体コスト上限を超えています（%s）", slotsBuf);
+				rowCount++;
+			}
+		}
+
+		/* 5. Party-wide rules (too few / too many / total cost) */
+		if (rowCount < 5u && (meta->partyNgMask & POKE_PARTY_NG_TOO_FEW_MONS) != 0u) {
+			rows[rowCount].pillBg = 0xFFDC2626u;
+			snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "人数不足");
+			snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText),
+				"参加に必要なポケモン数が不足しています（現在 %u体）", (unsigned) pkt->previewCount);
+			rowCount++;
+		}
+		if (rowCount < 5u && (meta->partyNgMask & POKE_PARTY_NG_COST_LIMIT) != 0u) {
+			rows[rowCount].pillBg = 0xFFEA580Cu;
+			snprintf(rows[rowCount].pillText, sizeof(rows[rowCount].pillText), "合計コスト");
+			snprintf(rows[rowCount].detailText, sizeof(rows[rowCount].detailText),
+				"パーティの合計コスト上限を超えています");
+			rowCount++;
+		}
+		if (rowCount == 0) {
+			rows[0].pillBg = 0xFFDC2626u;
+			snprintf(rows[0].pillText, sizeof(rows[0].pillText), "ルールNG");
+			snprintf(rows[0].detailText, sizeof(rows[0].detailText), "%s", ColosseumViolationReason(pkt->entryViolation));
+			rowCount = 1u;
+		}
+
+		for (unsigned r = 0; r < rowCount; ++r) {
+			int ry = my + 56 + (int) r * 36;
+			DrawRoundedRectFill(painter, mx + 18, ry, mw - 36, 30, 5, 0xFFFFFFFFu);
+			DrawRoundedRectBorder(painter, mx + 18, ry, mw - 36, 30, 5, rows[r].pillBg, 1);
+			DrawRoundedRectFill(painter, mx + 24, ry + 5, 86, 20, 4, rows[r].pillBg);
+			DrawLabelBoldFit(ext, painter, 7, 6, 80, 0xFFFFFFFFu, rows[r].pillText, mx + 67, ry + 15, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, painter, 8, 6, mw - 144, 0xFF161A22u, rows[r].detailText, mx + 118, ry + 15, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+
+		int promptY = my + mh - 108;
+		if (btOverride) {
+			DrawLabelFit(painter, 7, 6, mw - 40, 0xFFB45309u,
+				"※ バトルチーム専用持ち物上書きあり（[Y]一覧→編成でも変更できます）",
+				mx + mw / 2, promptY - 12, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+		DrawLabelBold(ext, painter, 9, 0xFF161A22u,
+			canJump ? "トレーニング画面に1回戻って調整しますか？" : "ホームのトレーニング・整理で調整してください",
+			mx + mw / 2, promptY + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		int btnY = my + mh - 68;
+		if (canJump) {
+			const char* bLabels[2] = { "はい（トレーニングへ戻る）", "いいえ（設定に戻る）" };
+			for (unsigned b = 0; b < 2u; ++b) {
+				int bx = mx + 36 + (int) b * 256;
+				bool sel = (meta->modalCursor == b);
+				uint32_t bg = sel ? ((b == 0u) ? 0xFF1E9E76u : 0xFF161A22u) : 0xFFE2E8F0u;
+				uint32_t bd = sel ? 0xFFF6C038u : 0xFF94A3B8u;
+				uint32_t fg = sel ? 0xFFFFFFFFu : 0xFF334155u;
+				DrawRoundedRectFill(painter, bx, btnY, 244, 42, 6, bg);
+				DrawRoundedRectBorder(painter, bx, btnY, 244, 42, 6, bd, sel ? 2 : 1);
+				DrawLabelBoldFit(ext, painter, 9, 7, 228, fg, bLabels[b], bx + 122, btnY + 21, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
+		} else {
+			DrawRoundedRectFill(painter, mx + 176, btnY, 220, 42, 6, 0xFF161A22u);
+			DrawRoundedRectBorder(painter, mx + 176, btnY, 220, 42, 6, 0xFFF6C038u, 2);
+			DrawLabelBold(ext, painter, 9, 0xFFFFE57Au, "[A/B] 設定に戻る", mx + 286, btnY + 21, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+		return;
+	}
+
+	/* Report / Auto-Save Modals (SAVE_CONFIRM / SAVE_WRITING / SAVE_DONE / SAVE_ERROR / AUTOSAVE_WRITING) */
+	int mx = 104, my = 128, mw = 512, mh = 224;
+	uint32_t accent = 0xFF1E9E76u;
+	const char* title = "参加前のレポート確認";
+	const char* body1 = "";
+	const char* body2 = "";
+
+	switch (meta->modalKind) {
+	case POKE_COLOSSEUM_MODAL_SAVE_CONFIRM:
+		accent = 0xFF1E9E76u;
+		title = "参加前にレポートを書きますか？";
+		body1 = "コロシアムに挑戦する前に、これまでの記録をレポートに保存しますか？";
+		body2 = "※ オプションの「オートセーブ」をONにすると自動で保存して参加できます";
+		break;
+	case POKE_COLOSSEUM_MODAL_SAVE_WRITING:
+		accent = 0xFF0284C7u;
+		title = "レポート書きこみ中";
+		body1 = "レポートに かきこんでいます…";
+		body2 = "そのまま しばらく おまちください";
+		break;
+	case POKE_COLOSSEUM_MODAL_AUTOSAVE_WRITING:
+		accent = 0xFF0284C7u;
+		title = "オートセーブ中";
+		body1 = "参加前のレポートを自動で書きこんでいます…";
+		body2 = "書きこみが終わるとそのままコロシアムがスタートします";
+		break;
+	case POKE_COLOSSEUM_MODAL_SAVE_DONE:
+		accent = 0xFF1E9E76u;
+		title = "レポートに かきこみました！";
+		body1 = "これまでの記録を安全に保存しました。";
+		body2 = "[A]でこのままコロシアムをスタートします（[B]で設定へ戻る）";
+		break;
+	case POKE_COLOSSEUM_MODAL_SAVE_ERROR:
+		accent = 0xFFE11D48u;
+		title = "レポートの書きこみに失敗しました";
+		body1 = "Flash への保存に失敗しました。";
+		body2 = "このままコロシアムに参加するか、設定へ戻ってください";
+		break;
+	default:
+		return;
+	}
+
+	DrawRoundedRectFill(painter, mx, my, mw, mh, 8, 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, mx, my, mw, mh, 8, accent, 2);
+	DrawRoundedRectFill(painter, mx + 2, my + 2, mw - 4, 42, 6, 0xFF161A22u);
+	DrawBox(painter, mx + 2, my + 42, mw - 4, 3, accent, 0, 0);
+	DrawLabelBold(ext, painter, 11, 0xFFFFFFFFu, title, mx + mw / 2, my + 23, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	DrawLabelBoldFit(ext, painter, 9, 7, mw - 40, 0xFF161A22u, body1, mx + mw / 2, my + 82, mALIGN_HCENTER | mALIGN_VCENTER);
+	DrawLabelFit(painter, 8, 6, mw - 40, 0xFF475569u, body2, mx + mw / 2, my + 108, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	int btnY = my + 148;
+	if (meta->modalKind == POKE_COLOSSEUM_MODAL_SAVE_CONFIRM) {
+		static const char* const sSaveBtns[3] = {
+			"はい（レポートして参加）",
+			"いいえ（書かずに参加）",
+			"もどる"
+		};
+		static const int sBtnW[3] = { 196, 174, 96 };
+		int bx = mx + 18;
+		for (unsigned b = 0; b < 3u; ++b) {
+			bool sel = (meta->modalCursor == b);
+			uint32_t bg = sel ? ((b == 0u) ? 0xFF1E9E76u : 0xFF161A22u) : 0xFFE2E8F0u;
+			uint32_t bd = sel ? 0xFFF6C038u : 0xFF94A3B8u;
+			uint32_t fg = sel ? 0xFFFFFFFFu : 0xFF334155u;
+			DrawRoundedRectFill(painter, bx, btnY, sBtnW[b], 44, 6, bg);
+			DrawRoundedRectBorder(painter, bx, btnY, sBtnW[b], 44, 6, bd, sel ? 2 : 1);
+			DrawLabelBoldFit(ext, painter, 8, 6, sBtnW[b] - 12, fg, sSaveBtns[b], bx + sBtnW[b] / 2, btnY + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+			bx += sBtnW[b] + 5;
+		}
+	} else if (meta->modalKind == POKE_COLOSSEUM_MODAL_SAVE_DONE) {
+		DrawRoundedRectFill(painter, mx + 96, btnY, 320, 44, 6, 0xFF1E9E76u);
+		DrawRoundedRectBorder(painter, mx + 96, btnY, 320, 44, 6, 0xFFF6C038u, 2);
+		DrawLabelBold(ext, painter, 10, 0xFFFFFFFFu, "[A] はい（コロシアムをスタート！）", mx + mw / 2, btnY + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else if (meta->modalKind == POKE_COLOSSEUM_MODAL_SAVE_ERROR) {
+		const char* errBtns[2] = { "そのまま参加", "もどる" };
+		for (unsigned b = 0; b < 2u; ++b) {
+			int bx = mx + 56 + (int) b * 208;
+			bool sel = (meta->modalCursor == b);
+			DrawRoundedRectFill(painter, bx, btnY, 192, 44, 6, sel ? 0xFF161A22u : 0xFFE2E8F0u);
+			DrawRoundedRectBorder(painter, bx, btnY, 192, 44, 6, sel ? 0xFFF6C038u : 0xFF94A3B8u, sel ? 2 : 1);
+			DrawLabelBold(ext, painter, 9, sel ? 0xFFFFE57Au : 0xFF334155u, errBtns[b], bx + 96, btnY + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+	} else {
+		DrawRoundedRectFill(painter, mx + 116, btnY + 4, 280, 34, 6, 0xFFE0F2FEu);
+		DrawRoundedRectBorder(painter, mx + 116, btnY + 4, 280, 34, 6, 0xFF0284C7u, 1);
+		DrawLabelBold(ext, painter, 9, 0xFF0369A1u, "Flash 書きこみ処理中…", mx + mw / 2, btnY + 21, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 }
 
@@ -13881,6 +14584,7 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 	painter.font = ext->font;
 
 	const struct PoketopiaColosseumPacket* pkt = &ext->colosseumPacket;
+	const struct PoketopiaColosseumLobbyMeta* lobbyMeta = &ext->colosseumLobbyMeta;
 	uint8_t cupIdx = (pkt->selectedCup < POKE_COLOSSEUM_TOTAL_CUP_COUNT) ? pkt->selectedCup : 0u;
 	uint8_t activeTab = (pkt->activeTab < POKE_COLOSSEUM_TAB_COUNT) ? pkt->activeTab : 0u;
 	uint8_t shopIdx = (pkt->shopCursor < POKE_COLOSSEUM_SHOP_COUNT) ? pkt->shopCursor : 0u;
@@ -14136,15 +14840,33 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			DrawEntrySourceBadge(ext, &painter, 366, 315, 56, 18, pkt->entrySource, pkt->entryIndex);
 			DrawLabelBoldFit(ext, &painter, 8, 6, 190, 0xFF161A22u,
 				(const char*) pkt->teamLabelUtf8, 428, 324, mALIGN_LEFT | mALIGN_VCENTER);
+			char stPill[20];
+			if (partyOk) {
+				snprintf(stPill, sizeof(stPill), "出撃OK");
+			} else if (lobbyMeta->ngIssueCount > 0u) {
+				snprintf(stPill, sizeof(stPill), "NG %u件", (unsigned) lobbyMeta->ngIssueCount);
+			} else {
+				snprintf(stPill, sizeof(stPill), "要変更");
+			}
 			DrawRoundedRectFill(&painter, 624, 315, 64, 18, 4, partyOk ? 0xFFE6F6F0u : 0xFFFEECEEu);
 			DrawRoundedRectBorder(&painter, 624, 315, 64, 18, 4, partyOk ? 0xFF1E9E76u : 0xFFE62845u, 1);
 			DrawLabelBold(ext, &painter, 7, partyOk ? 0xFF14654Bu : 0xFFB01C32u,
-				partyOk ? "出撃OK" : "要変更", 656, 324, mALIGN_HCENTER | mALIGN_VCENTER);
+				stPill, 656, 324, mALIGN_HCENTER | mALIGN_VCENTER);
 
 			for (unsigned m = 0; m < 6u; ++m) {
 				int ix = 366 + (int) m * 28;
 				int iy = 336;
-				DrawRoundedRectFill(&painter, ix, iy, 24, 24, 3, 0xFFF1F5F9u);
+				uint8_t ng = lobbyMeta->slotNgMask[m];
+				uint32_t mBg = 0xFFF1F5F9u;
+				uint32_t mBd = 0x00000000u;
+				uint32_t mAcc = 0x00000000u;
+				if (ng != 0u) {
+					ResolveSlotNgVisualStyle(ng, lobbyMeta->slotDupGroup[m], &mBg, &mBd, &mAcc);
+				}
+				DrawRoundedRectFill(&painter, ix, iy, 24, 24, 3, mBg);
+				if (ng != 0u) {
+					DrawRoundedRectBorder(&painter, ix, iy, 24, 24, 3, mBd, 2);
+				}
 				if (m < pkt->previewCount && pkt->previewTeam[m].species != 0) {
 					struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, pkt->previewTeam[m].species);
 					if (icon) {
@@ -14184,13 +14906,19 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				int ctaY = 344;
 				bool ok = (pkt->entryValid != 0);
 				bool confirmPending = (pkt->intensityUiFlags & POKE_COLOSSEUM_IFLAG_CONFIRM_PENDING) != 0u;
+				bool canTrainJump = (lobbyMeta->auditFlags & POKE_COLOSSEUM_LFLAG_CAN_JUMP_TRAINING) != 0u;
+				bool autoSaveOn = (lobbyMeta->auditFlags & POKE_COLOSSEUM_LFLAG_AUTOSAVE_ON) != 0u;
 				uint32_t bg = !ok
-					? (sel ? 0xFFA65246u : 0xFF94A3B8u)
+					? (sel ? 0xFFB45309u : 0xFF991B1Bu)
 					: (confirmPending ? 0xFFD97706u : (sel ? 0xFFE62845u : 0xFF1E9E76u));
 				uint32_t bd = (sel || confirmPending) ? 0xFFF6C038u : 0xFF161A22u;
 				char ctaBuf[80];
 				if (!ok) {
-					snprintf(ctaBuf, sizeof(ctaBuf), "参加パーティを確認してください");
+					if (canTrainJump && lobbyMeta->ngIssueCount > 0u) {
+						snprintf(ctaBuf, sizeof(ctaBuf), "NG %u件を確認・トレーニングへ戻る", (unsigned) lobbyMeta->ngIssueCount);
+					} else {
+						snprintf(ctaBuf, sizeof(ctaBuf), "参加パーティを確認してください");
+					}
 				} else if (confirmPending) {
 					snprintf(ctaBuf, sizeof(ctaBuf), "承知して出撃！（%s / %s）[A]",
 						CauldronMultLabel(pkt->cauldronLevel), CauldronTierSummary(pkt->cauldronLevel));
@@ -14200,7 +14928,12 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				}
 				DrawRoundedRectFill(&painter, 22, ctaY, 326, 58, 6, bg);
 				DrawRoundedRectBorder(&painter, 22, ctaY, 326, 58, 6, bd, (sel || confirmPending) ? 2 : 1);
-				DrawLabelBoldFit(ext, &painter, 11, 8, 308, 0xFFFFFFFFu, ctaBuf, 185, ctaY + 29, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawLabelBoldFit(ext, &painter, 11, 8, 308, 0xFFFFFFFFu, ctaBuf, 185, ctaY + (ok ? 21 : 29), mALIGN_HCENTER | mALIGN_VCENTER);
+				if (ok) {
+					DrawLabelFit(&painter, 7, 6, 300, 0xFFE2E8F0u,
+						autoSaveOn ? "オートセーブ ON（開始前・終了後に自動レポート）" : "オートセーブ OFF（参加前にレポート確認あり）",
+						185, ctaY + 43, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
 				continue;
 			}
 
@@ -14316,15 +15049,22 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			valid ? 0xFFE6F6F0u : 0xFFFEECEEu);
 		DrawRoundedRectBorder(&painter, 378, 94, 320, 26, 4,
 			valid ? 0xFF1E9E76u : 0xFFE62845u, 1);
-		char eligBuf[80];
+		char eligBuf[96];
 		if (valid) {
 			snprintf(eligBuf, sizeof(eligBuf), "エントリーOK（Lv50・全ルール適合）");
 		} else {
-			snprintf(eligBuf, sizeof(eligBuf), "エントリー不可: %s", ColosseumViolationReason(pkt->entryViolation));
+			char sumBuf[64];
+			FormatMultiNgSummary(lobbyMeta->slotNgMask, lobbyMeta->partyNgMask, pkt->entryViolation, sumBuf, sizeof(sumBuf));
+			if (lobbyMeta->ngIssueCount > 1u) {
+				snprintf(eligBuf, sizeof(eligBuf), "NG %u件: %s", (unsigned) lobbyMeta->ngIssueCount, sumBuf);
+			} else {
+				snprintf(eligBuf, sizeof(eligBuf), "エントリー不可: %s", sumBuf);
+			}
 		}
-		DrawLabelBold(ext, &painter, 8, valid ? 0xFF14654Bu : 0xFFB01C32u, eligBuf, 538, 107, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 308, valid ? 0xFF14654Bu : 0xFFB01C32u, eligBuf, 538, 107, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		DrawColosseumMiniMonGrid(ext, &painter, pkt->previewTeam, pkt->previewCount,
+		DrawColosseumMiniMonGridEx(ext, &painter, pkt->previewTeam, pkt->previewCount,
+			lobbyMeta->slotNgMask, lobbyMeta->slotDupGroup,
 			378, 128, 156, 76, 8, 6, true);
 
 		DrawRoundedRectFill(&painter, 378, 376, 320, 28, 4, 0xFFEEF3F8u);
@@ -14953,6 +15693,11 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 	/* Centered On-Demand / First-Time Party & Facility FAQ Modal */
 	if ((pkt->phaseCFlags & POKE_COLOSSEUM_PFLAG_FAQ_OPEN) != 0) {
 		DrawPartyGuideFaqModal(ext, &painter, (pkt->phaseCFlags & POKE_COLOSSEUM_PFLAG_FAQ_FIRST_TIME) != 0);
+	}
+
+	/* Centered Pre-Entry Save Confirm / Auto-Save / Color-Coded NG Return-to-Training Modal */
+	if (pkt->screenMode == POKE_COLOSSEUM_MODE_LOBBY && lobbyMeta->modalKind != POKE_COLOSSEUM_MODAL_NONE) {
+		DrawColosseumLobbyModal(ext, &painter, pkt, lobbyMeta);
 	}
 }
 
@@ -22857,7 +23602,10 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 30: /* BATTLE_TIMER */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（60秒/15分）" : "OFF");
 		return;
-	case 31: /* CLOSE */
+	case 31: /* AUTOSAVE */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（自動レポート）" : "OFF（参加前に確認）");
+		return;
+	case 32: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -22900,7 +23648,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[32] = {
+	static const char* const sOptionLabels[33] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -22932,9 +23680,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"パッシブ特性（第2特性）",
 		"パッシブ全解放（ブースト）",
 		"バトル持ち時間制",
+		"オートセーブ",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[32] = {
+	static const char* const sOptionDescs[33] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -22966,6 +23715,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"通常特性に加えて全種族へ第2特性（パッシブ特性）を有効化します。OFF時は完全バニラ挙動になります。",
 		"ONにするとパッシブEXPに関わらず全種族のパッシブを即解放します。OFFは対戦勝利で種族ごとに解放します。",
 		"選択60秒（超過で先頭技・味方除外ランダム対象自動選択）・総合15分（切れで降参敗北）。既定ON。",
+		"コロシアム参加前・7戦終了後・育成確定・スカウト完了時に自動でレポートを書きこみます（既定ON・OFF時は参加前に確認）。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
@@ -23020,7 +23770,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 31u);
+		bool isClose = (choiceCount == 0u || optId == 32u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -23037,7 +23787,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 32u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 33u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -23083,8 +23833,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 32u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 32u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 33u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 33u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];
@@ -24014,6 +24764,150 @@ static void DrawQuestToastOverlay(struct GBAPoketopiaExt* ext, mColor* out720x48
 }
 
 /* =========================================================================
+ * Universal Non-Blocking Top-Right Report / Auto-Save Indicator Toast
+ * Composites over ANY screen during and right after Flash Report writes.
+ * ========================================================================= */
+
+static void DrawSaveIndicatorOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
+	if (!ext || ext->saveIndState == 0u || !out720x480 || outStride < POKE_EXT_OUT_WIDTH) {
+		return;
+	}
+#ifdef USE_FREETYPE
+	EnsureFontLoaded(ext);
+#endif
+	EnsureAssetsLoaded(ext);
+
+	bool writing = (ext->saveIndState == 1u);
+	bool done = (ext->saveIndState == 2u);
+	bool err = (ext->saveIndState == 3u);
+	bool isAuto = ext->saveIndIsAuto;
+
+	/* Snappy cubic slide-in/out & burst (matching Quest Toast punch) paired with a generous 4.0s hold. */
+	const unsigned slideInF = 7u;
+	const unsigned holdF = err ? 300u : 240u;
+	const unsigned slideOutF = 5u;
+	const unsigned totalF = slideInF + holdF + slideOutF;
+	unsigned t = (unsigned) ext->saveIndTimer;
+
+	const int cardW = 196;
+	const int cardH = 44;
+	const int targetX = POKE_EXT_WIDTH - cardW - 8; /* x = 516..712 */
+	/* Stack neatly below any active top-right Quest Toast so the two never overlap. */
+	const int cardY = (ext->questToastCount > 0u) ? 124 : 44;
+
+	int slideOffX = 0;
+	if (!ext->saveIndSkipSlideIn && t < slideInF) {
+		/* Crisp cubic ease-out snap from off-screen right. */
+		unsigned rem = slideInF - t;
+		slideOffX = (int) (((cardW + 20u) * rem * rem * rem) / (slideInF * slideInF * slideInF));
+	} else if (!writing && t >= slideInF + holdF) {
+		/* Crisp cubic ease-in exit back off-screen right. */
+		unsigned outT = t - (slideInF + holdF);
+		slideOffX = (int) (((cardW + 20u) * outT * outT * outT) / (slideOutF * slideOutF * slideOutF));
+	}
+	int x = targetX + slideOffX;
+
+	struct mImage frameImg = {
+		.data = out720x480,
+		.palette = NULL,
+		.width = POKE_EXT_OUT_WIDTH,
+		.height = POKE_EXT_OUT_HEIGHT,
+		.stride = (unsigned) outStride,
+		.depth = BYTES_PER_PIXEL,
+		.palSize = 0,
+		.format = mCOLOR_NATIVE,
+	};
+	struct mPainter painter;
+	mPainterInit(&painter, &frameImg);
+	painter.blend = true;
+	painter.font = ext->font;
+
+	uint32_t accent = writing ? 0xFF38BDF8u : (err ? 0xFFE11D48u : 0xFF1E9E76u);
+	uint32_t titleCol = writing ? 0xFFBAE6FDu : (err ? 0xFFFDA4AFu : 0xFF6EE7B7u);
+
+	/* Drop shadow + dark obsidian card + clean status border (slide easing only, no flash/glint) */
+	DrawRoundedRectFill(&painter, x + 3, cardY + 3, cardW, cardH, 6, 0xFF06080Eu);
+	DrawRoundedRectFill(&painter, x, cardY, cardW, cardH, 6, 0xFF121826u);
+	DrawRoundedRectBorder(&painter, x - 1, cardY - 1, cardW + 2, cardH + 2, 7, 0xFF0A0E17u, 2);
+	DrawRoundedRectBorder(&painter, x, cardY, cardW, cardH, 6, accent, 2);
+	DrawBox(&painter, x + 2, cardY + 2, 4, cardH - 4, accent, 0, 0);
+
+	/* Report Clipboard/Pencil Emblem Icon (28x28) */
+	int iconX = x + 12;
+	int iconY = cardY + (cardH - 28) / 2;
+	struct mImage* reportIcon = LoadUiSprite(ext, POKE_UI_EMBLEM_REPORT);
+	if (reportIcon) {
+		CompositeImageScaledAlpha(&frameImg, reportIcon, iconX, iconY, 28, 28, 1.0f);
+	} else {
+		DrawRoundedRectFill(&painter, iconX + 2, iconY + 2, 24, 24, 4, accent);
+		DrawLabelBold(ext, &painter, 9, 0xFFFFFFFFu, "R", iconX + 14, iconY + 14, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Corner status badge on Report icon */
+	if (done) {
+		DrawRoundedRectFill(&painter, iconX + 17, iconY + 17, 13, 13, 6, 0xFF0F172Au);
+		DrawRoundedRectFill(&painter, iconX + 18, iconY + 18, 11, 11, 5, 0xFF10B981u);
+		/* Crisp pixel checkmark inside green badge */
+		DrawBox(&painter, iconX + 20, iconY + 23, 2, 2, 0xFFFFFFFFu, 0, 0);
+		DrawBox(&painter, iconX + 22, iconY + 25, 2, 2, 0xFFFFFFFFu, 0, 0);
+		DrawBox(&painter, iconX + 24, iconY + 23, 2, 2, 0xFFFFFFFFu, 0, 0);
+		DrawBox(&painter, iconX + 26, iconY + 21, 2, 2, 0xFFFFFFFFu, 0, 0);
+	} else if (err) {
+		DrawRoundedRectFill(&painter, iconX + 17, iconY + 17, 13, 13, 6, 0xFF0F172Au);
+		DrawRoundedRectFill(&painter, iconX + 18, iconY + 18, 11, 11, 5, 0xFFE11D48u);
+		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, "!", iconX + 24, iconY + 23, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else if (writing) {
+		uint32_t pulseCol = (((t / 6u) & 1u) == 0u) ? 0xFF38BDF8u : 0xFFE0F2FEu;
+		DrawRoundedRectFill(&painter, iconX + 19, iconY + 19, 10, 10, 5, 0xFF0F172Au);
+		DrawRoundedRectFill(&painter, iconX + 20, iconY + 20, 8, 8, 4, pulseCol);
+	}
+
+	/* Title & Reassuring Sub-line */
+	char titleLine[48];
+	const char* subLine;
+	if (writing) {
+		static const char* const sDots[3] = { ".", "..", "..." };
+		snprintf(titleLine, sizeof(titleLine), "%s%s",
+			isAuto ? "オートセーブ中" : "レポート書きこみ中",
+			sDots[(t / 12u) % 3u]);
+		subLine = "レポートに記録を保存しています";
+	} else if (done) {
+		snprintf(titleLine, sizeof(titleLine), "%s",
+			isAuto ? "オートセーブ完了" : "レポート完了");
+		subLine = "記録を安全に保存しました";
+	} else {
+		snprintf(titleLine, sizeof(titleLine), "%s",
+			isAuto ? "オートセーブ失敗" : "レポート失敗");
+		subLine = "手動保存をお試しください";
+	}
+
+	DrawLabelBoldFit(ext, &painter, 8, 6, cardW - 56, titleCol, titleLine, x + 48, cardY + 15, mALIGN_LEFT | mALIGN_VCENTER);
+	DrawLabelBoldFit(ext, &painter, 6, 5, cardW - 56, 0xFFCBD5E1u, subLine, x + 48, cardY + 30, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Animated sweep bar along bottom rim while actively writing Flash */
+	if (writing) {
+		int barTrackW = cardW - 10;
+		int segW = 48;
+		int pos = (int) ((t * 5u) % (unsigned) (barTrackW + segW)) - segW;
+		int sx = x + 6 + (pos < 0 ? 0 : pos);
+		int ex = x + 6 + pos + segW;
+		if (ex > x + 6 + barTrackW) ex = x + 6 + barTrackW;
+		if (ex > sx) {
+			DrawBox(&painter, sx, cardY + cardH - 4, ex - sx, 2, 0xFF7DD3FCu, 0, 0);
+		}
+	}
+
+	/* Advance timer; hold indefinitely during WRITING, auto-dismiss after DONE/ERROR */
+	ext->saveIndTimer++;
+	if (!writing && ext->saveIndTimer >= totalF) {
+		ext->saveIndState = 0u;
+		ext->saveIndSkipSlideIn = false;
+		ext->saveIndTimer = 0u;
+		ext->dirty = true;
+	}
+}
+
+/* =========================================================================
  * HPTJ v1 (0x0013) — 720x480 HD Colosseum Party Picker Renderer
  * ========================================================================= */
 
@@ -24341,14 +25235,20 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 		bool ok = (pkt->focusedValid != 0);
 		DrawRoundedRectFill(&painter, 362, 150, 338, 24, 4, ok ? 0xFFE6F6F0u : 0xFFFEECEEu);
 		DrawRoundedRectBorder(&painter, 362, 150, 338, 24, 4, ok ? 0xFF1E9E76u : 0xFFE62845u, 1);
-		char eligBuf[80];
+		char eligBuf[96];
 		if (ok) {
 			snprintf(eligBuf, sizeof(eligBuf), "エントリーOK（[A]でこのパーティに決定）");
 		} else if (cat == 1u && pkt->focusedMonCount == 0u) {
 			snprintf(eligBuf, sizeof(eligBuf),
 				pkt->teamsUnlocked ? "未登録（[Y]でバトルチーム編成を開く）" : "未登録（3勝または初制覇で編成解放）");
 		} else {
-			snprintf(eligBuf, sizeof(eligBuf), "選択不可: %s", ColosseumViolationReason(pkt->focusedViolation));
+			char sumBuf[64];
+			FormatMultiNgSummary(pkt->focusedSlotNgMask, pkt->focusedPartyNgMask, pkt->focusedViolation, sumBuf, sizeof(sumBuf));
+			if (pkt->focusedNgIssueCount > 1u) {
+				snprintf(eligBuf, sizeof(eligBuf), "選択不可（NG %u件）: %s", (unsigned) pkt->focusedNgIssueCount, sumBuf);
+			} else {
+				snprintf(eligBuf, sizeof(eligBuf), "選択不可: %s", sumBuf);
+			}
 		}
 		DrawLabelBoldFit(ext, &painter, 8, 6, 326, ok ? 0xFF14654Bu : 0xFFB01C32u,
 			eligBuf, 531, 162, mALIGN_HCENTER | mALIGN_VCENTER);
@@ -24361,22 +25261,39 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 			int cy = 180 + row * 67;
 			const struct PoketopiaPartyPickerMon* mon = &pkt->focusedMons[m];
 			bool present = (m < pkt->focusedMonCount && mon->species != 0);
+			uint8_t ng = pkt->focusedSlotNgMask[m];
+			uint8_t grp = pkt->focusedSlotDupGroup[m];
+			bool hasNg = (ng != 0u);
+			uint32_t cBg = present ? 0xFFFFFFFFu : 0xFFE9EEF5u;
+			uint32_t cBd = present ? 0xFFCBD5E1u : 0xFFD5DCE6u;
+			uint32_t cAcc = cBd;
+			if (hasNg) {
+				ResolveSlotNgVisualStyle(ng, grp, &cBg, &cBd, &cAcc);
+			}
 
-			DrawRoundedRectFill(&painter, cx, cy, 166, 62, 4, present ? 0xFFFFFFFFu : 0xFFE9EEF5u);
-			DrawRoundedRectBorder(&painter, cx, cy, 166, 62, 4, present ? 0xFFCBD5E1u : 0xFFD5DCE6u, 1);
+			DrawRoundedRectFill(&painter, cx, cy, 166, 62, 4, cBg);
+			DrawRoundedRectBorder(&painter, cx, cy, 166, 62, 4, cBd, hasNg ? 2 : 1);
+			if (hasNg) {
+				DrawBox(&painter, cx + 1, cy + 2, 4, 58, cAcc, 0, 0);
+			}
 			if (!present) {
-				DrawLabel(&painter, 7, 0xFF8896AAu, "---", cx + 83, cy + 31, mALIGN_HCENTER | mALIGN_VCENTER);
+				if (hasNg) {
+					DrawLabelBold(ext, &painter, 7, 0xFFB01C32u, "タマゴ / 空き枠", cx + 83, cy + 22, mALIGN_HCENTER | mALIGN_VCENTER);
+					DrawSlotNgBadgeStrip(ext, &painter, ng, grp, cx + 8, cy + 43, 150, 14);
+				} else {
+					DrawLabel(&painter, 7, 0xFF8896AAu, "---", cx + 83, cy + 31, mALIGN_HCENTER | mALIGN_VCENTER);
+				}
 				continue;
 			}
 
 			struct mImage* icon = LoadCachedSprite(ext, POKE_SPRITE_ICON, mon->species);
 			if (icon) {
-				BlitUiSprite(ext->canvas, icon, cx + 3, cy + 5);
+				BlitUiSprite(ext->canvas, icon, cx + (hasNg ? 6 : 3), cy + 5);
 			}
 			if (mon->heldItem != 0) {
 				struct mImage* holdImg = LoadCachedSprite(ext, POKE_SPRITE_HOLD, 0);
 				if (holdImg) {
-					BlitUiSprite(ext->canvas, holdImg, cx + 27, cy + 28);
+					BlitUiSprite(ext->canvas, holdImg, cx + (hasNg ? 29 : 27), cy + 28);
 				}
 			}
 
@@ -24384,8 +25301,9 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 			const char* spName = LookupName(spTable, sSpeciesNamesFallback,
 				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
 				mon->species, spBuf, sizeof(spBuf), "MON");
+			bool spNg = (ng & (POKE_SLOT_NG_DUPLICATE_SPECIES | POKE_SLOT_NG_MYTHICAL | POKE_SLOT_NG_RESTRICTED_LIMIT | POKE_SLOT_NG_SPECIES_COST | POKE_SLOT_NG_EGG_OR_EMPTY)) != 0u;
 			bool hasCtxCost = (mon->speciesCostQuarter > 0u);
-			DrawLabelBoldFit(ext, &painter, 8, 5, hasCtxCost ? 72 : 120, 0xFF161A22u, spName, cx + 39, cy + 13, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 5, hasCtxCost ? 72 : 120, spNg ? 0xFFB01C32u : 0xFF161A22u, spName, cx + 39, cy + 13, mALIGN_LEFT | mALIGN_VCENTER);
 			if (hasCtxCost) {
 				struct PoketopiaSpeciesRank ctxRk = {
 					mon->speciesCostQuarter,
@@ -24402,22 +25320,31 @@ static void RenderPartyPickerOverlay(struct GBAPoketopiaExt* ext) {
 					sizeof(sItemNamesFallback) / sizeof(sItemNamesFallback[0]),
 					mon->heldItem, itBuf, sizeof(itBuf), "ITEM")
 				: "もちものなし";
-			DrawLabelFit(&painter, 7, 6, 120, 0xFF526074u, itName, cx + 39, cy + 29, mALIGN_LEFT | mALIGN_VCENTER);
-
-			/* Bottom strip inside card: Type badges + Tera/Gimmick indicator */
-			DrawTypeBadge(&painter, cx + 4, cy + 43, 42, 14, mon->type1, NULL, 0);
-			if (mon->type2 != mon->type1 && mon->type2 != 0) {
-				DrawTypeBadge(&painter, cx + 48, cy + 43, 42, 14, mon->type2, NULL, 0);
+			bool itemNg = (ng & POKE_SLOT_NG_DUPLICATE_ITEM) != 0u;
+			if (itemNg) {
+				DrawLabelBoldFit(ext, &painter, 7, 6, 120, 0xFFB45309u, itName, cx + 39, cy + 29, mALIGN_LEFT | mALIGN_VCENTER);
+			} else {
+				DrawLabelFit(&painter, 7, 6, 120, 0xFF526074u, itName, cx + 39, cy + 29, mALIGN_LEFT | mALIGN_VCENTER);
 			}
-			if ((mon->gimmickFlags & POKE_PICKER_GIMMICK_MEGA) != 0) {
-				DrawGimmickIconSized(ext, &painter, ext->canvas, 1u, cx + 146, cy + 42, 16);
-			} else if ((mon->gimmickFlags & POKE_PICKER_GIMMICK_Z_MOVE) != 0) {
-				DrawGimmickIconSized(ext, &painter, ext->canvas, 3u, cx + 146, cy + 42, 16);
-			} else if ((mon->gimmickFlags & POKE_PICKER_GIMMICK_DYNAMAX) != 0) {
-				DrawGimmickIconSized(ext, &painter, ext->canvas, 4u, cx + 146, cy + 42, 16);
-			} else if (mon->teraType != 0 && mon->teraType < 21u) {
-				DrawGimmickIconSized(ext, &painter, ext->canvas, 5u, cx + 99, cy + 43, 14);
-				DrawTypeBadge(&painter, cx + 115, cy + 43, 47, 14, mon->teraType, NULL, 0);
+
+			/* Bottom strip inside card: NG badges when offending, else Type badges + Tera/Gimmick indicator */
+			if (hasNg) {
+				DrawSlotNgBadgeStrip(ext, &painter, ng, grp, cx + 8, cy + 43, 152, 14);
+			} else {
+				DrawTypeBadge(&painter, cx + 4, cy + 43, 42, 14, mon->type1, NULL, 0);
+				if (mon->type2 != mon->type1 && mon->type2 != 0) {
+					DrawTypeBadge(&painter, cx + 48, cy + 43, 42, 14, mon->type2, NULL, 0);
+				}
+				if ((mon->gimmickFlags & POKE_PICKER_GIMMICK_MEGA) != 0) {
+					DrawGimmickIconSized(ext, &painter, ext->canvas, 1u, cx + 146, cy + 42, 16);
+				} else if ((mon->gimmickFlags & POKE_PICKER_GIMMICK_Z_MOVE) != 0) {
+					DrawGimmickIconSized(ext, &painter, ext->canvas, 3u, cx + 146, cy + 42, 16);
+				} else if ((mon->gimmickFlags & POKE_PICKER_GIMMICK_DYNAMAX) != 0) {
+					DrawGimmickIconSized(ext, &painter, ext->canvas, 4u, cx + 146, cy + 42, 16);
+				} else if (mon->teraType != 0 && mon->teraType < 21u) {
+					DrawGimmickIconSized(ext, &painter, ext->canvas, 5u, cx + 99, cy + 43, 14);
+					DrawTypeBadge(&painter, cx + 115, cy + 43, 47, 14, mon->teraType, NULL, 0);
+				}
 			}
 		}
 
@@ -27514,4 +28441,6 @@ void GBAPoketopiaRenderFrame(struct GBA* gba, const mColor* native240x160, mColo
 	DrawBattleMsgOverlay(&gba->poketopia, out720x480, outStride);
 	/* Always composite non-blocking HPTF top-right quest cascade toast over ANY screen. */
 	DrawQuestToastOverlay(&gba->poketopia, out720x480, outStride);
+	/* Composite non-blocking top-right Report / Auto-Save icon indicator toast over ANY screen. */
+	DrawSaveIndicatorOverlay(&gba->poketopia, out720x480, outStride);
 }

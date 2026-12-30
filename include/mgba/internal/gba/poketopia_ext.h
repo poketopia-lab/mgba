@@ -93,6 +93,15 @@ struct PoketopiaAiBattleWorker;
 #define POKE_DIAG_EVENT_COLOSSEUM_BATTLE_RESULT    5u
 #define POKE_DIAG_EVENT_PARTY_PICKER_REJECTED      6u
 #define POKE_DIAG_EVENT_COLOSSEUM_PREVIEW_INIT_FAIL 7u
+#define POKE_DIAG_EVENT_SAVE_STATE                 8u
+
+/* Detail payloads for POKE_DIAG_EVENT_SAVE_STATE (top-right Report icon indicator). */
+#define POKE_SAVE_IND_MANUAL_WRITING 0u
+#define POKE_SAVE_IND_MANUAL_DONE    1u
+#define POKE_SAVE_IND_MANUAL_ERROR   2u
+#define POKE_SAVE_IND_AUTO_WRITING   3u
+#define POKE_SAVE_IND_AUTO_DONE      4u
+#define POKE_SAVE_IND_AUTO_ERROR     5u
 
 #define POKE_AI_SELECT_STATUS_PENDING     0u
 #define POKE_AI_SELECT_STATUS_OK          1u
@@ -783,10 +792,64 @@ enum PoketopiaColosseumSpecialKind {
 	POKE_COLOSSEUM_SPECIAL_SPARRING = 2,
 };
 
-#define POKE_COLOSSEUM_RESFLAG_SKIPPABLE    (1u << 0)
-#define POKE_COLOSSEUM_RESFLAG_AUTO_TEAM    (1u << 1)
-#define POKE_COLOSSEUM_RESFLAG_BOX_JUMP     (1u << 2)
-#define POKE_COLOSSEUM_RESFLAG_PARTICIPATED (1u << 3)
+#define POKE_COLOSSEUM_RESFLAG_SKIPPABLE     (1u << 0)
+#define POKE_COLOSSEUM_RESFLAG_AUTO_TEAM     (1u << 1)
+#define POKE_COLOSSEUM_RESFLAG_BOX_JUMP      (1u << 2)
+#define POKE_COLOSSEUM_RESFLAG_PARTICIPATED  (1u << 3)
+#define POKE_COLOSSEUM_RESFLAG_AUTOSAVING    (1u << 4)
+#define POKE_COLOSSEUM_RESFLAG_AUTOSAVED     (1u << 5)
+#define POKE_COLOSSEUM_RESFLAG_AUTOSAVE_ERR  (1u << 6)
+
+/* Per-slot multi-violation bitmask (mirrors ROM CUSTOM_SLOT_NG_*). */
+#define POKE_SLOT_NG_NONE               0u
+#define POKE_SLOT_NG_EGG_OR_EMPTY       (1u << 0)
+#define POKE_SLOT_NG_DUPLICATE_ITEM     (1u << 1)
+#define POKE_SLOT_NG_DUPLICATE_SPECIES  (1u << 2)
+#define POKE_SLOT_NG_RESTRICTED_LIMIT   (1u << 3)
+#define POKE_SLOT_NG_MYTHICAL           (1u << 4)
+#define POKE_SLOT_NG_SPECIES_COST       (1u << 5)
+#define POKE_SLOT_NG_BONUS_MOVE         (1u << 6)
+
+/* Party-wide multi-violation bitmask (mirrors ROM CUSTOM_PARTY_NG_*). */
+#define POKE_PARTY_NG_NONE              0u
+#define POKE_PARTY_NG_TOO_FEW_MONS      (1u << 0)
+#define POKE_PARTY_NG_TOO_MANY_MONS     (1u << 1)
+#define POKE_PARTY_NG_COST_LIMIT        (1u << 2)
+#define POKE_PARTY_NG_LOCKED_CUP        (1u << 3)
+#define POKE_PARTY_NG_LOCKED_RENTAL     (1u << 4)
+#define POKE_PARTY_NG_SOURCE_LOCKED     (1u << 5)
+
+/* Lobby modal kinds (mirrors ROM enum CustomMgbaColosseumLobbyModal). */
+enum PoketopiaColosseumLobbyModal {
+	POKE_COLOSSEUM_MODAL_NONE               = 0,
+	POKE_COLOSSEUM_MODAL_SAVE_CONFIRM       = 1,
+	POKE_COLOSSEUM_MODAL_SAVE_WRITING       = 2,
+	POKE_COLOSSEUM_MODAL_SAVE_DONE          = 3,
+	POKE_COLOSSEUM_MODAL_SAVE_ERROR         = 4,
+	POKE_COLOSSEUM_MODAL_AUTOSAVE_WRITING   = 5,
+	POKE_COLOSSEUM_MODAL_NG_RETURN_TRAINING = 6,
+};
+
+/* Lobby audit capability/meta bits (mirrors ROM CUSTOM_MGBA_COLOSSEUM_LFLAG_*). */
+#define POKE_COLOSSEUM_LFLAG_AUTOSAVE_ON       (1u << 0)
+#define POKE_COLOSSEUM_LFLAG_CAN_JUMP_TRAINING (1u << 1)
+#define POKE_COLOSSEUM_LFLAG_FIRST_NG_SHIFT    2u
+#define POKE_COLOSSEUM_LFLAG_FIRST_NG_MASK     (0x07u << 2)
+#define POKE_COLOSSEUM_LFLAG_BT_ITEM_OVERRIDE  (1u << 5)
+
+/* Decoded Lobby-mode audit & modal metadata unpacked from HPT7 wire offsets 0x188..0x197 & 0x1CA..0x1CE. */
+struct PoketopiaColosseumLobbyMeta {
+	uint8_t slotNgMask[6];
+	uint8_t slotDupGroup[6];
+	uint8_t partyNgMask;
+	uint8_t ngIssueCount;
+	uint8_t auditFlags;
+	uint8_t modalKind;
+	uint8_t modalCursor;
+	uint16_t offendingMove;
+	uint8_t restrictedCount;
+	uint8_t restrictedCap;
+};
 
 struct PoketopiaColosseumCupView {
 	uint8_t unlocked;
@@ -2018,7 +2081,7 @@ static_assert(sizeof(struct PoketopiaBattleMsgMon) == 24, "PoketopiaBattleMsgMon
 static_assert(sizeof(struct PoketopiaBattleMsgBuff) == 32, "PoketopiaBattleMsgBuff ABI size must be 32 B");
 static_assert(sizeof(struct PoketopiaBattleMsgPacket) == 464, "PoketopiaBattleMsgPacket ABI size must be 464 B");
 
-#define POKE_OPTION_MAX_ITEMS        32u
+#define POKE_OPTION_MAX_ITEMS        48u
 #define POKE_OPTION_HD_VISIBLE_ROWS  8u
 #define POKE_OPTION_FLAG_DIRTY       (1u << 0)
 
@@ -2042,7 +2105,7 @@ struct PoketopiaOptionPacket {
 	uint8_t choiceCounts[POKE_OPTION_MAX_ITEMS];
 	uint8_t categories[POKE_OPTION_MAX_ITEMS];
 
-	uint8_t reserved[316];
+	uint8_t reserved[252];
 };
 
 static_assert(sizeof(struct PoketopiaOptionPacket) == 464, "PoketopiaOptionPacket ABI size must be 464 B");
@@ -2215,7 +2278,12 @@ struct PoketopiaPartyPickerPacket {
 	uint8_t focusedTitleUtf8[48];
 	uint8_t conceptUtf8[96];
 	uint8_t statusUtf8[64];
-	uint8_t reserved[24];
+	uint8_t focusedSlotNgMask[6];
+	uint8_t focusedSlotDupGroup[6];
+	uint8_t focusedPartyNgMask;
+	uint8_t focusedNgIssueCount;
+	uint16_t focusedOffendingMove;
+	uint8_t reserved[8];
 };
 
 static_assert(sizeof(struct PoketopiaPartyPickerRow) == 16, "PoketopiaPartyPickerRow ABI size must be 16 B");
@@ -2792,6 +2860,10 @@ struct GBAPoketopiaExt {
 	uint16_t vkeys;
 	uint16_t lastRenderedVkeys;
 	uint8_t activeBalanceModeMask; /* Live mode mask synced from POKE_EXT_REG_MODE and packet snapshots (bits 0..5) */
+	uint8_t saveIndState;          /* 0=none, 1=writing, 2=done, 3=error (top-right Report popup) */
+	bool saveIndIsAuto;            /* true for Auto-Save, false for Manual Report */
+	bool saveIndSkipSlideIn;       /* true when transitioning seamlessly from WRITING -> DONE/ERROR */
+	uint16_t saveIndTimer;         /* 60fps animation frame counter for top-right Report popup */
 	uint32_t validPacketsReceived;
 	uint32_t invalidPacketsRejected;
 	struct PoketopiaExtPacket packet;
@@ -2801,6 +2873,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaBattleHudPacket battleHudPacket;
 	struct PoketopiaBattleLivePacket battleLivePacket;
 	struct PoketopiaColosseumPacket colosseumPacket;
+	struct PoketopiaColosseumLobbyMeta colosseumLobbyMeta;
 	struct PoketopiaBattleUiPacket battleUiPacket;
 	struct PoketopiaPartyUiPacket partyUiPacket;
 	struct PoketopiaScoutPacket scoutPacket;
