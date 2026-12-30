@@ -631,7 +631,10 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 	return ok ? 0 : 1;
 }
 
-static int RunThinkCli(const struct PoketopiaAiBattleDatabase* bdb, const char* weightsPath) {
+static int RunThinkCli(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const char* weightsPath,
+	uint8_t balanceModeMask) {
 	struct PoketopiaAiBattleWeights customW;
 	const struct PoketopiaAiBattleWeights* weightsOverride = NULL;
 	if (weightsPath) {
@@ -645,6 +648,7 @@ static int RunThinkCli(const struct PoketopiaAiBattleDatabase* bdb, const char* 
 	struct PoketopiaAiBattleThinkReq req;
 	memset(&req, 0, sizeof(req));
 	req.promptType = POKE_AIB_PROMPT_ACTION;
+	req.baseState.balanceModeMask = balanceModeMask;
 	req.baseState.activeIdx[0][0] = POKE_SIM_SLOT_NONE;
 	req.baseState.activeIdx[0][1] = POKE_SIM_SLOT_NONE;
 	req.baseState.activeIdx[1][0] = POKE_SIM_SLOT_NONE;
@@ -663,6 +667,13 @@ static int RunThinkCli(const struct PoketopiaAiBattleDatabase* bdb, const char* 
 		if (sscanf(line, "FORMAT %u", &u[0]) == 1) {
 			req.format = (uint8_t) u[0];
 			req.baseState.format = (uint8_t) u[0];
+		} else if (sscanf(line, "MODE_MASK %u", &u[0]) == 1) {
+			req.baseState.balanceModeMask = (uint8_t) (u[0] & 0xFFu);
+		} else if (strncmp(line, "MON_PASSIVE ", 12) == 0
+				&& sscanf(line + 12, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				req.baseState.party[u[0]][u[1]].passiveAbility = (uint16_t) u[2];
+			}
 		} else if (sscanf(line, "PROMPT %u", &u[0]) == 1) {
 			req.promptType = (uint8_t) u[0];
 		} else if (sscanf(line, "BUDGET_MS %u", &u[0]) == 1) {
@@ -1345,6 +1356,7 @@ static void CliBuildPerspectiveState(
 	memset(outSt, 0, sizeof(*outSt));
 
 	outSt->format = realSim->format;
+	outSt->balanceModeMask = realSim->balanceModeMask;
 	outSt->turnNumber = realSim->turnNumber;
 	outSt->turnsSimulated = realSim->turnsSimulated;
 	outSt->weather = realSim->weather;
@@ -1406,7 +1418,11 @@ static void CliBuildPerspectiveState(
 		}
 
 		uint16_t baseSp = slot->species;
-		const struct PoketopiaAiSpeciesMeta* sm = &bdb->baseDb->species[baseSp];
+		const struct PoketopiaAiSpeciesMeta* sm = PoketopiaAiGetSpeciesMetaForMask(
+			bdb->baseDb, realSim->balanceModeMask, baseSp);
+		if (!sm) {
+			sm = &bdb->baseDb->species[baseSp];
+		}
 		dst->species = (real->activeGimmick == POKE_AIB_ROM_GIMMICK_MEGA) ? real->species : baseSp;
 		dst->baseSpecies = baseSp;
 		dst->level = slot->level ? slot->level : 50u;
@@ -1424,10 +1440,12 @@ static void CliBuildPerspectiveState(
 			memcpy(dst->moves, hp->moves, sizeof(dst->moves));
 			dst->canGimmickMask = (uint8_t) ((hp->gimmickFlags & allowedInternal) | slot->revealedGimmickMask);
 			uint16_t calcStats[6];
-			const uint8_t* statBase = (real->activeGimmick == POKE_AIB_ROM_GIMMICK_MEGA
-					&& bdb->baseDb->species[real->species].valid)
-				? bdb->baseDb->species[real->species].baseStats : sm->baseStats;
-			CliComputeMonStats(statBase, dst->level, hp->nature, hp->evPreset, dst->canGimmickMask, calcStats);
+			const struct PoketopiaAiSpeciesMeta* megaSm = (real->activeGimmick == POKE_AIB_ROM_GIMMICK_MEGA)
+				? PoketopiaAiGetSpeciesMetaForMask(bdb->baseDb, realSim->balanceModeMask, real->species)
+				: NULL;
+			const uint8_t* statBase = (megaSm && megaSm->valid) ? megaSm->baseStats : sm->baseStats;
+			/* Pass raw hp->gimmickFlags so POKE_AIB_GIMMICK_SPEED_ZERO applies even when gimmicks are disabled. */
+			CliComputeMonStats(statBase, dst->level, hp->nature, hp->evPreset, hp->gimmickFlags, calcStats);
 			dst->baseMaxHp = calcStats[0];
 			for (uint8_t s = 0; s < 5u; ++s) {
 				dst->stats[s] = calcStats[s + 1u];
@@ -2152,6 +2170,7 @@ int main(int argc, char** argv) {
 	bool selfPlayMode = false;
 	uint8_t spFormat = POKE_AI_FORMAT_SINGLES;
 	uint8_t balanceModeMask = 0u;
+	bool hasModeMask = false;
 	uint32_t spMatches = 12u;
 	uint32_t spSeed = 42u;
 	uint16_t spTimeBudgetMs = 25u;
@@ -2178,6 +2197,7 @@ int main(int argc, char** argv) {
 			spFormat = (uint8_t) strtoul(argv[++i], NULL, 10);
 		} else if (strcmp(argv[i], "--mode-mask") == 0 && i + 1 < argc) {
 			balanceModeMask = (uint8_t) (strtoul(argv[++i], NULL, 0) & 0xFFu);
+			hasModeMask = true;
 		} else if (strcmp(argv[i], "--matches") == 0 && i + 1 < argc) {
 			spMatches = (uint32_t) strtoul(argv[++i], NULL, 10);
 		} else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
@@ -2193,9 +2213,38 @@ int main(int argc, char** argv) {
 
 	if (weightsDump) {
 		struct PoketopiaAiBattleWeights w;
-		if (strcmp(weightsDump, "default-singles") == 0) {
+		bool isDefS = (strcmp(weightsDump, "default-singles") == 0);
+		bool isDefD = (strcmp(weightsDump, "default-doubles") == 0);
+		bool isProfS = (strcmp(weightsDump, "profile-singles") == 0);
+		bool isProfD = (strcmp(weightsDump, "profile-doubles") == 0);
+		if (isProfS || isProfD || ((isDefS || isDefD) && assetsDir && hasModeMask)) {
+			if (!assetsDir) {
+				fprintf(stderr, "--assets <dir> is required for --weights-dump %s\n", weightsDump);
+				return 2;
+			}
+			struct PoketopiaAiDatabase baseDb;
+			struct PoketopiaAiBattleDatabase bdb;
+			memset(&baseDb, 0, sizeof(baseDb));
+			memset(&bdb, 0, sizeof(bdb));
+			if (!PoketopiaAiDbInit(&baseDb, assetsDir, true)
+					|| !PoketopiaAiBattleDbInit(&bdb, &baseDb, assetsDir)) {
+				fprintf(stderr, "Failed to load battle AI database from %s\n", assetsDir);
+				PoketopiaAiDbDeinit(&baseDb);
+				return 1;
+			}
+			uint8_t fmt = (isProfD || isDefD) ? POKE_AI_FORMAT_DOUBLES : POKE_AI_FORMAT_SINGLES;
+			const struct PoketopiaAiBattleWeights* resolved =
+				PoketopiaAiBattleGetWeightsForMode(&bdb, fmt, balanceModeMask);
+			if (resolved) {
+				w = *resolved;
+			} else {
+				PoketopiaAiBattleSetDefaultWeights(&w, fmt);
+			}
+			PoketopiaAiBattleDbDeinit(&bdb);
+			PoketopiaAiDbDeinit(&baseDb);
+		} else if (isDefS) {
 			PoketopiaAiBattleSetDefaultWeights(&w, POKE_AI_FORMAT_SINGLES);
-		} else if (strcmp(weightsDump, "default-doubles") == 0) {
+		} else if (isDefD) {
 			PoketopiaAiBattleSetDefaultWeights(&w, POKE_AI_FORMAT_DOUBLES);
 		} else if (!PoketopiaAiBattleLoadWeightsTsv(&w, weightsDump)) {
 			fprintf(stderr, "Failed to load weights TSV: %s\n", weightsDump);
@@ -2206,7 +2255,7 @@ int main(int argc, char** argv) {
 	}
 
 	if (!assetsDir || (!beliefDump && !simStep && !thinkMode && !selfPlayMode)) {
-		fprintf(stderr, "Usage: %s --assets <dir> --belief-dump | --sim-step | --think [--weights <tsv>] | --self-play [--format <0|1>] [--weights-a <tsv>] [--weights-b <tsv>] [--matches <m>] [--seed <n>] | --weights-dump <arg>\n", argv[0]);
+		fprintf(stderr, "Usage: %s --assets <dir> --belief-dump | --sim-step | --think [--weights <tsv>] [--mode-mask <int|hex>] | --self-play [--format <0|1>] [--weights-a <tsv>] [--weights-b <tsv>] [--matches <m>] [--seed <n>] | --weights-dump <default-singles|default-doubles|profile-singles|profile-doubles|path> [--mode-mask <int|hex>]\n", argv[0]);
 		return 2;
 	}
 
@@ -2229,7 +2278,7 @@ int main(int argc, char** argv) {
 		return rc;
 	}
 	if (thinkMode) {
-		int rc = RunThinkCli(&bdb, weightsPath);
+		int rc = RunThinkCli(&bdb, weightsPath, balanceModeMask);
 		PoketopiaAiBattleDbDeinit(&bdb);
 		PoketopiaAiDbDeinit(&baseDb);
 		return rc;

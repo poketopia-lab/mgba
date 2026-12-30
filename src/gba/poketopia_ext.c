@@ -4544,6 +4544,27 @@ void GBAPoketopiaInit(struct GBAPoketopiaExt* ext) {
 	if (wdEnv && wdEnv[0]) {
 		snprintf(ext->aiBattleWeightsDoublesPath, sizeof(ext->aiBattleWeightsDoublesPath), "%s", wdEnv);
 	}
+	static const char* const kProfileEnvVars[2][3] = {
+		{
+			"POKETOPIA_AI_WEIGHTS_SINGLES_PASSIVE",
+			"POKETOPIA_AI_WEIGHTS_SINGLES_BALANCE",
+			"POKETOPIA_AI_WEIGHTS_SINGLES_FULL",
+		},
+		{
+			"POKETOPIA_AI_WEIGHTS_DOUBLES_PASSIVE",
+			"POKETOPIA_AI_WEIGHTS_DOUBLES_BALANCE",
+			"POKETOPIA_AI_WEIGHTS_DOUBLES_FULL",
+		},
+	};
+	for (uint8_t fmt = 0u; fmt < 2u; ++fmt) {
+		for (uint8_t idx = 0u; idx < 3u; ++idx) {
+			const char* envPath = getenv(kProfileEnvVars[fmt][idx]);
+			if (envPath && envPath[0]) {
+				snprintf(ext->aiBattleWeightsOverridePaths[fmt][idx],
+					sizeof(ext->aiBattleWeightsOverridePaths[fmt][idx]), "%s", envPath);
+			}
+		}
+	}
 	PlayLogResetTrackers(ext);
 }
 
@@ -5045,15 +5066,45 @@ static struct PoketopiaAiBattleDatabase* EnsureAiBattleDb(struct GBAPoketopiaExt
 		free(bdb);
 		return NULL;
 	}
-	if (ext->aiBattleWeightsSinglesPath[0]
-			&& !PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsSingles, ext->aiBattleWeightsSinglesPath)) {
-		fprintf(stderr, "[poketopia_ext] warning: failed to load singles weights TSV '%s'; using defaults\n",
-			ext->aiBattleWeightsSinglesPath);
+	if (ext->aiBattleWeightsSinglesPath[0]) {
+		struct PoketopiaAiBattleWeights tmp;
+		if (PoketopiaAiBattleLoadWeightsTsv(&tmp, ext->aiBattleWeightsSinglesPath)) {
+			bdb->weightsSingles = tmp;
+			bdb->weightsProfiles[0][POKE_AIB_PROFILE_VANILLA] = tmp;
+			bdb->profileLoadedMask[0] |= (uint8_t) (1u << POKE_AIB_PROFILE_VANILLA);
+		} else {
+			fprintf(stderr, "[poketopia_ext] warning: failed to load singles weights TSV '%s'; using defaults\n",
+				ext->aiBattleWeightsSinglesPath);
+		}
 	}
-	if (ext->aiBattleWeightsDoublesPath[0]
-			&& !PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsDoubles, ext->aiBattleWeightsDoublesPath)) {
-		fprintf(stderr, "[poketopia_ext] warning: failed to load doubles weights TSV '%s'; using defaults\n",
-			ext->aiBattleWeightsDoublesPath);
+	if (ext->aiBattleWeightsDoublesPath[0]) {
+		struct PoketopiaAiBattleWeights tmp;
+		if (PoketopiaAiBattleLoadWeightsTsv(&tmp, ext->aiBattleWeightsDoublesPath)) {
+			bdb->weightsDoubles = tmp;
+			bdb->weightsProfiles[1][POKE_AIB_PROFILE_VANILLA] = tmp;
+			bdb->profileLoadedMask[1] |= (uint8_t) (1u << POKE_AIB_PROFILE_VANILLA);
+		} else {
+			fprintf(stderr, "[poketopia_ext] warning: failed to load doubles weights TSV '%s'; using defaults\n",
+				ext->aiBattleWeightsDoublesPath);
+		}
+	}
+	static_assert(POKE_AIB_PROFILE_COUNT == 4u, "aiBattleWeightsOverridePaths expects 4 weight profiles");
+	for (uint8_t fmt = 0u; fmt < 2u; ++fmt) {
+		for (uint8_t p = 1u; p < POKE_AIB_PROFILE_COUNT; ++p) {
+			const char* overridePath = ext->aiBattleWeightsOverridePaths[fmt][p - 1u];
+			if (!overridePath[0]) {
+				continue;
+			}
+			struct PoketopiaAiBattleWeights tmp;
+			if (PoketopiaAiBattleLoadWeightsTsv(&tmp, overridePath)) {
+				bdb->weightsProfiles[fmt][p] = tmp;
+				bdb->profileLoadedMask[fmt] |= (uint8_t) (1u << p);
+			} else {
+				fprintf(stderr,
+					"[poketopia_ext] warning: failed to load profile %u weights TSV '%s'; ignoring override\n",
+					(unsigned) p, overridePath);
+			}
+		}
 	}
 	ext->aiBattleDb = bdb;
 	return bdb;
@@ -5071,11 +5122,12 @@ static struct PoketopiaAiBattleSession* EnsureAiBattleSession(struct GBAPoketopi
 
 static void CancelAndWaitAiBattleWorker(struct PoketopiaAiBattleWorker* w);
 
-bool GBAPoketopiaExtReloadBattleWeights(
+bool GBAPoketopiaExtReloadBattleWeightsProfile(
 	struct GBAPoketopiaExt* ext,
+	uint8_t profile,
 	const char* singlesPath,
 	const char* doublesPath) {
-	if (!ext) {
+	if (!ext || profile >= POKE_AIB_PROFILE_COUNT) {
 		return false;
 	}
 	struct PoketopiaAiBattleWeights nextS;
@@ -5091,18 +5143,44 @@ bool GBAPoketopiaExtReloadBattleWeights(
 	/* Stop any running solver before swapping weight tables or recorded paths. */
 	CancelAndWaitAiBattleWorker(ext->aiBattleWorker);
 	if (singlesPath) {
-		snprintf(ext->aiBattleWeightsSinglesPath, sizeof(ext->aiBattleWeightsSinglesPath), "%s", singlesPath);
+		if (profile == POKE_AIB_PROFILE_VANILLA) {
+			snprintf(ext->aiBattleWeightsSinglesPath, sizeof(ext->aiBattleWeightsSinglesPath), "%s", singlesPath);
+		} else {
+			snprintf(ext->aiBattleWeightsOverridePaths[0][profile - 1u],
+				sizeof(ext->aiBattleWeightsOverridePaths[0][profile - 1u]), "%s", singlesPath);
+		}
 		if (ext->aiBattleDb) {
-			ext->aiBattleDb->weightsSingles = nextS;
+			ext->aiBattleDb->weightsProfiles[0][profile] = nextS;
+			ext->aiBattleDb->profileLoadedMask[0] |= (uint8_t) (1u << profile);
+			if (profile == POKE_AIB_PROFILE_VANILLA) {
+				ext->aiBattleDb->weightsSingles = nextS;
+			}
 		}
 	}
 	if (doublesPath) {
-		snprintf(ext->aiBattleWeightsDoublesPath, sizeof(ext->aiBattleWeightsDoublesPath), "%s", doublesPath);
+		if (profile == POKE_AIB_PROFILE_VANILLA) {
+			snprintf(ext->aiBattleWeightsDoublesPath, sizeof(ext->aiBattleWeightsDoublesPath), "%s", doublesPath);
+		} else {
+			snprintf(ext->aiBattleWeightsOverridePaths[1][profile - 1u],
+				sizeof(ext->aiBattleWeightsOverridePaths[1][profile - 1u]), "%s", doublesPath);
+		}
 		if (ext->aiBattleDb) {
-			ext->aiBattleDb->weightsDoubles = nextD;
+			ext->aiBattleDb->weightsProfiles[1][profile] = nextD;
+			ext->aiBattleDb->profileLoadedMask[1] |= (uint8_t) (1u << profile);
+			if (profile == POKE_AIB_PROFILE_VANILLA) {
+				ext->aiBattleDb->weightsDoubles = nextD;
+			}
 		}
 	}
 	return true;
+}
+
+bool GBAPoketopiaExtReloadBattleWeights(
+	struct GBAPoketopiaExt* ext,
+	const char* singlesPath,
+	const char* doublesPath) {
+	return GBAPoketopiaExtReloadBattleWeightsProfile(
+		ext, POKE_AIB_PROFILE_VANILLA, singlesPath, doublesPath);
 }
 
 /*

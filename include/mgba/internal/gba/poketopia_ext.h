@@ -2704,6 +2704,8 @@ struct GBAPoketopiaExt {
 	bool aiBattleDbChecked;
 	char aiBattleWeightsSinglesPath[512];
 	char aiBattleWeightsDoublesPath[512];
+	/* Optional non-vanilla profile override paths indexed by [format][profile - 1]. */
+	char aiBattleWeightsOverridePaths[2][3][512];
 	/* HPTL battle AI host config and lazy async worker thread state. */
 	bool headlessSyncMode;
 	struct PoketopiaAiBattleWorker* aiBattleWorker;
@@ -2768,6 +2770,23 @@ void GBAPoketopiaExtResetBattleTelemetry(struct GBAPoketopiaExt* ext);
  */
 bool GBAPoketopiaExtReloadBattleWeights(
 	struct GBAPoketopiaExt* ext,
+	const char* singlesPath,
+	const char* doublesPath);
+
+/*
+ * Atomically validates and reloads Singles and/or Doubles 38-key battle AI
+ * weight TSVs for a specific weight profile (0=VANILLA, 1=PASSIVE, 2=BALANCE,
+ * 3=FULL) after cancelling any in-flight HPTL worker job.
+ * Safe to call before assets/DB are initialized: valid paths are recorded and
+ * applied lazily in EnsureAiBattleDb(). Passing NULL leaves that format unchanged.
+ *
+ * Returns:
+ *   true when profile < 4 and every non-NULL path parses cleanly; false on NULL
+ *   ext, invalid profile, or missing/malformed TSV (existing weights untouched).
+ */
+bool GBAPoketopiaExtReloadBattleWeightsProfile(
+	struct GBAPoketopiaExt* ext,
+	uint8_t profile,
 	const char* singlesPath,
 	const char* doublesPath);
 

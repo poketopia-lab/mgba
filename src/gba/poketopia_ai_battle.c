@@ -1205,6 +1205,63 @@ static bool LoadBonusMovesTsv(struct PoketopiaAiBattleDatabase* bdb, const char*
 	return true;
 }
 
+enum PoketopiaAiBattleWeightProfile PoketopiaAiBattleResolveWeightProfile(uint8_t balanceModeMask) {
+	bool hasPassive = (balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) != 0u;
+	bool hasBalance = (balanceModeMask & (POKE_AI_BALANCE_MASK_BALANCE_ALL | POKE_AI_BALANCE_MASK_BONUS_MOVES)) != 0u;
+	if (hasPassive && hasBalance) {
+		return POKE_AIB_PROFILE_FULL;
+	}
+	if (hasBalance) {
+		return POKE_AIB_PROFILE_BALANCE;
+	}
+	if (hasPassive) {
+		return POKE_AIB_PROFILE_PASSIVE;
+	}
+	return POKE_AIB_PROFILE_VANILLA;
+}
+
+const struct PoketopiaAiBattleWeights* PoketopiaAiBattleGetWeightsForMode(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t format,
+	uint8_t balanceModeMask) {
+	if (!bdb) {
+		return NULL;
+	}
+	uint8_t fmt = (format == POKE_AI_FORMAT_DOUBLES) ? 1u : 0u;
+	/* Keep legacy direct mutations of weightsSingles/weightsDoubles visible as Vanilla fallback. */
+	const struct PoketopiaAiBattleWeights* vanilla =
+		(fmt == 1u) ? &bdb->weightsDoubles : &bdb->weightsSingles;
+	uint8_t mask = bdb->profileLoadedMask[fmt];
+	enum PoketopiaAiBattleWeightProfile p = PoketopiaAiBattleResolveWeightProfile(balanceModeMask);
+
+	switch (p) {
+	case POKE_AIB_PROFILE_FULL:
+		if (mask & (1u << POKE_AIB_PROFILE_FULL)) {
+			return &bdb->weightsProfiles[fmt][POKE_AIB_PROFILE_FULL];
+		}
+		if (mask & (1u << POKE_AIB_PROFILE_BALANCE)) {
+			return &bdb->weightsProfiles[fmt][POKE_AIB_PROFILE_BALANCE];
+		}
+		if (mask & (1u << POKE_AIB_PROFILE_PASSIVE)) {
+			return &bdb->weightsProfiles[fmt][POKE_AIB_PROFILE_PASSIVE];
+		}
+		return vanilla;
+	case POKE_AIB_PROFILE_BALANCE:
+		if (mask & (1u << POKE_AIB_PROFILE_BALANCE)) {
+			return &bdb->weightsProfiles[fmt][POKE_AIB_PROFILE_BALANCE];
+		}
+		return vanilla;
+	case POKE_AIB_PROFILE_PASSIVE:
+		if (mask & (1u << POKE_AIB_PROFILE_PASSIVE)) {
+			return &bdb->weightsProfiles[fmt][POKE_AIB_PROFILE_PASSIVE];
+		}
+		return vanilla;
+	case POKE_AIB_PROFILE_VANILLA:
+	default:
+		return vanilla;
+	}
+}
+
 bool PoketopiaAiBattleDbInit(
 	struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiDatabase* baseDb,
@@ -1216,6 +1273,10 @@ bool PoketopiaAiBattleDbInit(
 	bdb->baseDb = baseDb;
 	PoketopiaAiBattleSetDefaultWeights(&bdb->weightsSingles, POKE_AI_FORMAT_SINGLES);
 	PoketopiaAiBattleSetDefaultWeights(&bdb->weightsDoubles, POKE_AI_FORMAT_DOUBLES);
+	for (uint8_t p = 0u; p < POKE_AIB_PROFILE_COUNT; ++p) {
+		bdb->weightsProfiles[0][p] = bdb->weightsSingles;
+		bdb->weightsProfiles[1][p] = bdb->weightsDoubles;
+	}
 
 	bdb->npcSetStart = (uint32_t*) calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(uint32_t));
 	bdb->npcSetLen = (uint16_t*) calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(uint16_t));
@@ -1251,14 +1312,51 @@ bool PoketopiaAiBattleDbInit(
 		return false;
 	}
 	if (JoinPath(path, sizeof(path), assetsDir, "battle_weights_singles.tsv")
-			&& FileExistsReadable(path) && !PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsSingles, path)) {
-		PoketopiaAiBattleDbDeinit(bdb);
-		return false;
+			&& FileExistsReadable(path)) {
+		if (!PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsSingles, path)) {
+			PoketopiaAiBattleDbDeinit(bdb);
+			return false;
+		}
+		bdb->weightsProfiles[0][POKE_AIB_PROFILE_VANILLA] = bdb->weightsSingles;
+		bdb->profileLoadedMask[0] |= (uint8_t) (1u << POKE_AIB_PROFILE_VANILLA);
 	}
 	if (JoinPath(path, sizeof(path), assetsDir, "battle_weights_doubles.tsv")
-			&& FileExistsReadable(path) && !PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsDoubles, path)) {
-		PoketopiaAiBattleDbDeinit(bdb);
-		return false;
+			&& FileExistsReadable(path)) {
+		if (!PoketopiaAiBattleLoadWeightsTsv(&bdb->weightsDoubles, path)) {
+			PoketopiaAiBattleDbDeinit(bdb);
+			return false;
+		}
+		bdb->weightsProfiles[1][POKE_AIB_PROFILE_VANILLA] = bdb->weightsDoubles;
+		bdb->profileLoadedMask[1] |= (uint8_t) (1u << POKE_AIB_PROFILE_VANILLA);
+	}
+	/* Optional mode-specific override TSVs: missing files are silent; malformed files warn without corrupting loaded profiles. */
+	static const char* const kOptWeightFiles[2][3] = {
+		{
+			"battle_weights_singles_passive.tsv",
+			"battle_weights_singles_balance.tsv",
+			"battle_weights_singles_full.tsv",
+		},
+		{
+			"battle_weights_doubles_passive.tsv",
+			"battle_weights_doubles_balance.tsv",
+			"battle_weights_doubles_full.tsv",
+		},
+	};
+	for (uint8_t fmt = 0u; fmt < 2u; ++fmt) {
+		for (uint8_t p = 1u; p < POKE_AIB_PROFILE_COUNT; ++p) {
+			if (JoinPath(path, sizeof(path), assetsDir, kOptWeightFiles[fmt][p - 1u])
+					&& FileExistsReadable(path)) {
+				struct PoketopiaAiBattleWeights tmp;
+				if (PoketopiaAiBattleLoadWeightsTsv(&tmp, path)) {
+					bdb->weightsProfiles[fmt][p] = tmp;
+					bdb->profileLoadedMask[fmt] |= (uint8_t) (1u << p);
+				} else {
+					fprintf(stderr,
+						"[poketopia_ai_battle] warning: failed to load optional weights TSV '%s'; ignoring override\n",
+						path);
+				}
+			}
+		}
 	}
 	if (JoinPath(path, sizeof(path), assetsDir, "abilities_symbols.tsv")
 			&& FileExistsReadable(path) && !LoadSimAbilitySymbols(bdb, path)) {
@@ -4084,6 +4182,59 @@ static uint16_t SimComputeRollDamage(
 	return (uint16_t) (d > 0xFFFFu ? 0xFFFFu : d);
 }
 
+/* Applies Scrappy/Mind's Eye bypass, dual-ability type immunities (Tempest Veil, Venom Cloak, Levitate, absorbs), Wonder Guard, and airborne Ground immunity. */
+static uint8_t SimApplyTypeImmunitiesX4(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	const struct PoketopiaSimMon* atk,
+	const struct PoketopiaSimMon* def,
+	uint8_t moveType,
+	bool ringTarget,
+	uint8_t effX4) {
+	const struct PoketopiaAiSimAbilityIds* sa = bdb ? &bdb->simAbilities : NULL;
+	/* Scrappy / Mind's Eye bypass Ghost immunity for Normal/Fighting attacks. */
+	if (effX4 == 0u && sa && (moveType == SIM_T_NORMAL || moveType == SIM_T_FIGHTING)
+			&& (SimMonHasAbility(bdb, st, atk, sa->scrappy, true)
+				|| SimMonHasAbility(bdb, st, atk, sa->mindsEye, true))
+			&& SimMonHasType(def, SIM_T_GHOST)) {
+		uint8_t otherType = (def->type1 == SIM_T_GHOST) ? def->type2 : def->type1;
+		effX4 = (otherType == SIM_T_GHOST) ? 4u : PoketopiaAiTypeEffX4(moveType, otherType, otherType);
+	}
+	/* Dual-ability type immunities (Tempest Veil, Venom Cloak, Levitate, absorbs), honoring Mold Breaker. */
+	if (effX4 > 0u && bdb) {
+		uint16_t defSlots[2];
+		uint8_t dn = SimGetActiveAbilitySlots(bdb, st, def, true, defSlots);
+		bool breaksMold = SimAttackerBreaksMold(bdb, st, atk);
+		for (uint8_t i = 0; i < dn; ++i) {
+			uint16_t dab = defSlots[i];
+			if (breaksMold && SimIsMoldBreakable(bdb, dab)) {
+				continue;
+			}
+			uint8_t immType = SimGetAbilityImmuneType(bdb, dab);
+			/* Only airborne abilities (Levitate, Tempest Veil) lose Ground immunity under Gravity/Iron Ball;
+			 * Earth Eater stays immune even when grounded. */
+			bool isAirborneAb = sa && (dab == sa->levitate || dab == sa->customTempestVeil);
+			if (immType != 0u && immType == moveType
+					&& !(moveType == SIM_T_GROUND && isAirborneAb
+						&& (st->gravityTurns > 0u || SimMonHasItem(bdb, st, def, SIM_ITEM_IRON_BALL)))) {
+				effX4 = 0u;
+				break;
+			}
+			if (sa && SimIsAbility(dab, sa->wonderGuard) && effX4 <= 4u) {
+				effX4 = 0u;
+				break;
+			}
+		}
+		if (effX4 > 0u && moveType == SIM_T_GROUND && !SimIsGrounded(bdb, st, atk, def)) {
+			/* Ring Target strips Flying's Ground immunity when not ungrounded by ability/Air Balloon. */
+			if (!(ringTarget && !SimIsUngroundedByAbOrItem(bdb, st, atk, def))) {
+				effX4 = 0u;
+			}
+		}
+	}
+	return effX4;
+}
+
 static void SimCalcDamageCore(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaSimState* st,
@@ -4227,46 +4378,7 @@ static void SimCalcDamageCore(
 	} else {
 		effX4 = PoketopiaAiTypeEffX4(moveType, def->type1, def->type2);
 	}
-	/* Scrappy / Mind's Eye bypass Ghost immunity for Normal/Fighting attacks. */
-	if (effX4 == 0u && sa && (moveType == SIM_T_NORMAL || moveType == SIM_T_FIGHTING)
-			&& (SimMonHasAbility(bdb, st, atk, sa->scrappy, true)
-				|| SimMonHasAbility(bdb, st, atk, sa->mindsEye, true))
-			&& SimMonHasType(def, SIM_T_GHOST)) {
-		uint8_t otherType = (def->type1 == SIM_T_GHOST) ? def->type2 : def->type1;
-		effX4 = (otherType == SIM_T_GHOST) ? 4u : PoketopiaAiTypeEffX4(moveType, otherType, otherType);
-	}
-	/* Dual-ability type immunities (Tempest Veil, Venom Cloak, Levitate, absorbs), honoring Mold Breaker. */
-	if (effX4 > 0u && bdb) {
-		uint16_t defSlots[2];
-		uint8_t dn = SimGetActiveAbilitySlots(bdb, st, def, true, defSlots);
-		bool breaksMold = SimAttackerBreaksMold(bdb, st, atk);
-		for (uint8_t i = 0; i < dn; ++i) {
-			uint16_t dab = defSlots[i];
-			if (breaksMold && SimIsMoldBreakable(bdb, dab)) {
-				continue;
-			}
-			uint8_t immType = SimGetAbilityImmuneType(bdb, dab);
-			/* Only airborne abilities (Levitate, Tempest Veil) lose Ground immunity under Gravity/Iron Ball;
-			 * Earth Eater stays immune even when grounded. */
-			bool isAirborneAb = sa && (dab == sa->levitate || dab == sa->customTempestVeil);
-			if (immType != 0u && immType == moveType
-					&& !(moveType == SIM_T_GROUND && isAirborneAb
-						&& (st->gravityTurns > 0u || SimMonHasItem(bdb, st, def, SIM_ITEM_IRON_BALL)))) {
-				effX4 = 0u;
-				break;
-			}
-			if (sa && SimIsAbility(dab, sa->wonderGuard) && effX4 <= 4u) {
-				effX4 = 0u;
-				break;
-			}
-		}
-		if (effX4 > 0u && moveType == SIM_T_GROUND && !SimIsGrounded(bdb, st, atk, def)) {
-			/* Ring Target strips Flying's Ground immunity when not ungrounded by ability/Air Balloon. */
-			if (!(ringTarget && !SimIsUngroundedByAbOrItem(bdb, st, atk, def))) {
-				effX4 = 0u;
-			}
-		}
-	}
+	effX4 = SimApplyTypeImmunitiesX4(bdb, st, atk, def, moveType, ringTarget, effX4);
 
 	/* Crit stage bonus (Victory Star under Balance Abilities + Super Luck) & Lunar Guard / Battle Armor block. */
 	bool defBlocksCrit = sa && (
@@ -6180,15 +6292,39 @@ static const struct PoketopiaAiBattleWeights* SearchResolveWeights(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiBattleWeights* overrideW,
 	uint8_t format,
+	uint8_t balanceModeMask,
 	struct PoketopiaAiBattleWeights* fallbackBuf) {
 	if (overrideW) {
 		return overrideW;
 	}
 	if (bdb) {
-		return (format == POKE_AI_FORMAT_DOUBLES) ? &bdb->weightsDoubles : &bdb->weightsSingles;
+		return PoketopiaAiBattleGetWeightsForMode(bdb, format, balanceModeMask);
 	}
 	PoketopiaAiBattleSetDefaultWeights(fallbackBuf, format);
 	return fallbackBuf;
+}
+
+/* Matches simulator Fake Out flinch immunity across Ghost, Dynamax, Inner Focus, Iron Will, and anti-flinch flags. */
+static bool SearchTargetImmuneToFakeOut(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	const struct PoketopiaSimMon* atk,
+	const struct PoketopiaSimMon* def) {
+	if (!def || def->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX || SimMonHasType(def, SIM_T_GHOST)) {
+		return true;
+	}
+	if (!bdb) {
+		return false;
+	}
+	if (SimDefHasAbility(bdb, st, atk, def, bdb->simAbilities.innerFocus)
+			|| SimDefHasAbility(bdb, st, atk, def, bdb->simAbilities.customIronWill)) {
+		return true;
+	}
+	if (!SimAttackerBreaksMold(bdb, st, atk)
+			&& SimMonHasAbilityFlag(bdb, st, def, POKE_AI_AFLAG_ANTI_FLINCH, true)) {
+		return true;
+	}
+	return false;
 }
 
 static uint8_t SearchBestTypeEffVs(
@@ -6211,7 +6347,8 @@ static uint8_t SearchBestTypeEffVs(
 		}
 		uint8_t mt = SimCalcMoveType(bdb, st, atk, mvId, false);
 		uint8_t eff = PoketopiaAiTypeEffX4(mt, def->type1, def->type2);
-		if (mm->type == atk->type1 || mm->type == atk->type2) {
+		eff = SimApplyTypeImmunitiesX4(bdb, st, atk, def, mt, false, eff);
+		if (mt == atk->type1 || mt == atk->type2) {
 			if (eff < 16u && eff > 0u) {
 				/* Give mild preference to STAB offensive pressure. */
 				eff = (uint8_t) (eff + (eff >= 4u ? 2u : 1u));
@@ -6222,8 +6359,14 @@ static uint8_t SearchBestTypeEffVs(
 		}
 	}
 	if (best == 0u) {
-		uint8_t e1 = atk->type1 ? PoketopiaAiTypeEffX4(atk->type1, def->type1, def->type2) : 4u;
-		uint8_t e2 = atk->type2 ? PoketopiaAiTypeEffX4(atk->type2, def->type1, def->type2) : 0u;
+		uint8_t e1 = atk->type1
+			? SimApplyTypeImmunitiesX4(bdb, st, atk, def, atk->type1, false,
+				PoketopiaAiTypeEffX4(atk->type1, def->type1, def->type2))
+			: 0u;
+		uint8_t e2 = atk->type2
+			? SimApplyTypeImmunitiesX4(bdb, st, atk, def, atk->type2, false,
+				PoketopiaAiTypeEffX4(atk->type2, def->type1, def->type2))
+			: 0u;
 		best = (e1 >= e2) ? e1 : e2;
 	}
 	return best;
@@ -6450,7 +6593,8 @@ int32_t PoketopiaAiBattleEvalState(
 		return 0;
 	}
 	struct PoketopiaAiBattleWeights fallbackW;
-	const struct PoketopiaAiBattleWeights* wt = SearchResolveWeights(bdb, w, st->format, &fallbackW);
+	const struct PoketopiaAiBattleWeights* wt = SearchResolveWeights(
+		bdb, w, st->format, st->balanceModeMask, &fallbackW);
 	uint8_t oppSide = (uint8_t) (selfSide ^ 1u);
 	uint8_t maxFlanks = (st->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
 
@@ -6691,10 +6835,7 @@ int32_t PoketopiaAiBattleEvalState(
 			/* Doubles Fake Out exposure check for un-switched frail targets. */
 			if (st->format == POKE_AI_FORMAT_DOUBLES && om->turnsOnField == 0u
 					&& SearchMonHasFakeOut(bdb, st, om)
-					&& sm->activeGimmick != POKE_AIB_ROM_GIMMICK_DYNAMAX
-					&& !SimMonHasType(sm, SIM_T_GHOST)
-					&& !(bdb && (SimDefHasAbility(bdb, st, om, sm, bdb->simAbilities.innerFocus)
-						|| SimDefHasAbility(bdb, st, om, sm, bdb->simAbilities.customIronWill)))) {
+					&& !SearchTargetImmuneToFakeOut(bdb, st, om, sm)) {
 				score -= (wt->fakeoutRespectWeight * 35) / 100;
 			}
 		}
@@ -6786,7 +6927,8 @@ static int32_t SearchPreScoreSlotAction(
 		if (st->format == POKE_AI_FORMAT_DOUBLES) {
 			for (uint8_t of = 0; of < maxFlanks; ++of) {
 				const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
-				if (om && om->turnsOnField == 0u && SearchMonHasFakeOut(bdb, st, om)) {
+				if (om && om->turnsOnField == 0u && SearchMonHasFakeOut(bdb, st, om)
+						&& !SearchTargetImmuneToFakeOut(bdb, st, om, mon)) {
 					sc += w->fakeoutRespectWeight * 2;
 				}
 			}
@@ -6794,7 +6936,14 @@ static int32_t SearchPreScoreSlotAction(
 		return sc;
 	}
 	if ((mm->flags & POKE_AI_MFLAG_FAKE_OUT) != 0ULL || mvId == SIM_MOVE_FAKE_OUT) {
-		return (mon->turnsOnField == 0u) ? (350 + w->fakeoutRespectWeight * 2) : -500;
+		if (mon->turnsOnField > 0u) {
+			return -500;
+		}
+		const struct PoketopiaSimMon* fDef = SimGetActiveMon(st, sa->targetSide, sa->targetFlank);
+		if (!SearchTargetImmuneToFakeOut(bdb, st, mon, fDef)) {
+			return 350 + w->fakeoutRespectWeight * 2;
+		}
+		/* Target blocks Fake Out flinch (Ghost, Dynamax, Inner Focus, Iron Will): fall through to normal damage scoring. */
 	}
 	if (sa->targetSide == side && sa->targetFlank != flank) {
 		/* Ally target action (e.g., Vacuum Wave -> Weakness Policy self-proc!). */
@@ -6838,7 +6987,8 @@ static int32_t SearchPreScoreSlotAction(
 			&& mon->teraType == SIM_T_GHOST && st->format == POKE_AI_FORMAT_DOUBLES) {
 		for (uint8_t of = 0; of < maxFlanks; ++of) {
 			const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
-			if (om && om->turnsOnField == 0u && SearchMonHasFakeOut(bdb, st, om)) {
+			if (om && om->turnsOnField == 0u && SearchMonHasFakeOut(bdb, st, om)
+					&& !SearchTargetImmuneToFakeOut(bdb, st, om, mon)) {
 				sc += w->fakeoutRespectWeight * 2;
 			}
 		}
@@ -8069,7 +8219,7 @@ bool PoketopiaAiBattleDecide(
 
 	struct PoketopiaAiBattleWeights fallbackW;
 	const struct PoketopiaAiBattleWeights* wt = SearchResolveWeights(
-		bdb, req->weightsOverride, req->format, &fallbackW);
+		bdb, req->weightsOverride, req->format, req->baseState.balanceModeMask, &fallbackW);
 	uint8_t actingSide = sess ? (sess->actingSide & 1u) : 1u;
 
 	if (req->promptType != POKE_AIB_PROMPT_ACTION) {

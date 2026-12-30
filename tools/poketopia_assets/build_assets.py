@@ -911,6 +911,31 @@ def sync_passive_tsv(emerald: Path, out_dir: Path) -> int:
     return row_count
 
 
+OPTIONAL_BATTLE_WEIGHT_PROFILES = (
+    "battle_weights_singles_passive.tsv",
+    "battle_weights_doubles_passive.tsv",
+    "battle_weights_singles_balance.tsv",
+    "battle_weights_doubles_balance.tsv",
+    "battle_weights_singles_full.tsv",
+    "battle_weights_doubles_full.tsv",
+)
+
+
+def copy_optional_battle_weight_profiles(src_assets_dir: Path, out_dir: Path) -> int:
+    """Copy any optional mode-specific battle weight profile TSVs when present.
+
+    Missing optional override files are normal and skipped silently so builds
+    without tuned passive/balance/full profiles rely on runtime fallback.
+    """
+    copied = 0
+    for fname in OPTIONAL_BATTLE_WEIGHT_PROFILES:
+        src_path = src_assets_dir / fname
+        if src_path.is_file():
+            shutil.copy2(src_path, out_dir / fname)
+            copied += 1
+    return copied
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description="Generate Poketopia 720x480 HD UI asset pack & Japanese name tables.")
@@ -1211,6 +1236,8 @@ def main() -> int:
         abdesc_rows = write_ability_descs_ja_tsv(abdesc_src, out_dir / "abilities_desc_ja.tsv", ability_ids)
     ai_counts = generate_ai_metadata(emerald, out_dir, Path(__file__).resolve().parent)
     battle_ai_counts = generate_ai_battle_metadata(emerald, out_dir, Path(__file__).resolve().parent)
+    opt_weights_copied = copy_optional_battle_weight_profiles(Path(__file__).resolve().parent, out_dir)
+    del opt_weights_copied
 
     print(
         f"DONE -> {out_dir}\n"

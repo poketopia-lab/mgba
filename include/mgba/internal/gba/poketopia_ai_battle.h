@@ -84,6 +84,18 @@ extern "C" {
 #define POKE_AIB_WEIGHT_KEY_COUNT 38u
 
 /*
+ * Weight profile bucket selected from balanceModeMask (Passive x Balance 0..4).
+ * Champions (bit 6) shares the base profile with bit 6 off.
+ */
+enum PoketopiaAiBattleWeightProfile {
+	POKE_AIB_PROFILE_VANILLA = 0, /* Passive OFF, Balance 0..4 OFF (e.g. 0x00, 0x40) */
+	POKE_AIB_PROFILE_PASSIVE = 1, /* Passive ON, Balance 0..4 OFF (e.g. 0x20, 0x60) */
+	POKE_AIB_PROFILE_BALANCE = 2, /* Passive OFF, any Balance 0..4 ON (e.g. 0x0F, 0x1F, 0x5F) */
+	POKE_AIB_PROFILE_FULL    = 3, /* Passive ON, any Balance 0..4 ON (e.g. 0x2F, 0x3F, 0x7F) */
+	POKE_AIB_PROFILE_COUNT   = 4,
+};
+
+/*
  * Fixed-scale integer evaluation weights (100 = 1.0x baseline) matching all
  * 38 keys in battle_weights_singles.tsv and battle_weights_doubles.tsv.
  */
@@ -321,6 +333,8 @@ struct PoketopiaAiBattleDatabase {
 
 	struct PoketopiaAiBattleWeights weightsSingles;
 	struct PoketopiaAiBattleWeights weightsDoubles;
+	struct PoketopiaAiBattleWeights weightsProfiles[2][POKE_AIB_PROFILE_COUNT];
+	uint8_t profileLoadedMask[2]; /* Bit p set when profile p was loaded from TSV or reload API. */
 	struct PoketopiaAiSimAbilityIds simAbilities;
 
 	/* Optional mode-asset tables (NULL / count 0 when source TSVs are absent). */
@@ -488,6 +502,31 @@ void PoketopiaAiBattleSetDefaultWeights(struct PoketopiaAiBattleWeights* outW, u
  *   defines all 38 weight keys; false otherwise (outW remains unchanged).
  */
 bool PoketopiaAiBattleLoadWeightsTsv(struct PoketopiaAiBattleWeights* outW, const char* path);
+
+/*
+ * Classifies balanceModeMask into one of the four battle weight profiles.
+ * Checks POKE_AI_BALANCE_MASK_PASSIVE for the passive axis and bits 0..4
+ * (BALANCE_ALL | BONUS_MOVES) for the balance axis; bit 6 (CHAMPIONS) is ignored.
+ */
+enum PoketopiaAiBattleWeightProfile PoketopiaAiBattleResolveWeightProfile(uint8_t balanceModeMask);
+
+/*
+ * Returns the active weight vector for (format, balanceModeMask) using the
+ * deterministic fallback chain:
+ *   VANILLA -> VANILLA
+ *   PASSIVE -> PASSIVE | VANILLA
+ *   BALANCE -> BALANCE | VANILLA
+ *   FULL    -> FULL | BALANCE | PASSIVE | VANILLA
+ *
+ * Args:
+ *   bdb: Loaded Battle AI database (returns NULL when bdb == NULL).
+ *   format: POKE_AI_FORMAT_SINGLES or POKE_AI_FORMAT_DOUBLES.
+ *   balanceModeMask: POKE_AI_BALANCE_MASK_* bitmask.
+ */
+const struct PoketopiaAiBattleWeights* PoketopiaAiBattleGetWeightsForMode(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t format,
+	uint8_t balanceModeMask);
 
 /*
  * Loads the 3-layer Battle AI set knowledge TSVs and Singles/Doubles weights

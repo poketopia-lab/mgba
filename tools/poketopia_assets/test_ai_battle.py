@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -6256,6 +6257,621 @@ int main(int argc, char** argv) {{
                 check("final_fix_i1_i2_speed_zero_and_act_none", run.returncode == 0, run.stderr.strip())
     except Exception as exc:
         check("final_fix_i1_i2_speed_zero_and_act_none", False, str(exc))
+
+    # 20. Phase 2 Task 6: 4-profile resolution, optional TSV loading, fallback chain & auto-selection.
+    def _write_override_weights(src_path: Path, dst_path: Path, ko_val: int) -> None:
+        out_lines = []
+        for raw in src_path.read_text(encoding="utf-8").splitlines():
+            if raw.startswith("ko_value\t"):
+                out_lines.append(f"ko_value\t{ko_val}")
+            else:
+                out_lines.append(raw)
+        dst_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+
+    def _copy_minimal_assets(dst: Path) -> None:
+        dst.mkdir(parents=True, exist_ok=True)
+        for item in assets_dir.iterdir():
+            if item.is_file():
+                shutil.copy2(item, dst / item.name)
+
+    profiles_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int ExpectProfile(uint8_t mask, enum PoketopiaAiBattleWeightProfile exp, const char* label) {{
+    enum PoketopiaAiBattleWeightProfile got = PoketopiaAiBattleResolveWeightProfile(mask);
+    if (got != exp) {{
+        fprintf(stderr, "%s: mask=0x%02X got=%d exp=%d\\n", label, mask, (int)got, (int)exp);
+        return 1;
+    }}
+    return 0;
+}}
+
+static int ExpectKo(
+    const struct PoketopiaAiBattleDatabase* bdb,
+    uint8_t fmt,
+    uint8_t mask,
+    int32_t expKo,
+    const char* label) {{
+    const struct PoketopiaAiBattleWeights* w = PoketopiaAiBattleGetWeightsForMode(bdb, fmt, mask);
+    if (!w || w->koValue != expKo) {{
+        fprintf(stderr, "%s: fmt=%u mask=0x%02X got=%d exp=%d\\n",
+            label, fmt, mask, w ? w->koValue : -1, expKo);
+        return 1;
+    }}
+    return 0;
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 5) return 2;
+    const char* baseDir = argv[1];
+    const char* passiveDir = argv[2];
+    const char* balDir = argv[3];
+    const char* allDir = argv[4];
+    int fails = 0;
+
+    /* Exhaustively check all 128 7-bit mode mask combinations. */
+    for (uint32_t m = 0; m < 128u; ++m) {{
+        bool hasP = (m & POKE_AI_BALANCE_MASK_PASSIVE) != 0u;
+        bool hasB = (m & (POKE_AI_BALANCE_MASK_BALANCE_ALL | POKE_AI_BALANCE_MASK_BONUS_MOVES)) != 0u;
+        enum PoketopiaAiBattleWeightProfile exp = hasP && hasB ? POKE_AIB_PROFILE_FULL
+            : (hasB ? POKE_AIB_PROFILE_BALANCE : (hasP ? POKE_AIB_PROFILE_PASSIVE : POKE_AIB_PROFILE_VANILLA));
+        fails += ExpectProfile((uint8_t)m, exp, "all128");
+    }}
+    fails += ExpectProfile(0x00u, POKE_AIB_PROFILE_VANILLA, "0x00");
+    fails += ExpectProfile(0x40u, POKE_AIB_PROFILE_VANILLA, "0x40");
+    fails += ExpectProfile(0x20u, POKE_AIB_PROFILE_PASSIVE, "0x20");
+    fails += ExpectProfile(0x60u, POKE_AIB_PROFILE_PASSIVE, "0x60");
+    fails += ExpectProfile(0x01u, POKE_AIB_PROFILE_BALANCE, "0x01");
+    fails += ExpectProfile(0x0Fu, POKE_AIB_PROFILE_BALANCE, "0x0F");
+    fails += ExpectProfile(0x10u, POKE_AIB_PROFILE_BALANCE, "0x10");
+    fails += ExpectProfile(0x5Fu, POKE_AIB_PROFILE_BALANCE, "0x5F");
+    fails += ExpectProfile(0x21u, POKE_AIB_PROFILE_FULL, "0x21");
+    fails += ExpectProfile(0x30u, POKE_AIB_PROFILE_FULL, "0x30");
+    fails += ExpectProfile(0x7Fu, POKE_AIB_PROFILE_FULL, "0x7F");
+
+    struct PoketopiaAiDatabase baseDb;
+    if (!PoketopiaAiDbInit(&baseDb, baseDir, true)) return 10;
+
+    /* 20a: Only VANILLA present -> every mode falls back to VANILLA. */
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, baseDir)) return 11;
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x00u, 1000, "base_s_v");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x60u, 1000, "base_s_p");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x4Fu, 1000, "base_s_b");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x7Fu, 1000, "base_s_f");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_DOUBLES, 0x7Fu, 2000, "base_d_f");
+    if (bdb.weightsSingles.koValue != 1000 || bdb.weightsDoubles.koValue != 2000) return 12;
+    PoketopiaAiBattleDbDeinit(&bdb);
+
+    /* 20b: VANILLA + PASSIVE -> FULL falls back to PASSIVE, BALANCE falls back to VANILLA. */
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, passiveDir)) return 13;
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x40u, 1000, "p_s_v");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x60u, 1111, "p_s_p");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x4Fu, 1000, "p_s_b");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x7Fu, 1111, "p_s_f");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_DOUBLES, 0x60u, 2111, "p_d_p");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_DOUBLES, 0x7Fu, 2111, "p_d_f");
+    PoketopiaAiBattleDbDeinit(&bdb);
+
+    /* 20c: VANILLA + PASSIVE + BALANCE -> FULL falls back to BALANCE (higher priority than PASSIVE). */
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, balDir)) return 14;
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x40u, 1000, "b_s_v");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x60u, 1111, "b_s_p");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x4Fu, 1222, "b_s_b");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x7Fu, 1222, "b_s_f");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_DOUBLES, 0x7Fu, 2222, "b_d_f");
+    PoketopiaAiBattleDbDeinit(&bdb);
+
+    /* 20d: All 4 loaded -> exact match; EvalState & Decide pick mode weights automatically when weightsOverride == NULL. */
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, allDir)) return 15;
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x40u, 1000, "all_s_v");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x60u, 1111, "all_s_p");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x4Fu, 1222, "all_s_b");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_SINGLES, 0x7Fu, 1333, "all_s_f");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_DOUBLES, 0x40u, 2000, "all_d_v");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_DOUBLES, 0x60u, 2111, "all_d_p");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_DOUBLES, 0x4Fu, 2222, "all_d_b");
+    fails += ExpectKo(&bdb, POKE_AI_FORMAT_DOUBLES, 0x7Fu, 2333, "all_d_f");
+
+    struct PoketopiaSimState st;
+    memset(&st, 0, sizeof(st));
+    st.format = POKE_AI_FORMAT_SINGLES;
+    st.activeIdx[0][0] = 0u; st.activeIdx[1][0] = 0u;
+    st.partyCount[0] = 2u; st.partyCount[1] = 1u;
+    for (uint8_t i = 0; i < 2u; ++i) {{
+        st.party[0][i].species = {SP_HEATRAN}; st.party[0][i].baseSpecies = {SP_HEATRAN};
+        st.party[0][i].level = 50u; st.party[0][i].curHp = 150u; st.party[0][i].maxHp = 150u;
+        st.party[0][i].baseMaxHp = 150u; st.party[0][i].type1 = {T_FIRE}; st.party[0][i].type2 = {T_STEEL};
+        st.party[0][i].moves[0] = {MV_FLAMETHROWER}; st.party[0][i].pp[0] = 10u;
+        st.party[0][i].stats[0] = 100u; st.party[0][i].stats[1] = 100u;
+        st.party[0][i].stats[2] = 100u; st.party[0][i].stats[3] = 100u; st.party[0][i].stats[4] = 100u;
+    }}
+    st.party[1][0] = st.party[0][0];
+    st.balanceModeMask = 0x40u;
+    int32_t scV = PoketopiaAiBattleEvalState(&bdb, NULL, &st, 0u);
+    st.balanceModeMask = 0x7Fu;
+    int32_t scF = PoketopiaAiBattleEvalState(&bdb, NULL, &st, 0u);
+    if ((scF - scV) != 333) {{
+        fprintf(stderr, "EvalState mode weight delta mismatch: scV=%d scF=%d diff=%d exp=333\\n", scV, scF, scF - scV);
+        fails++;
+    }}
+    struct PoketopiaAiBattleThinkReq req;
+    memset(&req, 0, sizeof(req));
+    req.format = POKE_AI_FORMAT_SINGLES;
+    req.timeBudgetMs = 200u;
+    req.searchSeed = 7u;
+    req.baseState = st;
+    req.baseState.balanceModeMask = 0x40u;
+    struct PoketopiaAiBattleThinkResult rV, rF;
+    if (!PoketopiaAiBattleDecide(&bdb, NULL, &req, &rV) || !rV.ok) fails++;
+    req.baseState.balanceModeMask = 0x7Fu;
+    if (!PoketopiaAiBattleDecide(&bdb, NULL, &req, &rF) || !rF.ok) fails++;
+    if (rF.bestScore - rV.bestScore < 200) {{
+        fprintf(stderr, "Decide mode weight delta too small: rV=%d rF=%d\\n", rV.bestScore, rF.bestScore);
+        fails++;
+    }}
+    PoketopiaAiBattleDbDeinit(&bdb);
+
+    PoketopiaAiDbDeinit(&baseDb);
+    return fails == 0 ? 0 : 1;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            d_base = tdp / "base"
+            d_p = tdp / "passive"
+            d_b = tdp / "bal"
+            d_all = tdp / "all"
+            d_bad = tdp / "bad"
+            for d in (d_base, d_p, d_b, d_all, d_bad):
+                _copy_minimal_assets(d)
+                _write_override_weights(assets_dir / "battle_weights_singles.tsv", d / "battle_weights_singles.tsv", 1000)
+                _write_override_weights(assets_dir / "battle_weights_doubles.tsv", d / "battle_weights_doubles.tsv", 2000)
+            for d in (d_p, d_b, d_all):
+                _write_override_weights(assets_dir / "battle_weights_singles.tsv", d / "battle_weights_singles_passive.tsv", 1111)
+                _write_override_weights(assets_dir / "battle_weights_doubles.tsv", d / "battle_weights_doubles_passive.tsv", 2111)
+            for d in (d_b, d_all):
+                _write_override_weights(assets_dir / "battle_weights_singles.tsv", d / "battle_weights_singles_balance.tsv", 1222)
+                _write_override_weights(assets_dir / "battle_weights_doubles.tsv", d / "battle_weights_doubles_balance.tsv", 2222)
+            _write_override_weights(assets_dir / "battle_weights_singles.tsv", d_all / "battle_weights_singles_full.tsv", 1333)
+            _write_override_weights(assets_dir / "battle_weights_doubles.tsv", d_all / "battle_weights_doubles_full.tsv", 2333)
+            # Malformed optional file must warn cleanly and leave valid profiles uncorrupted.
+            (d_bad / "battle_weights_singles_passive.tsv").write_text("ko_value\t999\n", encoding="utf-8")
+            _write_override_weights(assets_dir / "battle_weights_singles.tsv", d_bad / "battle_weights_singles_balance.tsv", 1222)
+
+            cpath = tdp / "test_profiles.c"
+            bpath = tdp / "test_profiles"
+            cpath.write_text(profiles_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(cpath), "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("task6_weight_profiles_and_fallback", False, comp.stderr.strip())
+            else:
+                run = subprocess.run(
+                    [str(bpath), str(d_base), str(d_p), str(d_b), str(d_all)],
+                    text=True, capture_output=True, timeout=15, check=False,
+                )
+                base_silent = (run.stderr.strip() == "")
+                # Also verify malformed optional override warns and keeps PASSIVE falling back to VANILLA while BALANCE works.
+                bad_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 10;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 11;
+    const struct PoketopiaAiBattleWeights* wp = PoketopiaAiBattleGetWeightsForMode(&bdb, POKE_AI_FORMAT_SINGLES, 0x60u);
+    const struct PoketopiaAiBattleWeights* wb = PoketopiaAiBattleGetWeightsForMode(&bdb, POKE_AI_FORMAT_SINGLES, 0x4Fu);
+    int rc = (wp && wp->koValue == 1000 && wb && wb->koValue == 1222) ? 0 : 12;
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return rc;
+}}
+"""
+                bc = tdp / "test_bad_opt.c"
+                bb = tdp / "test_bad_opt"
+                bc.write_text(bad_src, encoding="utf-8")
+                bcomp = subprocess.run(
+                    [
+                        "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                        f"-I{mgba_root / 'include'}",
+                        str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                        str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                        str(bc), "-o", str(bb),
+                    ],
+                    text=True, capture_output=True, check=False,
+                )
+                brun = subprocess.run([str(bb), str(d_bad)], text=True, capture_output=True, timeout=10, check=False) if bcomp.returncode == 0 else None
+                bad_ok = bool(brun and brun.returncode == 0 and "warning" in brun.stderr.lower() and "battle_weights_singles_passive.tsv" in brun.stderr)
+                check(
+                    "task6_weight_profiles_and_fallback",
+                    run.returncode == 0 and base_silent and bad_ok,
+                    f"main={run.returncode} silent={base_silent} bad_ok={bad_ok} err={run.stderr.strip()!r} berr={brun.stderr.strip() if brun else bcomp.stderr.strip()!r}",
+                )
+    except Exception as exc:
+        check("task6_weight_profiles_and_fallback", False, str(exc))
+
+    # 21. Phase 2 Task 6: GBAPoketopiaExtReloadBattleWeightsProfile + env vars (libmgba.so).
+    ext_prof_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/memory.h>
+#include <mgba/internal/gba/poketopia_ext.h>
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void SendHptl(struct GBA* gba, uint32_t ewramAddr, struct PoketopiaAiBattlePacket* pkt) {{
+    uint32_t off = ewramAddr - GBA_BASE_EWRAM;
+    memcpy((uint8_t*)gba->memory.wram + off, pkt, sizeof(*pkt));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_PTR_LO, (uint16_t)(ewramAddr & 0xFFFFu));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_PTR_HI, (uint16_t)(ewramAddr >> 16));
+    GBAPoketopiaIOWrite16(gba, POKE_EXT_REG_CTRL, POKE_EXT_CMD_AI_BATTLE_V1);
+    memcpy(pkt, (uint8_t*)gba->memory.wram + off, sizeof(*pkt));
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 8) return 2;
+    const char* assetsDir = argv[1];
+    const char* spPath = argv[2];
+    const char* sbPath = argv[3];
+    const char* sfPath = argv[4];
+    const char* dpPath = argv[5];
+    const char* svPath = argv[6];
+    const char* badPath = argv[7];
+
+    /* 21a: Pre-DB reload + env vars applied lazily on first EnsureAiBattleDb. */
+    unsetenv("POKE_HD_ASSETS");
+    setenv("POKETOPIA_AI_WEIGHTS_SINGLES_BALANCE", sbPath, 1);
+    setenv("POKETOPIA_AI_WEIGHTS_SINGLES_FULL", sfPath, 1);
+    setenv("POKETOPIA_AI_WEIGHTS_DOUBLES_PASSIVE", dpPath, 1);
+    struct GBA* gba = calloc(1, sizeof(*gba));
+    gba->memory.wram = calloc(1, GBA_SIZE_EWRAM);
+    GBAPoketopiaInit(&gba->poketopia);
+
+    if (GBAPoketopiaExtReloadBattleWeightsProfile(&gba->poketopia, 4u, spPath, NULL)) return 10;
+    if (GBAPoketopiaExtReloadBattleWeightsProfile(&gba->poketopia, 255u, spPath, NULL)) return 11;
+    if (GBAPoketopiaExtReloadBattleWeightsProfile(&gba->poketopia, POKE_AIB_PROFILE_PASSIVE, badPath, NULL)) return 12;
+    if (!GBAPoketopiaExtReloadBattleWeightsProfile(&gba->poketopia, POKE_AIB_PROFILE_PASSIVE, spPath, NULL)) return 13;
+
+    setenv("POKE_HD_ASSETS", assetsDir, 1);
+    struct PoketopiaAiBattlePacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.magic = POKE_EXT_AI_BATTLE_MAGIC; pkt.version = POKE_EXT_ABI_VERSION;
+    pkt.commandId = POKE_EXT_CMD_AI_BATTLE_V1; pkt.sequence = 1; pkt.opCode = POKE_AIB_OP_INIT;
+    pkt.payload.init.format = POKE_AI_FORMAT_SINGLES; pkt.payload.init.oppCount = 1; pkt.payload.init.selfCount = 1;
+    pkt.payload.init.actingSide = 1; pkt.payload.init.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    pkt.payload.init.oppSpecies[0] = {SP_HEATRAN}; pkt.payload.init.oppLevel[0] = 50;
+    SendHptl(gba, GBA_BASE_EWRAM + 0x1000u, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_OK || !gba->poketopia.aiBattleDb) return 14;
+
+    const struct PoketopiaAiBattleDatabase* bdb = gba->poketopia.aiBattleDb;
+    if (PoketopiaAiBattleGetWeightsForMode(bdb, POKE_AI_FORMAT_SINGLES, 0x60u)->koValue != 1111) return 15;
+    if (PoketopiaAiBattleGetWeightsForMode(bdb, POKE_AI_FORMAT_SINGLES, 0x4Fu)->koValue != 1222) return 16;
+    if (PoketopiaAiBattleGetWeightsForMode(bdb, POKE_AI_FORMAT_SINGLES, 0x7Fu)->koValue != 1333) return 17;
+    if (PoketopiaAiBattleGetWeightsForMode(bdb, POKE_AI_FORMAT_DOUBLES, 0x60u)->koValue != 2111) return 18;
+
+    /* 21b: Failed live reload leaves existing profile weights untouched. */
+    if (GBAPoketopiaExtReloadBattleWeightsProfile(&gba->poketopia, POKE_AIB_PROFILE_PASSIVE, badPath, NULL)) return 19;
+    if (PoketopiaAiBattleGetWeightsForMode(bdb, POKE_AI_FORMAT_SINGLES, 0x60u)->koValue != 1111) return 20;
+
+    /* 21c: Legacy GBAPoketopiaExtReloadBattleWeights updates VANILLA without touching PASSIVE/BALANCE/FULL. */
+    if (!GBAPoketopiaExtReloadBattleWeights(&gba->poketopia, svPath, NULL)) return 21;
+    if (PoketopiaAiBattleGetWeightsForMode(bdb, POKE_AI_FORMAT_SINGLES, 0x40u)->koValue != 1055) return 22;
+    if (bdb->weightsSingles.koValue != 1055) return 23;
+    if (PoketopiaAiBattleGetWeightsForMode(bdb, POKE_AI_FORMAT_SINGLES, 0x60u)->koValue != 1111) return 24;
+
+    GBAPoketopiaDeinit(&gba->poketopia);
+    free(gba->memory.wram);
+    free(gba);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            ws_src = assets_dir / "battle_weights_singles.tsv"
+            wd_src = assets_dir / "battle_weights_doubles.tsv"
+            sp_p = tdp / "sp.tsv"; _write_override_weights(ws_src, sp_p, 1111)
+            sb_p = tdp / "sb.tsv"; _write_override_weights(ws_src, sb_p, 1222)
+            sf_p = tdp / "sf.tsv"; _write_override_weights(ws_src, sf_p, 1333)
+            dp_p = tdp / "dp.tsv"; _write_override_weights(wd_src, dp_p, 2111)
+            sv_p = tdp / "sv.tsv"; _write_override_weights(ws_src, sv_p, 1055)
+            bad_p = tdp / "bad.tsv"; bad_p.write_text("ko_value\t777\n", encoding="utf-8")
+
+            cpath = tdp / "ext_prof_test.c"
+            bpath = tdp / "ext_prof_test"
+            cpath.write_text(ext_prof_src, encoding="utf-8")
+            build_dir = mgba_root / "build"
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    f"-I{build_dir / 'include'}",
+                    f"-I{mgba_root / 'src'}",
+                    str(cpath),
+                    f"-L{build_dir}", "-lmgba",
+                    f"-Wl,-rpath,{build_dir}",
+                    "-lpthread",
+                    "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("task6_ext_reload_profile_and_env", False, comp.stderr.strip())
+            else:
+                run = subprocess.run(
+                    [str(bpath), str(assets_dir), str(sp_p), str(sb_p), str(sf_p), str(dp_p), str(sv_p), str(bad_p)],
+                    text=True, capture_output=True, timeout=15, check=False,
+                )
+                check("task6_ext_reload_profile_and_env", run.returncode == 0, f"rc={run.returncode} err={run.stderr.strip()!r}")
+    except Exception as exc:
+        check("task6_ext_reload_profile_and_env", False, str(exc))
+
+    # 22. Phase 2 Task 6: Mode-aware tactical search decisions via CLI --think --mode-mask & --weights-dump.
+    def _cli_think(scenario: str, mode_mask_arg: str) -> dict:
+        proc = subprocess.run(
+            [str(cli_bin), "--assets", str(assets_dir), "--think", "--mode-mask", mode_mask_arg],
+            input=scenario,
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"cli_think rc={proc.returncode} err={proc.stderr.strip()}")
+        return json.loads(proc.stdout)
+
+    try:
+        # 22a: Tempest Veil passive (0x60 vs 0x40): avoid Earthquake (slot 0) into Tempest Veil passive Heatran.
+        tv_sc = "\n".join([
+            "FORMAT 0",
+            "BUDGET_MS 200",
+            "SEED 11",
+            "TURN 1",
+            f"MON 0 0 {SP_GARCHOMP} 8 0 {MV_EARTHQUAKE} {MV_DRAGON_CLAW} 0 0 50 183 183 182 115 90 105 169 17 5 0 10 0",
+            f"MON 1 0 {SP_HEATRAN} 18 0 {MV_FLAMETHROWER} 0 0 0 50 166 166 99 126 150 126 97 11 9 0 10 0",
+            "MON_PASSIVE 1 0 321",
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ]) + "\n"
+        tv_off = _cli_think(tv_sc, "0x40")
+        tv_on = _cli_think(tv_sc, "0x60")
+        tv_ok = (tv_off["decisions"][0]["actionType"] == 0 and tv_off["decisions"][0]["moveSlot"] == 0
+                 and not (tv_on["decisions"][0]["actionType"] == 0 and tv_on["decisions"][0]["moveSlot"] == 0))
+
+        # 22b: Venom Cloak passive (0x60 vs 0x40): avoid Sludge Bomb (slot 0) into Venom Cloak passive Clefable.
+        vc_sc = "\n".join([
+            "FORMAT 0",
+            "BUDGET_MS 200",
+            "SEED 12",
+            "TURN 1",
+            f"MON 0 0 {SP_GENGAR} 130 0 {MV_SLUDGE_BOMB} {MV_SHADOW_BALL} 0 0 50 135 135 76 80 182 95 178 8 4 0 10 0",
+            f"MON 1 0 36 98 0 {MV_TACKLE} 0 0 0 50 170 170 90 93 115 110 80 19 19 0 10 0",
+            "MON_PASSIVE 1 0 327",
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ]) + "\n"
+        vc_off = _cli_think(vc_sc, "0x40")
+        vc_on = _cli_think(vc_sc, "0x60")
+        vc_ok = (vc_off["decisions"][0]["actionType"] == 0 and vc_off["decisions"][0]["moveSlot"] == 0
+                 and not (vc_on["decisions"][0]["actionType"] == 0 and vc_on["decisions"][0]["moveSlot"] == 0))
+
+        # 22c: Iron Will passive in Doubles (0x60 vs 0x40): do not waste Fake Out (slot 0) into Iron Will passive.
+        iw_sc = "\n".join([
+            "FORMAT 1",
+            "BUDGET_MS 250",
+            "SEED 13",
+            "TURN 1",
+            "SLOT_NEEDED 3",
+            f"MON 0 0 {SP_INCINEROAR} 22 0 {MV_FAKE_OUT} {MV_DRAGON_CLAW} 0 0 50 202 202 135 110 100 110 80 11 18 0 10 0",
+            f"MON 0 1 {SP_GARCHOMP} 8 0 {MV_DRAGON_CLAW} {MV_ROCK_SLIDE} 0 0 50 183 183 182 115 90 105 169 17 5 0 10 0",
+            f"MON 1 0 260 67 0 {MV_EARTHQUAKE} 0 0 0 50 207 207 178 110 105 110 70 12 5 0 10 0",
+            f"MON 1 1 {SP_FLUTTER_MANE} 281 0 {MV_SHADOW_BALL} 0 0 0 50 130 130 67 75 187 155 187 8 19 0 10 0",
+            "MON_PASSIVE 1 0 324",
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+        ]) + "\n"
+        iw_off = _cli_think(iw_sc, "0x40")
+        iw_on = _cli_think(iw_sc, "0x60")
+        iw_ok = (iw_off["decisions"][0]["actionType"] == 0 and iw_off["decisions"][0]["moveSlot"] == 0
+                 and not (iw_on["decisions"][0]["actionType"] == 0 and iw_on["decisions"][0]["moveSlot"] == 0))
+
+        # 22d: Balance Moves (0x48 vs 0x40): MOVE_CUT (15) Grass 70 BP vs Swampert (260, Water/Ground).
+        cut_sc = "\n".join([
+            "FORMAT 0",
+            "BUDGET_MS 200",
+            "SEED 14",
+            "TURN 1",
+            f"MON 0 0 {SP_LUCARIO} 39 0 15 163 0 0 50 145 145 162 90 120 90 156 2 9 0 10 0",
+            f"MON 1 0 260 67 0 {MV_TACKLE} 0 0 0 50 207 207 130 110 105 110 80 12 5 0 10 0",
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ]) + "\n"
+        cut_off = _cli_think(cut_sc, "0x40")
+        cut_on = _cli_think(cut_sc, "0x48")
+        cut_ok = (cut_off["decisions"][0]["moveSlot"] == 1 and cut_on["decisions"][0]["moveSlot"] == 0)
+
+        # 22e: Balance Moves (0x48 vs 0x40): MOVE_ROCK_SMASH (249) +1 priority KO vs faster low-HP foe.
+        rs_sc = "\n".join([
+            "FORMAT 0",
+            "BUDGET_MS 200",
+            "SEED 15",
+            "TURN 1",
+            f"MON 0 0 {SP_LUCARIO} 39 0 249 {MV_CLOSE_COMBAT} 0 0 50 100 145 162 90 120 90 100 2 9 0 10 0",
+            f"MON 1 0 {SP_HEATRAN} 18 0 {MV_FIRE_BLAST} 0 0 0 50 20 166 99 126 190 126 180 11 9 0 10 0",
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ]) + "\n"
+        rs_off = _cli_think(rs_sc, "0x40")
+        rs_on = _cli_think(rs_sc, "0x48")
+        rs_ok = (rs_on["decisions"][0]["actionType"] == 0 and rs_on["decisions"][0]["moveSlot"] == 0
+                 and rs_on["bestScore"] > rs_off["bestScore"])
+
+        # 22f: CLI --weights-dump profile-singles --mode-mask 0x60 --assets <dir>.
+        with tempfile.TemporaryDirectory() as wtd:
+            wdir = Path(wtd)
+            _copy_minimal_assets(wdir)
+            _write_override_weights(assets_dir / "battle_weights_singles.tsv", wdir / "battle_weights_singles_passive.tsv", 1444)
+            wd_proc = subprocess.run(
+                [str(cli_bin), "--assets", str(wdir), "--weights-dump", "profile-singles", "--mode-mask", "0x60"],
+                text=True, capture_output=True, timeout=10, check=False,
+            )
+            wd_def_proc = subprocess.run(
+                [str(cli_bin), "--assets", str(wdir), "--weights-dump", "default-singles", "--mode-mask", "0x60"],
+                text=True, capture_output=True, timeout=10, check=False,
+            )
+            wd_json = json.loads(wd_proc.stdout) if wd_proc.returncode == 0 else {}
+            wd_def_json = json.loads(wd_def_proc.stdout) if wd_def_proc.returncode == 0 else {}
+            wd_ok = (
+                wd_proc.returncode == 0 and wd_json.get("ko_value") == 1444
+                and wd_def_proc.returncode == 0 and wd_def_json.get("ko_value") == 1444
+            )
+
+        check(
+            "task6_mode_aware_tactical_search",
+            tv_ok and vc_ok and iw_ok and cut_ok and rs_ok and wd_ok,
+            f"tv={tv_ok}({tv_off['decisions'][0]['moveSlot']}->{tv_on['decisions'][0]['moveSlot']}) "
+            f"vc={vc_ok}({vc_off['decisions'][0]['moveSlot']}->{vc_on['decisions'][0]['moveSlot']}) "
+            f"iw={iw_ok}({iw_off['decisions'][0]['moveSlot']}->{iw_on['decisions'][0]['moveSlot']}) "
+            f"cut={cut_ok}({cut_off['decisions'][0]['moveSlot']}->{cut_on['decisions'][0]['moveSlot']}) "
+            f"rs={rs_ok}({rs_off['bestScore']}->{rs_on['bestScore']},slot={rs_on['decisions'][0]['moveSlot']}) "
+            f"wd={wd_ok}",
+        )
+    except Exception as exc:
+        check("task6_mode_aware_tactical_search", False, str(exc))
+
+    # 23. Phase 2 Task 6: CliBuildPerspectiveState SPEED_ZERO (allowedRomMask=0) + STATS_TYPES alignment.
+    cli_persp_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#define POKE_BATTLE_CLI_UNIT_TEST 1
+#include "{str(mgba_root / 'tools' / 'poketopia_assets' / 'poketopia_battle_cli.c')}"
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char** argv) {{
+    (void)CliApplyLeadSwitchIns;
+    (void)CliEmitTurnEvents;
+    (void)CliHandlePostKoSwitches;
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 10;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 11;
+
+    struct PoketopiaSimState sim;
+    memset(&sim, 0, sizeof(sim));
+    sim.format = POKE_AI_FORMAT_SINGLES;
+    sim.balanceModeMask = POKE_AI_BALANCE_MASK_STATS_TYPES;
+    sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
+    sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+    sim.party[0][0].species = {SP_HEATRAN}; sim.party[0][0].curHp = 160u; sim.party[0][0].maxHp = 160u;
+    sim.party[1][0].species = 20u; sim.party[1][0].curHp = 145u; sim.party[1][0].maxHp = 145u;
+    sim.party[1][0].type1 = 1u; sim.party[1][0].type2 = 1u;
+
+    struct PoketopiaAiBattleSession sess;
+    memset(&sess, 0, sizeof(sess));
+    sess.opp[0].species = 20u; /* SPECIES_RATICATE: vanilla Spe 97, balanced Spe 122 */
+    sess.opp[0].level = 50u;
+    sess.opp[0].hypCount = 1u;
+    sess.opp[0].hyps[0].posteriorPermille = 1000u;
+    sess.opp[0].hyps[0].nature = 0u; /* Hardy */
+    sess.opp[0].hyps[0].evPreset = POKE_AIB_EV_BALANCED;
+    sess.opp[0].hyps[0].gimmickFlags = POKE_AIB_GIMMICK_SPEED_ZERO;
+
+    struct PoketopiaSimState outSt;
+    CliBuildPerspectiveState(&bdb, &sess, &sim, 0u, 0u, &outSt);
+    if (outSt.balanceModeMask != POKE_AI_BALANCE_MASK_STATS_TYPES) {{
+        fprintf(stderr, "balanceModeMask not propagated: %u\\n", outSt.balanceModeMask);
+        return 12;
+    }}
+    const struct PoketopiaAiSpeciesMeta* balSm = PoketopiaAiGetSpeciesMetaForMask(
+        &baseDb, POKE_AI_BALANCE_MASK_STATS_TYPES, 20u);
+    uint16_t expStats[6];
+    CliComputeMonStats(balSm->baseStats, 50u, 0u, POKE_AIB_EV_BALANCED, POKE_AIB_GIMMICK_SPEED_ZERO, expStats);
+    if (outSt.party[1][0].baseMaxHp != expStats[0] || outSt.party[1][0].stats[4] != expStats[5]) {{
+        fprintf(stderr, "stats mismatch: got hp=%u spe=%u exp hp=%u spe=%u\\n",
+            outSt.party[1][0].baseMaxHp, outSt.party[1][0].stats[4], expStats[0], expStats[5]);
+        return 13;
+    }}
+    uint16_t wrongVan[6], wrongIv31[6];
+    CliComputeMonStats(baseDb.species[20u].baseStats, 50u, 0u, POKE_AIB_EV_BALANCED, POKE_AIB_GIMMICK_SPEED_ZERO, wrongVan);
+    CliComputeMonStats(balSm->baseStats, 50u, 0u, POKE_AIB_EV_BALANCED, 0u, wrongIv31);
+    if (outSt.party[1][0].stats[4] == wrongVan[5] || outSt.party[1][0].stats[4] == wrongIv31[5]) {{
+        fprintf(stderr, "stats matched vanilla or IV31 unexpectedly: spe=%u\\n", outSt.party[1][0].stats[4]);
+        return 14;
+    }}
+
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "cli_persp_t6.c"
+            bpath = Path(td) / "cli_persp_t6"
+            cpath.write_text(cli_persp_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(cpath), "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("task6_cli_perspective_speed_zero_and_stats_types", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=10, check=False)
+                check("task6_cli_perspective_speed_zero_and_stats_types", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("task6_cli_perspective_speed_zero_and_stats_types", False, str(exc))
+
+    # 24. Phase 2 Task 6: build_assets.py copies optional battle weight profile TSVs cleanly.
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("poketopia_build_assets", str(mgba_root / "tools" / "poketopia_assets" / "build_assets.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            src_d = tdp / "src"
+            out_d = tdp / "out"
+            src_d.mkdir(); out_d.mkdir()
+            (src_d / "battle_weights_singles_passive.tsv").write_text("ko_value\t1111\n", encoding="utf-8")
+            (src_d / "battle_weights_doubles_full.tsv").write_text("ko_value\t2333\n", encoding="utf-8")
+            copied = mod.copy_optional_battle_weight_profiles(src_d, out_d)
+            ba_ok = (
+                copied == 2
+                and (out_d / "battle_weights_singles_passive.tsv").is_file()
+                and (out_d / "battle_weights_doubles_full.tsv").is_file()
+                and not (out_d / "battle_weights_singles_balance.tsv").exists()
+            )
+            check("task6_build_assets_optional_weight_profiles", ba_ok, f"copied={copied}")
+    except Exception as exc:
+        check("task6_build_assets_optional_weight_profiles", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
