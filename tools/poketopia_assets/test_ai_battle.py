@@ -3845,6 +3845,832 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("20. SIM_* ID parity vs ROM headers", False, str(exc))
 
+    # Balance mode mask bits matching POKE_AI_BALANCE_MASK_*.
+    BM_STATS_TYPES = 1 << 0
+    BM_ABILITIES = 1 << 1
+    BM_ITEMS = 1 << 2
+    BM_MOVES = 1 << 3
+    BM_PASSIVE = 1 << 5
+    BM_CHAMPIONS = 1 << 6
+
+    # 21. Dual-ability stacking, Pass 0 -> Pass 1 switch-in order, duplicate suppression, NG & Mold Breaker
+    try:
+        # 21a. Burned Guts (normal) + Huge Power (passive) stacks to 3.0x without burn penalty;
+        #      duplicate Frost Aura + Frost Aura must NOT double-stack; PASSIVE off ignores passive.
+        r_stack = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_AZUMARILL"], ab["ABILITY_GUTS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            f"MON_PASSIVE 0 0 {ab['ABILITY_HUGE_POWER']}",
+            f"MON_STATUS 0 0 {STATUS_BURN}",
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_TACKLE']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_guts_only = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_AZUMARILL"], ab["ABILITY_GUTS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            f"MON_PASSIVE 0 0 {ab['ABILITY_HUGE_POWER']}",
+            f"MON_STATUS 0 0 {STATUS_BURN}",
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_TACKLE']} {G_NONE}",
+            "STEPS 0",
+        ])
+        # Duplicate Frost Aura must match single Frost Aura exactly.
+        r_fa_one = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_FROST_AURA"], 0,
+                         (mv["MOVE_ICE_BEAM"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_ICE_BEAM']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_fa_dup = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_FROST_AURA"], 0,
+                         (mv["MOVE_ICE_BEAM"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            f"MON_PASSIVE 0 0 {ab['ABILITY_CUSTOM_FROST_AURA']}",
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_ICE_BEAM']} {G_NONE}",
+            "STEPS 0",
+        ])
+        # Switch-in Pass 0 Drizzle + Pass 1 Drought -> ends Sun; Intimidate + Drought both fire.
+        r_sw_order = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_TYRANITAR"], ab["ABILITY_DRIZZLE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            f"MON_PASSIVE 0 0 {ab['ABILITY_DROUGHT']}",
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            "SWITCH_IN 0 0 0",
+            "STEPS 0",
+        ])
+        r_sw_both = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"]),
+            f"MON_PASSIVE 0 0 {ab['ABILITY_DROUGHT']}",
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            "SWITCH_IN 0 0 0",
+            "STEPS 0",
+        ])
+        # Neutralizing Gas (on foe's passive slot) suppresses incoming Intimidate + Drought.
+        r_ng = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"]),
+            f"MON_PASSIVE 0 0 {ab['ABILITY_DROUGHT']}",
+            _sim_mon_cmd(1, 0, sp["SPECIES_WEEZING_GALAR"], ab["ABILITY_LEVITATE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_POISON"], ty["TYPE_FAIRY"], ty["TYPE_POISON"]),
+            f"MON_PASSIVE 1 0 {ab['ABILITY_NEUTRALIZING_GAS']}",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            "SWITCH_IN 0 0 0",
+            "STEPS 0",
+        ])
+        # Mold Breaker bypasses breakable passive Tempest Veil & passive Last Spark Sturdy.
+        r_mb = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_EXCADRILL"], ab["ABILITY_MOLD_BREAKER"], 0,
+                         (mv["MOVE_EARTHQUAKE"], 0, 0, 0), 50, 200, 200,
+                         (200, 100, 100, 100, 120), ty["TYPE_GROUND"], ty["TYPE_STEEL"], ty["TYPE_GROUND"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 100, 100,
+                         (100, 80, 100, 80, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            f"MON_PASSIVE 1 0 {ab['ABILITY_CUSTOM_TEMPEST_VEIL']}",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_EARTHQUAKE']} {G_NONE}",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        d_stack = r_stack["calcDamage"][0]["expectedDamage"]
+        d_guts = r_guts_only["calcDamage"][0]["expectedDamage"]
+        foe_both = _find_party_mon(r_sw_both, 1, 0)
+        foe_ng = _find_party_mon(r_ng, 1, 0)
+        mb_def = _find_party_mon(r_mb, 1, 0)
+        dual_ok = (
+            d_stack > d_guts * 1.8
+            and r_fa_one["calcDamage"][0]["expectedDamage"] == r_fa_dup["calcDamage"][0]["expectedDamage"]
+            and r_sw_order["weather"] == W_SUN
+            and r_sw_both["weather"] == W_SUN and foe_both["statStages"][0] == -1
+            and r_ng["weather"] == W_NONE and foe_ng["statStages"][0] == 0
+            and r_mb["calcDamage"][0]["typeEffX4"] == 4 and mb_def["fainted"]
+        )
+        check(
+            "21. Dual-ability stacking, dup suppression, PASSIVE OFF, Pass0->1 overwrite, NG & Mold Breaker",
+            dual_ok,
+            f"stack={d_stack} gutsOnly={d_guts} swW={r_sw_order['weather']} both=({r_sw_both['weather']},{foe_both['statStages'][0]}) ng=({r_ng['weather']},{foe_ng['statStages'][0]}) mbEff={r_mb['calcDamage'][0]['typeEffX4']}",
+        )
+    except Exception as exc:
+        check("21. Dual-ability engine", False, str(exc))
+
+    # 22. Custom abilities offensive: FROST_AURA, IRON_WILL, ARCANE_LENS, LAST_SPARK
+    try:
+        # Neutral baseline: Lv50, 100 atk/spa vs 100 def/spd, non-STAB Normal mon.
+        def _base_dmg_case(atk_ab, move_id, atk_hp=200, atk_max=200, def_ab=None, def_max=300, mask=0):
+            lines = [
+                "FORMAT 0", f"BALANCE_MASK {mask}", "SEED 7",
+                _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], atk_ab, 0,
+                             (move_id, 0, 0, 0), 50, atk_hp, atk_max,
+                             (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+                _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], def_ab if def_ab is not None else ab["ABILITY_IMMUNITY"], 0,
+                             (mv["MOVE_TACKLE"], 0, 0, 0), 50, def_max, def_max,
+                             (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+                "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+                f"CALC_DMG 0 0 1 0 {move_id} {G_NONE}",
+                f"CALC_ACC 0 0 1 0 {move_id}",
+                "STEPS 0",
+            ]
+            return _run_sim_step(cli_bin, assets_dir, lines)
+
+        ice_base = _base_dmg_case(ab["ABILITY_IMMUNITY"], mv["MOVE_ICE_BEAM"])["calcDamage"][0]["expectedDamage"]
+        ice_fa = _base_dmg_case(ab["ABILITY_CUSTOM_FROST_AURA"], mv["MOVE_ICE_BEAM"])["calcDamage"][0]["expectedDamage"]
+        steel_base = _base_dmg_case(ab["ABILITY_IMMUNITY"], mv["MOVE_IRON_HEAD"])["calcDamage"][0]["expectedDamage"]
+        steel_iw = _base_dmg_case(ab["ABILITY_CUSTOM_IRON_WILL"], mv["MOVE_IRON_HEAD"])["calcDamage"][0]["expectedDamage"]
+        # Iron Will blocks Fake Out flinch AND Intimidate, but NOT Parting Shot.
+        r_iw_flinch = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_FAKE_OUT"], mv["MOVE_PARTING_SHOT"], 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 150), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_BASTIODON"], ab["ABILITY_CUSTOM_IRON_WILL"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            "SWITCH_IN 0 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_iw_ps = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_BLAZE"], 0,
+                         (mv["MOVE_PARTING_SHOT"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 150), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_BASTIODON"], ab["ABILITY_CUSTOM_IRON_WILL"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        sp_base = _base_dmg_case(ab["ABILITY_IMMUNITY"], mv["MOVE_FOCUS_BLAST"])
+        sp_al = _base_dmg_case(ab["ABILITY_CUSTOM_ARCANE_LENS"], mv["MOVE_FOCUS_BLAST"])
+        ph_al = _base_dmg_case(ab["ABILITY_CUSTOM_ARCANE_LENS"], mv["MOVE_TACKLE"])["calcDamage"][0]["expectedDamage"]
+        ph_base = _base_dmg_case(ab["ABILITY_IMMUNITY"], mv["MOVE_TACKLE"])["calcDamage"][0]["expectedDamage"]
+        # Last Spark: 1.5x Electric at hp == maxHp // 3, 1.0x at maxHp // 3 + 1, Sturdy 1 HP survival.
+        el_base = _base_dmg_case(ab["ABILITY_IMMUNITY"], mv["MOVE_THUNDERBOLT"], 100, 300)["calcDamage"][0]["expectedDamage"]
+        el_ls_on = _base_dmg_case(ab["ABILITY_CUSTOM_LAST_SPARK"], mv["MOVE_THUNDERBOLT"], 100, 300)["calcDamage"][0]["expectedDamage"]
+        el_ls_off = _base_dmg_case(ab["ABILITY_CUSTOM_LAST_SPARK"], mv["MOVE_THUNDERBOLT"], 101, 300)["calcDamage"][0]["expectedDamage"]
+        r_ls_sturdy = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_EARTHQUAKE"], 0, 0, 0), 50, 200, 200,
+                         (250, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_MAGNEZONE"], ab["ABILITY_CUSTOM_LAST_SPARK"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 100, 100,
+                         (100, 80, 100, 80, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        iw_incin = _find_party_mon(r_iw_flinch, 0, 0)
+        iw_bast = _find_party_mon(r_iw_flinch, 1, 0)
+        iw_ps_bast = _find_party_mon(r_iw_ps, 1, 0)
+        ls_def = _find_party_mon(r_ls_sturdy, 1, 0)
+        off_ok = (
+            abs(ice_fa / ice_base - 1.30) < 0.05
+            and abs(steel_iw / steel_base - 1.30) < 0.05
+            and iw_bast["statStages"][0] == 0 and iw_incin["curHp"] < 200
+            and iw_ps_bast["statStages"][0] == -1
+            and abs(sp_al["calcDamage"][0]["expectedDamage"] / sp_base["calcDamage"][0]["expectedDamage"] - 1.15) < 0.05
+            and sp_al["calcAccuracy"][0] == 84 and sp_base["calcAccuracy"][0] == 70
+            and ph_al == ph_base
+            and abs(el_ls_on / el_base - 1.50) < 0.05 and el_ls_off == el_base
+            and ls_def["curHp"] == 1 and not ls_def["fainted"]
+        )
+        check(
+            "22. Custom offensive abilities: FROST_AURA, IRON_WILL, ARCANE_LENS, LAST_SPARK",
+            off_ok,
+            f"ice={ice_fa}/{ice_base} steel={steel_iw}/{steel_base} iw=({iw_bast['statStages'][0]},{iw_incin['curHp']},{iw_ps_bast['statStages'][0]}) al=({sp_al['calcDamage'][0]['expectedDamage']}/{sp_base['calcDamage'][0]['expectedDamage']},acc={sp_al['calcAccuracy'][0]}) ls=({el_ls_on}/{el_base},off={el_ls_off},hp={ls_def['curHp']})",
+        )
+    except Exception as exc:
+        check("22. Custom offensive abilities", False, str(exc))
+
+    # 23. Custom defensive & speed abilities: TEMPEST_VEIL, LUNAR_GUARD, CHRONO_STEP
+    try:
+        r_tv = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_EARTHQUAKE"], mv["MOVE_BRAVE_BIRD"], mv["MOVE_TACKLE"], 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_TEMPEST_VEIL"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_EARTHQUAKE']} {G_NONE}",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_BRAVE_BIRD']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_tv_base = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_BRAVE_BIRD"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_BRAVE_BIRD']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_lg = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_CRUNCH"], mv["MOVE_SHADOW_BALL"], mv["MOVE_WICKED_BLOW"], mv["MOVE_TACKLE"]), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_LUNAR_GUARD"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_WATER"], ty["TYPE_WATER"], ty["TYPE_WATER"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_CRUNCH']} {G_NONE}",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_SHADOW_BALL']} {G_NONE}",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_WICKED_BLOW']} {G_NONE}",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_TACKLE']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_lg_base = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_CRUNCH"], mv["MOVE_SHADOW_BALL"], mv["MOVE_TACKLE"], 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_WATER"], ty["TYPE_WATER"], ty["TYPE_WATER"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_CRUNCH']} {G_NONE}",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_SHADOW_BALL']} {G_NONE}",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_TACKLE']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_cs_on = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_CHRONO_STEP"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 100, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_cs_off = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_CHRONO_STEP"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 101, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        def_ok = (
+            r_tv["calcDamage"][0]["typeEffX4"] == 0
+            and abs(r_tv["calcDamage"][1]["expectedDamage"] / r_tv_base["calcDamage"][0]["expectedDamage"] - 0.50) < 0.05
+            and abs(r_lg["calcDamage"][0]["expectedDamage"] / r_lg_base["calcDamage"][0]["expectedDamage"] - 0.65) < 0.05
+            and abs(r_lg["calcDamage"][1]["expectedDamage"] / r_lg_base["calcDamage"][1]["expectedDamage"] - 0.65) < 0.05
+            and r_lg["calcDamage"][2]["isCrit"] == 0
+            and r_lg["calcDamage"][3]["expectedDamage"] == r_lg_base["calcDamage"][2]["expectedDamage"]
+            and r_cs_on["turnOrder"][0]["side"] == 0 and r_cs_on["turnOrder"][0]["speed"] == 150
+            and r_cs_off["turnOrder"][0]["side"] == 1
+        )
+        check(
+            "23. Custom defensive/speed abilities: TEMPEST_VEIL, LUNAR_GUARD, CHRONO_STEP",
+            def_ok,
+            f"tv=({r_tv['calcDamage'][0]['typeEffX4']},{r_tv['calcDamage'][1]['expectedDamage']}/{r_tv_base['calcDamage'][0]['expectedDamage']}) lg=({r_lg['calcDamage'][0]['expectedDamage']}/{r_lg_base['calcDamage'][0]['expectedDamage']},crit={r_lg['calcDamage'][2]['isCrit']}) cs=({r_cs_on['turnOrder'][0]['side']},{r_cs_on['turnOrder'][0]['speed']},{r_cs_off['turnOrder'][0]['side']})",
+        )
+    except Exception as exc:
+        check("23. Custom defensive/speed abilities", False, str(exc))
+
+    # 24. Custom sustain & team abilities: SOLAR_BLOOM, VENOM_CLOAK, MYSTIC_CHORUS
+    try:
+        r_sb_base = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"WEATHER {W_SUN} 5", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_ENERGY_BALL"], mv["MOVE_FLAMETHROWER"], 0, 0), 50, 100, 160,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_ENERGY_BALL']} {G_NONE}",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_FLAMETHROWER']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_sb_on = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"WEATHER {W_SUN} 5", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_SOLAR_BLOOM"], 0,
+                         (mv["MOVE_ENERGY_BALL"], mv["MOVE_FLAMETHROWER"], 0, 0), 50, 100, 160,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_ENERGY_BALL']} {G_NONE}",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_FLAMETHROWER']} {G_NONE}",
+            "STEPS 1",
+        ])
+        r_sb_umb = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"WEATHER {W_SUN} 5", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_SOLAR_BLOOM"], it["ITEM_UTILITY_UMBRELLA"],
+                         (mv["MOVE_ENERGY_BALL"], 0, 0, 0), 50, 100, 160,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_ENERGY_BALL']} {G_NONE}",
+            "STEPS 1",
+        ])
+        # Venom Cloak absorbs Poison (heals 1/4) and blocks Toxic & Toxic Spikes.
+        r_vc = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SLUDGE_BOMB"], mv["MOVE_TOXIC"], 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_VENOM_CLOAK"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 100, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "SIDE_HAZARD 1 0 0 2 0",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            "SWITCH_IN 1 0 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_vc_tox = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TOXIC"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_VENOM_CLOAK"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        # Mystic Chorus: 1/3/6 alive allies -> 1.1x / 1.3x / 1.5x (cap at 5) for SpA, Def, SpD (NOT Phys Atk).
+        def _mc_case(alive_count, atk_ab, def_ab, move_id):
+            lines = [
+                "FORMAT 0", "SEED 7",
+                _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], atk_ab, 0,
+                             (move_id, 0, 0, 0), 50, 200, 200,
+                             (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+                _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], def_ab, 0,
+                             (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                             (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            ]
+            for extra in range(1, alive_count):
+                lines.append(_sim_mon_cmd(0, extra, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                                          (mv["MOVE_TACKLE"], 0, 0, 0), 50, 100, 100,
+                                          (80, 80, 80, 80, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]))
+                lines.append(_sim_mon_cmd(1, extra, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                                          (mv["MOVE_TACKLE"], 0, 0, 0), 50, 100, 100,
+                                          (80, 80, 80, 80, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]))
+            lines += ["ACTIVE 0 0 0", "ACTIVE 1 0 0", f"CALC_DMG 0 0 1 0 {move_id} {G_NONE}", "STEPS 0"]
+            return _run_sim_step(cli_bin, assets_dir, lines)["calcDamage"][0]["expectedDamage"]
+
+        mc_sp_base = _mc_case(1, ab["ABILITY_IMMUNITY"], ab["ABILITY_IMMUNITY"], mv["MOVE_ICE_BEAM"])
+        mc_sp_1 = _mc_case(1, ab["ABILITY_CUSTOM_MYSTIC_CHORUS"], ab["ABILITY_IMMUNITY"], mv["MOVE_ICE_BEAM"])
+        mc_sp_3 = _mc_case(3, ab["ABILITY_CUSTOM_MYSTIC_CHORUS"], ab["ABILITY_IMMUNITY"], mv["MOVE_ICE_BEAM"])
+        mc_sp_5 = _mc_case(5, ab["ABILITY_CUSTOM_MYSTIC_CHORUS"], ab["ABILITY_IMMUNITY"], mv["MOVE_ICE_BEAM"])
+        mc_sp_6 = _mc_case(6, ab["ABILITY_CUSTOM_MYSTIC_CHORUS"], ab["ABILITY_IMMUNITY"], mv["MOVE_ICE_BEAM"])
+        mc_ph_base = _mc_case(6, ab["ABILITY_IMMUNITY"], ab["ABILITY_IMMUNITY"], mv["MOVE_IRON_HEAD"])
+        mc_ph_atk = _mc_case(6, ab["ABILITY_CUSTOM_MYSTIC_CHORUS"], ab["ABILITY_IMMUNITY"], mv["MOVE_IRON_HEAD"])
+        mc_ph_def = _mc_case(5, ab["ABILITY_IMMUNITY"], ab["ABILITY_CUSTOM_MYSTIC_CHORUS"], mv["MOVE_IRON_HEAD"])
+        mc_sp_def = _mc_case(5, ab["ABILITY_IMMUNITY"], ab["ABILITY_CUSTOM_MYSTIC_CHORUS"], mv["MOVE_ICE_BEAM"])
+
+        sb_mon = _find_party_mon(r_sb_on, 0, 0)
+        sb_umb_mon = _find_party_mon(r_sb_umb, 0, 0)
+        vc_mon = _find_party_mon(r_vc, 1, 0)
+        vc_tox_mon = _find_party_mon(r_vc_tox, 1, 0)
+        sustain_ok = (
+            abs(r_sb_on["calcDamage"][0]["expectedDamage"] / r_sb_base["calcDamage"][0]["expectedDamage"] - 1.25) < 0.05
+            and abs(r_sb_on["calcDamage"][1]["expectedDamage"] / r_sb_base["calcDamage"][1]["expectedDamage"] - 1.25) < 0.05
+            and sb_mon["curHp"] == 110
+            and r_sb_umb["calcDamage"][0]["expectedDamage"] == r_sb_base["calcDamage"][0]["expectedDamage"]
+            and sb_umb_mon["curHp"] == 100
+            and vc_mon["curHp"] == 150 and vc_mon["status1"] == 0 and vc_tox_mon["status1"] == 0
+            and abs(mc_sp_1 / mc_sp_base - 1.10) < 0.05
+            and abs(mc_sp_3 / mc_sp_base - 1.30) < 0.05
+            and abs(mc_sp_5 / mc_sp_base - 1.50) < 0.05
+            and mc_sp_6 == mc_sp_5
+            and mc_ph_atk == mc_ph_base
+            and abs(mc_ph_def / mc_ph_base - (1.0 / 1.5)) < 0.05
+            and abs(mc_sp_def / mc_sp_base - (1.0 / 1.5)) < 0.05
+        )
+        check(
+            "24. Custom sustain/team abilities: SOLAR_BLOOM, VENOM_CLOAK, MYSTIC_CHORUS",
+            sustain_ok,
+            f"sb=({r_sb_on['calcDamage'][0]['expectedDamage']}/{r_sb_base['calcDamage'][0]['expectedDamage']},hp={sb_mon['curHp']},umbHp={sb_umb_mon['curHp']}) vc=({vc_mon['curHp']},{vc_mon['status1']},{vc_tox_mon['status1']}) mc=({mc_sp_1},{mc_sp_3},{mc_sp_5},{mc_sp_6},phAtk={mc_ph_atk}/{mc_ph_base},def={mc_ph_def}/{mc_sp_def})",
+        )
+    except Exception as exc:
+        check("24. Custom sustain/team abilities", False, str(exc))
+
+    # 25. FAST_EATER switch-in berry consumption (Sitrus, Salac+Ripen, Custap, Jaboca, Klutz/Unnerve)
+    try:
+        r_fe_sit = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_FAST_EATER"], it["ITEM_SITRUS_BERRY"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 120, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0", "STEPS 0",
+        ])
+        r_fe_salac = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_PASSIVE}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_FAST_EATER"], it["ITEM_SALAC_BERRY"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            f"MON_PASSIVE 0 0 {ab['ABILITY_RIPEN']}",
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0", "STEPS 0",
+        ])
+        r_fe_custap = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_FAST_EATER"], it["ITEM_CUSTAP_BERRY"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 200), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_fe_jab = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_FAST_EATER"], it["ITEM_JABOCA_BERRY"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0", "STEPS 0",
+        ])
+        r_fe_un = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_CUSTOM_FAST_EATER"], it["ITEM_SITRUS_BERRY"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 120, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_TYRANITAR"], ab["ABILITY_UNNERVE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0", "STEPS 0",
+        ])
+        m_sit = _find_party_mon(r_fe_sit, 0, 0)
+        m_sal = _find_party_mon(r_fe_salac, 0, 0)
+        m_cus = _find_party_mon(r_fe_custap, 0, 0)
+        m_jab_foe = _find_party_mon(r_fe_jab, 1, 0)
+        m_un = _find_party_mon(r_fe_un, 0, 0)
+        fe_ok = (
+            m_sit["curHp"] == 170 and m_sit["item"] == 0
+            and m_sal["statStages"][4] == 2 and m_sal["item"] == 0
+            and r_fe_custap["turnOrder"][0]["side"] == 0 and m_cus["item"] == 0 and m_cus["fastEaterCustap"] == 0
+            and m_jab_foe["curHp"] == 175 and _find_party_mon(r_fe_jab, 0, 0)["item"] == 0
+            and m_un["curHp"] == 120 and m_un["item"] == it["ITEM_SITRUS_BERRY"]
+        )
+        check(
+            "25. FAST_EATER switch-in Sitrus, Salac+Ripen, Custap, Jaboca, and Unnerve block",
+            fe_ok,
+            f"sit=({m_sit['curHp']},{m_sit['item']}) sal=({m_sal['statStages'][4]},{m_sal['item']}) cus=({r_fe_custap['turnOrder'][0]['side']},{m_cus['fastEaterCustap']}) jab={m_jab_foe['curHp']} un=({m_un['curHp']},{m_un['item']})",
+        )
+    except Exception as exc:
+        check("25. FAST_EATER switch-in berries", False, str(exc))
+
+    # 26. Balance Modes 0..1 (STATS_TYPES + ABILITIES): Slow Start 4T vs 5T, Victory Star 1.2x acc & +1 crit, Mega overlay
+    try:
+        r_ss_bal = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_ABILITIES}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_REGIGIGAS"], ab["ABILITY_SLOW_START"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0",
+            "STEPS 4",
+        ])
+        r_ss_van = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_REGIGIGAS"], ab["ABILITY_SLOW_START"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0",
+            "STEPS 4",
+        ])
+        r_vs_bal = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_ABILITIES}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_VICTINI"], ab["ABILITY_VICTORY_STAR"], 0,
+                         (mv["MOVE_FOCUS_BLAST"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_FOCUS_BLAST']} {G_NONE}",
+            f"CALC_ACC 0 0 1 0 {mv['MOVE_FOCUS_BLAST']}",
+            "STEPS 0",
+        ])
+        r_vs_van = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_VICTINI"], ab["ABILITY_VICTORY_STAR"], 0,
+                         (mv["MOVE_FOCUS_BLAST"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_FOCUS_BLAST']} {G_NONE}",
+            f"CALC_ACC 0 0 1 0 {mv['MOVE_FOCUS_BLAST']}",
+            "STEPS 0",
+        ])
+        # Balance STATS_TYPES Mega Beedrill/Pidgeot check: Beedrill (15) has overridden stats & abilities in balance_species.tsv.
+        r_mega_bal = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_STATS_TYPES | BM_ABILITIES}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_BEEDRILL"], ab["ABILITY_SWARM"], it["ITEM_BEEDRILLITE"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (110, 60, 50, 90, 95), ty["TYPE_BUG"], ty["TYPE_POISON"], ty["TYPE_BUG"], 0, 1),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_MEGA}",
+            "STEPS 1",
+        ])
+        r_mega_van = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_BEEDRILL"], ab["ABILITY_SWARM"], it["ITEM_BEEDRILLITE"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (110, 60, 50, 90, 95), ty["TYPE_BUG"], ty["TYPE_POISON"], ty["TYPE_BUG"], 0, 1),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_MEGA}",
+            "STEPS 1",
+        ])
+        ss_bal_t = _find_party_mon(r_ss_bal, 0, 0)["slowStartTurns"]
+        ss_van_t = _find_party_mon(r_ss_van, 0, 0)["slowStartTurns"]
+        mb_bal_atk = _find_party_mon(r_mega_bal, 0, 0)["stats"][0]
+        mb_van_atk = _find_party_mon(r_mega_van, 0, 0)["stats"][0]
+        b01_ok = (
+            ss_bal_t == 0 and ss_van_t == 1
+            and r_vs_bal["calcAccuracy"][0] == 84 and r_vs_van["calcAccuracy"][0] == 77
+            and r_vs_bal["calcDamage"][0]["expectedDamage"] > r_vs_van["calcDamage"][0]["expectedDamage"]
+            and mb_bal_atk != mb_van_atk
+        )
+        check(
+            "26. Balance 0..1: Slow Start 4T vs 5T, Victory Star 1.2x acc & +1 crit, Mega overlay",
+            b01_ok,
+            f"ss=({ss_bal_t},{ss_van_t}) vsAcc=({r_vs_bal['calcAccuracy'][0]},{r_vs_van['calcAccuracy'][0]}) vsDmg=({r_vs_bal['calcDamage'][0]['expectedDamage']},{r_vs_van['calcDamage'][0]['expectedDamage']}) megaAtk=({mb_bal_atk},{mb_van_atk})",
+        )
+    except Exception as exc:
+        check("26. Balance Modes 0..1", False, str(exc))
+
+    # 27. Balance Mode 2 (ITEMS 0x04)
+    try:
+        def _item_dmg(atk_sp, atk_item, move_id, def_sp=None, def_item=0, mask=0, atk_t1=None, def_t1=None):
+            t_a = ty["TYPE_NORMAL"] if atk_t1 is None else atk_t1
+            t_d = ty["TYPE_NORMAL"] if def_t1 is None else def_t1
+            return _run_sim_step(cli_bin, assets_dir, [
+                "FORMAT 0", f"BALANCE_MASK {mask}", "SEED 7",
+                _sim_mon_cmd(0, 0, atk_sp, ab["ABILITY_IMMUNITY"], atk_item,
+                             (move_id, 0, 0, 0), 50, 200, 200,
+                             (120, 100, 120, 100, 100), t_a, t_a, t_a),
+                _sim_mon_cmd(1, 0, def_sp if def_sp else sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], def_item,
+                             (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                             (100, 100, 100, 100, 100), t_d, t_d, t_d),
+                "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+                f"CALC_DMG 0 0 1 0 {move_id} {G_NONE}",
+                f"CALC_ACC 0 0 1 0 {move_id}",
+                "STEPS 0",
+            ])
+
+        mb_van_r = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_MUSCLE_BAND"], mv["MOVE_EARTHQUAKE"], mask=0)["calcDamage"][0]
+        mb_bal_r = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_MUSCLE_BAND"], mv["MOVE_EARTHQUAKE"], mask=BM_ITEMS)["calcDamage"][0]
+        wg_van_r = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_WISE_GLASSES"], mv["MOVE_THUNDERBOLT"], mask=0)["calcDamage"][0]
+        wg_bal_r = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_WISE_GLASSES"], mv["MOVE_THUNDERBOLT"], mask=BM_ITEMS)["calcDamage"][0]
+        mb_van, mb_bal = mb_van_r["maxDamage"], mb_bal_r["maxDamage"]
+        pg_van = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_PUNCHING_GLOVE"], mv["MOVE_MACH_PUNCH"], mask=0)["calcDamage"][0]["expectedDamage"]
+        pg_bal = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_PUNCHING_GLOVE"], mv["MOVE_MACH_PUNCH"], mask=BM_ITEMS)["calcDamage"][0]["expectedDamage"]
+        sd_van = _item_dmg(sp["SPECIES_LATIOS"], it["ITEM_SOUL_DEW"], mv["MOVE_PSYCHIC"], mask=0)["calcDamage"][0]["expectedDamage"]
+        sd_bal = _item_dmg(sp["SPECIES_LATIOS"], it["ITEM_SOUL_DEW"], mv["MOVE_PSYCHIC"], mask=BM_ITEMS)["calcDamage"][0]["expectedDamage"]
+        dst_van = _item_dmg(sp["SPECIES_HUNTAIL"], it["ITEM_DEEP_SEA_TOOTH"], mv["MOVE_WATERFALL"], mask=0)["calcDamage"][0]["expectedDamage"]
+        dst_bal = _item_dmg(sp["SPECIES_HUNTAIL"], it["ITEM_DEEP_SEA_TOOTH"], mv["MOVE_WATERFALL"], mask=BM_ITEMS)["calcDamage"][0]["expectedDamage"]
+        dss_van = _item_dmg(sp["SPECIES_SNORLAX"], 0, mv["MOVE_ICE_BEAM"], def_sp=sp["SPECIES_GOREBYSS"], def_item=it["ITEM_DEEP_SEA_SCALE"], mask=0)["calcDamage"][0]["expectedDamage"]
+        dss_bal = _item_dmg(sp["SPECIES_SNORLAX"], 0, mv["MOVE_ICE_BEAM"], def_sp=sp["SPECIES_GOREBYSS"], def_item=it["ITEM_DEEP_SEA_SCALE"], mask=BM_ITEMS)["calcDamage"][0]["expectedDamage"]
+        wl_van = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_WIDE_LENS"], mv["MOVE_FOCUS_BLAST"], mask=0)["calcAccuracy"][0]
+        wl_bal = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_WIDE_LENS"], mv["MOVE_FOCUS_BLAST"], mask=BM_ITEMS)["calcAccuracy"][0]
+        rt_van = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_RING_TARGET"], mv["MOVE_TACKLE"], mask=0, def_t1=ty["TYPE_GHOST"])["calcDamage"][0]["typeEffX4"]
+        rt_bal = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_RING_TARGET"], mv["MOVE_TACKLE"], mask=BM_ITEMS, def_t1=ty["TYPE_GHOST"])["calcDamage"][0]["typeEffX4"]
+        rt_fly = _item_dmg(sp["SPECIES_SNORLAX"], it["ITEM_RING_TARGET"], mv["MOVE_EARTHQUAKE"], mask=BM_ITEMS, def_t1=ty["TYPE_FLYING"])["calcDamage"][0]["typeEffX4"]
+        # Shell Bell 1/6 vs 1/8 + Absorb Bulb +2 vs +1 + Berserk Gene switch-in +2 Atk
+        def _sb_heal(mask):
+            return _run_sim_step(cli_bin, assets_dir, [
+                "FORMAT 0", f"BALANCE_MASK {mask}", "SEED 7",
+                _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_SHELL_BELL"],
+                             (mv["MOVE_EARTHQUAKE"], 0, 0, 0), 50, 100, 300,
+                             (160, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+                _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                             (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                             (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+                "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+                f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+                "STEPS 1",
+            ])
+        r_sb6 = _sb_heal(BM_ITEMS)
+        r_sb8 = _sb_heal(0)
+        h_sb6 = _find_party_mon(r_sb6, 0, 0)["curHp"] - 100
+        h_sb8 = _find_party_mon(r_sb8, 0, 0)["curHp"] - 100
+        dmg_sb6 = 300 - _find_party_mon(r_sb6, 1, 0)["curHp"]
+        dmg_sb8 = 300 - _find_party_mon(r_sb8, 1, 0)["curHp"]
+        r_ab2 = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_ITEMS}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SURF"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 80, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_ABSORB_BULB"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_ab1 = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SURF"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 80, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_ABSORB_BULB"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_bg = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_ITEMS}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_BERSERK_GENE"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0", "STEPS 0",
+        ])
+        items_ok = (
+            mb_bal > mb_van and mb_bal_r["effectivePower"] == 112 and mb_van_r["effectivePower"] == 110
+            and wg_bal_r["maxDamage"] > wg_van_r["maxDamage"]
+            and pg_bal > pg_van and sd_bal > sd_van
+            and abs(dst_bal / dst_van - 1.30) < 0.05
+            and abs(dss_bal / dss_van - (1.0 / 1.5)) < 0.05
+            and wl_bal == 78 and wl_van == 77
+            and rt_van == 0 and rt_bal == 4 and rt_fly == 4
+            and h_sb6 == dmg_sb6 // 6 and h_sb8 == dmg_sb8 // 8
+            and _find_party_mon(r_ab2, 1, 0)["statStages"][2] == 2
+            and _find_party_mon(r_ab1, 1, 0)["statStages"][2] == 1
+            and _find_party_mon(r_bg, 0, 0)["statStages"][0] == 2
+            and _find_party_mon(r_bg, 0, 0)["item"] == 0
+        )
+        check(
+            "27. Balance Mode 2 (ITEMS): Muscle Band, Punching Glove, Soul Dew, Deep Sea, Wide Lens, Ring Target, Shell Bell, Absorb Bulb, Berserk Gene",
+            items_ok,
+            f"mb=({mb_bal},{mb_van}) pg=({pg_bal},{pg_van}) sd=({sd_bal},{sd_van}) dst=({dst_bal}/{dst_van}) dss=({dss_bal}/{dss_van}) wl=({wl_bal},{wl_van}) rt=({rt_bal},{rt_van}) sb=({h_sb6}/{dmg_sb6},{h_sb8}/{dmg_sb8})",
+        )
+    except Exception as exc:
+        check("27. Balance Mode 2 (ITEMS)", False, str(exc))
+
+    # 28. Balance Mode 3 (MOVES 0x08) & Isolation check (0x40 Vanilla + Champions)
+    try:
+        def _mv_case(atk_sp, move_id, mask, def_t1=None, def_t2=None):
+            t1 = ty["TYPE_NORMAL"] if def_t1 is None else def_t1
+            t2 = t1 if def_t2 is None else def_t2
+            return _run_sim_step(cli_bin, assets_dir, [
+                "FORMAT 0", f"BALANCE_MASK {mask}", "SEED 7",
+                _sim_mon_cmd(0, 0, atk_sp, ab["ABILITY_IMMUNITY"], 0,
+                             (move_id, 0, 0, 0), 50, 200, 200,
+                             (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+                _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                             (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                             (100, 100, 100, 100, 150), t1, t2, t1),
+                "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+                f"CALC_DMG 0 0 1 0 {move_id} {G_NONE}",
+                f"CALC_ACC 0 0 1 0 {move_id}",
+                f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+                f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+                "STEPS 1",
+            ])
+
+        cut_bal = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_CUT"], BM_MOVES, ty["TYPE_WATER"])
+        cut_van = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_CUT"], 0, ty["TYPE_WATER"])
+        rs_bal = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_ROCK_SMASH"], BM_MOVES)
+        rs_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_ROCK_SMASH"], BM_CHAMPIONS)
+        pg_mv_bal = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_POWER_GEM"], BM_MOVES)
+        pg_mv_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_POWER_GEM"], BM_CHAMPIONS)
+        wb_mv_bal = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_WICKED_BLOW"], BM_MOVES)
+        wb_mv_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_WICKED_BLOW"], BM_CHAMPIONS)
+        hp_unown_bal = _mv_case(sp["SPECIES_UNOWN"], mv["MOVE_HIDDEN_POWER"], BM_MOVES)
+        hp_unown_van = _mv_case(sp["SPECIES_UNOWN"], mv["MOVE_HIDDEN_POWER"], BM_CHAMPIONS)
+        slash_ch = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_SLASH"], BM_CHAMPIONS)
+        slash_van = _mv_case(sp["SPECIES_SNORLAX"], mv["MOVE_SLASH"], 0)
+        # Isolation check: 0x40 (Champions ONLY) leaves Balance ITEMS + Passive + Slow Start OFF.
+        r_iso = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_CHAMPIONS}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_REGIGIGAS"], ab["ABILITY_SLOW_START"], it["ITEM_MUSCLE_BAND"],
+                         (mv["MOVE_CUT"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            f"MON_PASSIVE 0 0 {ab['ABILITY_HUGE_POWER']}",
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_WATER"], ty["TYPE_WATER"], ty["TYPE_WATER"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_CUT']} {G_NONE}",
+            "STEPS 4",
+        ])
+        r_iso_0 = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_REGIGIGAS"], ab["ABILITY_SLOW_START"], it["ITEM_MUSCLE_BAND"],
+                         (mv["MOVE_CUT"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 100), ty["TYPE_WATER"], ty["TYPE_WATER"], ty["TYPE_WATER"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_CUT']} {G_NONE}",
+            "STEPS 4",
+        ])
+        b3_ok = (
+            cut_bal["calcDamage"][0]["effectivePower"] == 70
+            and cut_bal["calcDamage"][0]["typeEffX4"] == 8
+            and cut_bal["calcAccuracy"][0] == 100
+            and cut_van["calcDamage"][0]["effectivePower"] == 50
+            and cut_van["calcDamage"][0]["typeEffX4"] == 4
+            and rs_bal["turnOrder"][0]["side"] == 0 and rs_bal["turnOrder"][0]["priority"] == 1
+            and rs_ch["turnOrder"][0]["side"] == 1 and rs_ch["turnOrder"][0]["priority"] == 0
+            and pg_mv_bal["calcDamage"][0]["effectivePower"] == 90 and pg_mv_ch["calcDamage"][0]["effectivePower"] == 80
+            and wb_mv_bal["calcDamage"][0]["effectivePower"] == 70 and wb_mv_ch["calcDamage"][0]["effectivePower"] == 75
+            and hp_unown_bal["calcDamage"][0]["effectivePower"] == 85 and hp_unown_van["calcDamage"][0]["effectivePower"] == 60
+            and slash_ch["calcDamage"][0]["effectivePower"] == 80 and slash_van["calcDamage"][0]["effectivePower"] == 70
+            and r_iso["calcDamage"][0]["expectedDamage"] == r_iso_0["calcDamage"][0]["expectedDamage"]
+            and _find_party_mon(r_iso, 0, 0)["slowStartTurns"] == 1
+        )
+        check(
+            "28. Balance Mode 3 (MOVES), Unown HP 85 BP, Champions slash 80 BP, and 0x40 isolation",
+            b3_ok,
+            f"cut=({cut_bal['calcDamage'][0]['effectivePower']},{cut_bal['calcDamage'][0]['typeEffX4']}) rsPrio=({rs_bal['turnOrder'][0]['priority']},{rs_ch['turnOrder'][0]['priority']}) pg=({pg_mv_bal['calcDamage'][0]['effectivePower']},{pg_mv_ch['calcDamage'][0]['effectivePower']}) wb=({wb_mv_bal['calcDamage'][0]['effectivePower']},{wb_mv_ch['calcDamage'][0]['effectivePower']}) unown=({hp_unown_bal['calcDamage'][0]['effectivePower']},{hp_unown_van['calcDamage'][0]['effectivePower']}) slash=({slash_ch['calcDamage'][0]['effectivePower']},{slash_van['calcDamage'][0]['effectivePower']}) iso=({r_iso['calcDamage'][0]['expectedDamage']},{r_iso_0['calcDamage'][0]['expectedDamage']},ss={_find_party_mon(r_iso, 0, 0)['slowStartTurns']})",
+        )
+    except Exception as exc:
+        check("28. Balance Mode 3 (MOVES) & 0x40 isolation", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 
@@ -5232,7 +6058,7 @@ int main(int argc, char** argv) {{
     pkt[0x010] = 1u; pkt[0x012] = 0xE8u; pkt[0x013] = 0x03u; pkt[0x015] = 0x01u; pkt[0x016] = 0x01u;
     struct PoketopiaAiBattleThinkReq req;
     if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &req)) return 10;
-    const struct PoketopiaAiSpeciesMeta* sm = SimGetSpeciesMeta(&bdb, {SP_GARCHOMP});
+    const struct PoketopiaAiSpeciesMeta* sm = SimGetSpeciesMeta(&bdb, NULL, {SP_GARCHOMP});
     if (!sm) return 11;
     uint16_t expIv0[6];
     ComputeMonStats(sm->baseStats, 50u, 0u, POKE_AIB_EV_BALANCED, POKE_AIB_GIMMICK_SPEED_ZERO, expIv0);

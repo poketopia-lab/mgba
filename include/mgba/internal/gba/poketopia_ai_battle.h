@@ -244,6 +244,50 @@ struct PoketopiaAiSimAbilityIds {
 	uint16_t intimidate;
 	uint16_t contrary;
 	uint16_t simple;
+	/* Suppression, balance, and interaction abilities resolved from abilities_symbols.tsv. */
+	uint16_t moldBreaker;
+	uint16_t turboblaze;
+	uint16_t teravolt;
+	uint16_t neutralizingGas;
+	uint16_t slowStart;
+	uint16_t victoryStar;
+	uint16_t unnerve;
+	uint16_t asOneIceRider;
+	uint16_t asOneShadowRider;
+	uint16_t klutz;
+	uint16_t ripen;
+	uint16_t cloudNine;
+	uint16_t airLock;
+	uint16_t battleArmor;
+	uint16_t shellArmor;
+	uint16_t compoundEyes;
+	uint16_t hustle;
+	uint16_t thickFat;
+	uint16_t waterAbsorb;
+	uint16_t drySkin;
+	uint16_t stormDrain;
+	uint16_t voltAbsorb;
+	uint16_t lightningRod;
+	uint16_t motorDrive;
+	uint16_t sapSipper;
+	uint16_t earthEater;
+	uint16_t wonderGuard;
+	uint16_t disguise;
+	uint16_t superLuck;
+	uint16_t sandVeil;
+	uint16_t snowCloak;
+	/* All 11 Poketopia original custom abilities. */
+	uint16_t customFrostAura;
+	uint16_t customTempestVeil;
+	uint16_t customLunarGuard;
+	uint16_t customChronoStep;
+	uint16_t customIronWill;
+	uint16_t customSolarBloom;
+	uint16_t customArcaneLens;
+	uint16_t customVenomCloak;
+	uint16_t customMysticChorus;
+	uint16_t customFastEater;
+	uint16_t customLastSpark;
 };
 
 /*
@@ -626,6 +670,9 @@ struct PoketopiaSimMon {
 	uint8_t toxicCounter;
 	uint8_t throatChopTurns;
 	uint8_t speedSwapped;
+	uint8_t fastEaterCustap; /* Set when Fast Eater consumes Custap Berry; cleared after acting. */
+	uint8_t gastroAcid;      /* Non-zero when normal and passive abilities are suppressed by Gastro Acid. */
+	uint8_t slowStartTurns;  /* Remaining Slow Start turns (4 under Balance Abilities, 5 vanilla). */
 };
 
 /*
@@ -634,6 +681,8 @@ struct PoketopiaSimMon {
  */
 struct PoketopiaSimState {
 	uint8_t format; /* POKE_AI_FORMAT_SINGLES (0) or POKE_AI_FORMAT_DOUBLES (1) */
+	uint8_t balanceModeMask; /* POKE_AI_BALANCE_MASK_* bitmask (0 = vanilla). */
+	uint8_t magicRoomTurns;  /* Non-zero when Magic Room suppresses held items. */
 	uint16_t turnNumber;
 	uint16_t turnsSimulated;
 	uint8_t weather;
@@ -791,6 +840,22 @@ void PoketopiaSimCalcDamage(
 	uint16_t moveId,
 	uint8_t gimmickReq,
 	struct PoketopiaSimDamageResult* out);
+
+/*
+ * Computes effective move accuracy (0 = never misses, 1..100 = percent hit chance)
+ * for (atkSide, atkFlank) attacking (defSide, defFlank) with moveId, honoring
+ * Balance Modes (MOVES, CHAMPIONS, ABILITIES, ITEMS), dual abilities (Arcane Lens,
+ * Victory Star, Compound Eyes, Hustle, Sand Veil, Snow Cloak), ally Victory Star
+ * in Doubles, Wide Lens, and Zoom Lens. Zero heap allocation; does not mutate st.
+ */
+uint16_t PoketopiaSimCalcAccuracy(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint8_t defSide,
+	uint8_t defFlank,
+	uint16_t moveId);
 
 /*
  * Applies switch-in Primal Reversion, optional entry hazards, and (if still

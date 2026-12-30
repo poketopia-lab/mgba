@@ -307,6 +307,10 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 
 	struct CliCalcDmgReq calcReqs[CLI_MAX_CALC_DMG];
 	size_t calcCount = 0u;
+	struct { uint8_t atkSide, atkFlank, defSide, defFlank; uint16_t moveId; } accReqs[CLI_MAX_CALC_DMG];
+	size_t accCount = 0u;
+	struct { uint8_t side, flank; bool applyHazards; } switchInReqs[8];
+	size_t switchInCount = 0u;
 	size_t curActStep = 0u;
 	uint32_t stepsToRun = 1u;
 	uint32_t rng = 1u;
@@ -323,6 +327,10 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 
 		if (sscanf(line, "FORMAT %u", &u[0]) == 1) {
 			st.format = (uint8_t) u[0];
+		} else if (sscanf(line, "BALANCE_MASK %u", &u[0]) == 1) {
+			st.balanceModeMask = (uint8_t) (u[0] & 0xFFu);
+		} else if (sscanf(line, "MAGIC_ROOM %u", &u[0]) == 1) {
+			st.magicRoomTurns = (uint8_t) u[0];
 		} else if (sscanf(line, "SEED %u", &u[0]) == 1) {
 			rng = (uint32_t) u[0];
 		} else if (sscanf(line, "STEPS %u", &u[0]) == 1) {
@@ -404,6 +412,44 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
 				st.party[u[0]][u[1]].speedSwapped = (uint8_t) u[2];
 			}
+		} else if (strncmp(line, "MON_PASSIVE ", 12) == 0
+				&& sscanf(line + 12, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				st.party[u[0]][u[1]].passiveAbility = (uint16_t) u[2];
+			}
+		} else if (strncmp(line, "MON_SLOW_START ", 15) == 0
+				&& sscanf(line + 15, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				st.party[u[0]][u[1]].slowStartTurns = (uint8_t) u[2];
+			}
+		} else if (strncmp(line, "MON_GASTRO_ACID ", 16) == 0
+				&& sscanf(line + 16, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				st.party[u[0]][u[1]].gastroAcid = (uint8_t) (u[2] ? 1u : 0u);
+			}
+		} else if (strncmp(line, "MON_CUSTAP ", 11) == 0
+				&& sscanf(line + 11, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (u[0] < 2u && u[1] < POKE_AIB_MAX_PARTY) {
+				st.party[u[0]][u[1]].fastEaterCustap = (uint8_t) (u[2] ? 1u : 0u);
+			}
+		} else if (strncmp(line, "SWITCH_IN ", 10) == 0
+				&& sscanf(line + 10, "%u %u %u", &u[0], &u[1], &u[2]) == 3) {
+			if (switchInCount < 8u) {
+				switchInReqs[switchInCount].side = (uint8_t) u[0];
+				switchInReqs[switchInCount].flank = (uint8_t) u[1];
+				switchInReqs[switchInCount].applyHazards = (u[2] != 0u);
+				switchInCount++;
+			}
+		} else if (strncmp(line, "CALC_ACC ", 9) == 0
+				&& sscanf(line + 9, "%u %u %u %u %u", &u[0], &u[1], &u[2], &u[3], &u[4]) == 5) {
+			if (accCount < CLI_MAX_CALC_DMG) {
+				accReqs[accCount].atkSide = (uint8_t) u[0];
+				accReqs[accCount].atkFlank = (uint8_t) u[1];
+				accReqs[accCount].defSide = (uint8_t) u[2];
+				accReqs[accCount].defFlank = (uint8_t) u[3];
+				accReqs[accCount].moveId = (uint16_t) u[4];
+				accCount++;
+			}
 		} else if (strncmp(line, "MON ", 4) == 0) {
 			int n = sscanf(line + 4,
 				"%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
@@ -470,7 +516,13 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 		}
 	}
 
-	/* Evaluate CALC_DMG requests on pre-step state so scenarios preview before mutating. */
+	/* Apply explicit pre-turn switch-in events before CALC_DMG / CALC_ACC / steps. */
+	for (size_t k = 0; k < switchInCount; ++k) {
+		PoketopiaSimApplySwitchIn(bdb, &st,
+			switchInReqs[k].side, switchInReqs[k].flank, switchInReqs[k].applyHazards);
+	}
+
+	/* Evaluate CALC_DMG and CALC_ACC requests on pre-step state so scenarios preview before mutating. */
 	struct PoketopiaSimDamageResult calcOut[CLI_MAX_CALC_DMG];
 	for (size_t k = 0; k < calcCount; ++k) {
 		PoketopiaSimCalcDamage(
@@ -479,6 +531,14 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 			calcReqs[k].defSide, calcReqs[k].defFlank,
 			calcReqs[k].moveId, calcReqs[k].gimmickReq,
 			&calcOut[k]);
+	}
+	uint16_t accOut[CLI_MAX_CALC_DMG];
+	for (size_t k = 0; k < accCount; ++k) {
+		accOut[k] = PoketopiaSimCalcAccuracy(
+			bdb, &st,
+			accReqs[k].atkSide, accReqs[k].atkFlank,
+			accReqs[k].defSide, accReqs[k].defFlank,
+			accReqs[k].moveId);
 	}
 
 	struct PoketopiaSimStepTrace traces[CLI_MAX_SIM_STEPS];
@@ -494,8 +554,8 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 	const struct PoketopiaSimStepTrace* lastTrace = (stepsToRun > 0u) ? &traces[stepsToRun - 1u] : &traces[0];
 	printf("{\n");
 	printf("  \"ok\": %s,\n", ok ? "true" : "false");
-	printf("  \"format\": %u, \"turnNumber\": %u, \"turnsSimulated\": %u,\n",
-		st.format, st.turnNumber, st.turnsSimulated);
+	printf("  \"format\": %u, \"balanceModeMask\": %u, \"turnNumber\": %u, \"turnsSimulated\": %u,\n",
+		st.format, st.balanceModeMask, st.turnNumber, st.turnsSimulated);
 	printf("  \"weather\": %u, \"weatherTurns\": %u, \"terrain\": %u, \"terrainTurns\": %u, \"trickRoomTurns\": %u,\n",
 		st.weather, st.weatherTurns, st.terrain, st.terrainTurns, st.trickRoomTurns);
 	printf("  \"gimmickUsedMask\": [%u, %u],\n", st.gimmickUsedMask[0], st.gimmickUsedMask[1]);
@@ -512,6 +572,12 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 			k > 0u ? ", " : "",
 			c->minDamage, c->expectedDamage, c->maxDamage,
 			c->typeEffX4, c->protectScale256, c->effectivePower, c->isCrit, c->hits);
+	}
+	printf("],\n");
+
+	printf("  \"calcAccuracy\": [");
+	for (size_t k = 0; k < accCount; ++k) {
+		printf("%s%u", k > 0u ? ", " : "", accOut[k]);
 	}
 	printf("],\n");
 
@@ -534,7 +600,7 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 		for (uint8_t idx = 0; idx < POKE_AIB_MAX_PARTY; ++idx) {
 			const struct PoketopiaSimMon* m = &st.party[s][idx];
 			if (m->species == 0u) continue;
-			printf("%s{\"slot\": %u, \"species\": %u, \"baseSpecies\": %u, \"ability\": %u, \"item\": %u, "
+			printf("%s{\"slot\": %u, \"species\": %u, \"baseSpecies\": %u, \"ability\": %u, \"passiveAbility\": %u, \"item\": %u, "
 				"\"type1\": %u, \"type2\": %u, \"baseType1\": %u, \"baseType2\": %u, "
 				"\"curHp\": %u, \"maxHp\": %u, \"baseMaxHp\": %u, "
 				"\"stats\": [%u, %u, %u, %u, %u], "
@@ -542,9 +608,10 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 				"\"status1\": %u, \"teraType\": %u, \"activeGimmick\": %u, "
 				"\"dynamaxTurns\": %u, \"dynamaxLevel\": %u, \"turnsOnField\": %u, "
 				"\"flinched\": %u, \"protectedMove\": %u, \"fainted\": %s, "
-				"\"hasUsedGimmick\": %u, \"choicedMove\": %u, \"substituteHp\": %u}",
+				"\"hasUsedGimmick\": %u, \"choicedMove\": %u, \"substituteHp\": %u, "
+				"\"fastEaterCustap\": %u, \"slowStartTurns\": %u, \"gastroAcid\": %u}",
 				first ? "" : ", ",
-				idx, m->species, m->baseSpecies, m->ability, m->item,
+				idx, m->species, m->baseSpecies, m->ability, m->passiveAbility, m->item,
 				m->type1, m->type2, m->baseType1, m->baseType2,
 				m->curHp, m->maxHp, m->baseMaxHp,
 				m->stats[0], m->stats[1], m->stats[2], m->stats[3], m->stats[4],
@@ -553,7 +620,8 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 				m->status1, m->teraType, m->activeGimmick,
 				m->dynamaxTurns, m->dynamaxLevel, m->turnsOnField,
 				m->flinched, m->protectedMove, m->fainted ? "true" : "false",
-				m->hasUsedGimmick, m->choicedMove, m->substituteHp);
+				m->hasUsedGimmick, m->choicedMove, m->substituteHp,
+				m->fastEaterCustap, m->slowStartTurns, m->gastroAcid);
 			first = false;
 		}
 		printf("]%s\n", (s == 0u) ? "," : "");
