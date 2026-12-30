@@ -1212,6 +1212,62 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertIn("レジェンドプレート", judgment_desc)
         self.assertLessEqual(len(judgment_desc.encode("utf-8")), mdg.MAX_NOTE_BULLET_BYTES)
 
+    def test_parse_field_str_handles_compound_string_size_limit(self):
+        tm_block = (
+            '.name = ((sizeof(__STR__("TM01")) <= (20)) ? __STR__("TM01") '
+            ': (const u8 [1]) __STR__("TM01")),'
+        )
+        self.assertEqual(ba.parse_field_str(tm_block, "name"), "TM01")
+        self.assertEqual(ba.translate_item_ja("ITEM_TM_FOCUS_PUNCH", "TM01", {}), "わざマシン01")
+        self.assertEqual(ba.translate_item_ja("ITEM_HM_CUT", "HM01", {}), "ひでんマシン01")
+        self.assertEqual(
+            ba.translate_item_ja("ITEM_BERSERK_GENE", "Berserk Gene", {}),
+            "はかいのいでんし",
+        )
+        self.assertEqual(
+            ba.translate_item_ja("ITEM_OMNI_RING", "Omni Ring", {}),
+            "オムニリング",
+        )
+
+    def test_generated_names_items_and_items_detail_coverage(self):
+        import re
+
+        assets_dir = Path(__file__).resolve().parents[2] / "build" / "poketopia_assets"
+        names_path = assets_dir / "names_items.tsv"
+        detail_path = assets_dir / "items_detail.tsv"
+        if not names_path.is_file() or not detail_path.is_file():
+            self.skipTest("built poketopia_assets TSVs not present")
+
+        names = {}
+        for line in names_path.read_text(encoding="utf-8").splitlines():
+            if "\t" not in line:
+                continue
+            iid_s, label = line.split("\t", 1)
+            names[int(iid_s)] = label
+            self.assertFalse(label.startswith("ITEM_"), f"untranslated enum name: {line}")
+            self.assertIsNone(re.search(r"[A-Za-z]{2,}", label), f"untranslated English item: {line}")
+
+        self.assertEqual(names.get(798), "はかいのいでんし")
+        self.assertEqual(names.get(581), "ナゾのみ")
+        self.assertEqual(names.get(582), "わざマシン01")
+
+        details = {}
+        bal_count = 0
+        for line in detail_path.read_text(encoding="utf-8").splitlines():
+            cols = line.split("\t")
+            self.assertEqual(len(cols), 4, f"items_detail.tsv row must have 4 columns: {line}")
+            iid = int(cols[0])
+            self.assertTrue(cols[1].strip(), f"empty vanilla description for item {iid}")
+            if cols[2].strip():
+                self.assertTrue(cols[3].strip(), f"missing balance diff for item {iid}")
+                bal_count += 1
+            details[iid] = cols
+
+        self.assertGreaterEqual(len(details), 353)
+        self.assertEqual(bal_count, 33)
+        self.assertIn("こんらん", details[798][1])
+        self.assertIn("2〜5ターン", details[798][2])
+
 
 if __name__ == "__main__":
     unittest.main()
