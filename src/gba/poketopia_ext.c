@@ -13,6 +13,7 @@
  */
 #include <mgba/internal/gba/poketopia_ext.h>
 #include <mgba/internal/gba/poketopia_ai_select.h>
+#include <mgba/internal/gba/poketopia_ai_battle.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/memory.h>
 
@@ -21,6 +22,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+
+#ifdef USE_PTHREADS
+#include <pthread.h>
+#endif
 
 #if defined(__linux__)
 #include <dirent.h>
@@ -2850,8 +2855,8 @@ static bool SnapshotColosseumPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 
 /*
  * Snapshots and validates a 464-byte HPT8 v1 Battle Command UI packet from GBA
- * EWRAM, including balanceModeMask (0x16C), actingPassiveAbility (0x16E), and
- * battlerPassiveAbilities[4] (0x170).
+ * EWRAM, including balanceModeMask (0x16C), actingPassiveAbility (0x16E),
+ * battlerPassiveAbilities[4] (0x170), and player timer snapshot (0x178..0x17C).
  *
  * Params:
  *   gba - Active GBA core providing EWRAM backing memory.
@@ -3021,6 +3026,9 @@ static bool SnapshotBattleUiPacketFromEwram(struct GBA* gba, struct GBAPoketopia
 	for (unsigned i = 0; i < 4u; ++i) {
 		pkt->battlerPassiveAbilities[i] = ReadLE16(raw + 0x170u + i * 2u);
 	}
+	pkt->timerTurnTenths = ReadLE16(raw + 0x178u);
+	pkt->timerTotalSeconds = ReadLE16(raw + 0x17Au);
+	pkt->timerFlags = raw[0x17Cu];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -4035,6 +4043,7 @@ static const char* PlayLogScreenName(uint16_t screenId) {
 	case POKE_EXT_CMD_PARTY_PICKER_V1:  return "HPTJ_PARTY_PICKER";
 	case POKE_EXT_CMD_DIAG_EVENT_V1:    return "DIAG_EVENT";
 	case POKE_EXT_CMD_POKEDEX_V1:       return "HPTK_POKEDEX";
+	case POKE_EXT_CMD_AI_BATTLE_V1:     return "HPTL_AI_BATTLE";
 	default:                            return "UNKNOWN";
 	}
 }
@@ -4520,13 +4529,66 @@ static void PlayLogDiagEvent(const struct GBA* gba, struct GBAPoketopiaExt* ext)
 	fflush(f);
 }
 
+static void DestroyAiBattleWorker(struct GBAPoketopiaExt* ext);
+
 void GBAPoketopiaInit(struct GBAPoketopiaExt* ext) {
 	memset(ext, 0, sizeof(*ext));
 	ext->hudAnimAlpha = 1.0f;
+	const char* syncEnv = getenv("POKETOPIA_HEADLESS_SYNC");
+	ext->headlessSyncMode = (syncEnv != NULL && syncEnv[0] == '1' && syncEnv[1] == '\0');
+	const char* wsEnv = getenv("POKETOPIA_AI_WEIGHTS_SINGLES");
+	if (wsEnv && wsEnv[0]) {
+		snprintf(ext->aiBattleWeightsSinglesPath, sizeof(ext->aiBattleWeightsSinglesPath), "%s", wsEnv);
+	}
+	const char* wdEnv = getenv("POKETOPIA_AI_WEIGHTS_DOUBLES");
+	if (wdEnv && wdEnv[0]) {
+		snprintf(ext->aiBattleWeightsDoublesPath, sizeof(ext->aiBattleWeightsDoublesPath), "%s", wdEnv);
+	}
+	static const char* const kProfileEnvVars[2][3] = {
+		{
+			"POKETOPIA_AI_WEIGHTS_SINGLES_PASSIVE",
+			"POKETOPIA_AI_WEIGHTS_SINGLES_BALANCE",
+			"POKETOPIA_AI_WEIGHTS_SINGLES_FULL",
+		},
+		{
+			"POKETOPIA_AI_WEIGHTS_DOUBLES_PASSIVE",
+			"POKETOPIA_AI_WEIGHTS_DOUBLES_BALANCE",
+			"POKETOPIA_AI_WEIGHTS_DOUBLES_FULL",
+		},
+	};
+	for (uint8_t fmt = 0u; fmt < 2u; ++fmt) {
+		for (uint8_t idx = 0u; idx < 3u; ++idx) {
+			const char* envPath = getenv(kProfileEnvVars[fmt][idx]);
+			if (envPath && envPath[0]) {
+				snprintf(ext->aiBattleWeightsOverridePaths[fmt][idx],
+					sizeof(ext->aiBattleWeightsOverridePaths[fmt][idx]), "%s", envPath);
+			}
+		}
+	}
 	PlayLogResetTrackers(ext);
 }
 
+void GBAPoketopiaExtSetHeadlessSyncMode(struct GBAPoketopiaExt* ext, bool enabled) {
+	if (!ext) {
+		return;
+	}
+	ext->headlessSyncMode = enabled;
+}
+
+void GBAPoketopiaExtResetBattleTelemetry(struct GBAPoketopiaExt* ext) {
+	if (!ext) {
+		return;
+	}
+	memset(&ext->aiBattleTelemetry, 0, sizeof(ext->aiBattleTelemetry));
+}
+
 void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
+	/* Stop and join any in-flight HPTL worker before wiping emulator state; keep headlessSyncMode and cached DB/weight paths. */
+	DestroyAiBattleWorker(ext);
+	GBAPoketopiaExtResetBattleTelemetry(ext);
+	if (ext->aiBattleSession) {
+		memset(ext->aiBattleSession, 0, sizeof(*ext->aiBattleSession));
+	}
 	if (ext->playLogFile) {
 		FILE* f = (FILE*) ext->playLogFile;
 		char ts[32];
@@ -4592,7 +4654,19 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 }
 
 void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext) {
+	DestroyAiBattleWorker(ext);
 	PlayLogClose(ext);
+	if (ext->aiBattleSession) {
+		free(ext->aiBattleSession);
+		ext->aiBattleSession = NULL;
+	}
+	if (ext->aiBattleDb) {
+		/* Must run before PoketopiaAiDbDeinit(ext->aiSelectDb) because aiBattleDb->baseDb borrows it. */
+		PoketopiaAiBattleDbDeinit(ext->aiBattleDb);
+		free(ext->aiBattleDb);
+		ext->aiBattleDb = NULL;
+	}
+	ext->aiBattleDbChecked = false;
 	if (ext->aiSelectDb) {
 		PoketopiaAiDbDeinit(ext->aiSelectDb);
 		free(ext->aiSelectDb);
@@ -4776,6 +4850,9 @@ static bool SnapshotPartyUiPacketFromEwram(struct GBA* gba, struct GBAPoketopiaE
 	for (unsigned i = 0; i < 6u; ++i) {
 		pkt->partyPassiveAbilities[i] = ReadLE16(raw + 0x15Eu + i * 2u);
 	}
+	pkt->timerTurnTenths = ReadLE16(raw + 0x16Au);
+	pkt->timerTotalSeconds = ReadLE16(raw + 0x16Cu);
+	pkt->timerFlags = raw[0x16Eu];
 
 	ext->validPacketsReceived++;
 	return true;
@@ -4926,6 +5003,788 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 	ext->validPacketsReceived++;
 	PlayLogAiSelectRpc(gba, ext, true, raw);
 	return true;
+}
+
+/* Result snapshot produced by either sync execution or the async HPTL worker thread. */
+struct PoketopiaAiBattleJobState {
+	uint64_t generation;
+	uint32_t sequence;
+	uint8_t outStatus;
+	struct PoketopiaAiBattleDecision outDecisions[2];
+	int32_t outBestScore;
+	uint32_t outNodesEvaluated;
+	uint16_t outElapsedMs;
+	uint8_t outSearchDepth;
+	uint8_t outFallbackUsed;
+	uint8_t outResultReserved[20];
+};
+
+/* Lock PoketopiaAiBattleDecideFromPacket byte decoder to PoketopiaAiBattlePacket wire ABI. */
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.turnNumber) == 0x010u, "HPTL think.turnNumber offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.timeBudgetMs) == 0x012u, "HPTL think.timeBudgetMs offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.promptType) == 0x014u, "HPTL think.promptType offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.activeMask) == 0x015u, "HPTL think.activeMask offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.slotOrderNeeded) == 0x016u, "HPTL think.slotOrderNeeded offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.weather) == 0x017u, "HPTL think.weather offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.terrain) == 0x019u, "HPTL think.terrain offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.sideScreens) == 0x01Du, "HPTL think.sideScreens offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.sideHazards) == 0x025u, "HPTL think.sideHazards offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.active) == 0x028u, "HPTL think.active offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.oppPartyFaintedMask) == 0x0E8u, "HPTL think.oppPartyFaintedMask offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.oppGimmickUsedMask) == 0x0EAu, "HPTL think.oppGimmickUsedMask offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.selfGimmickUsedMask) == 0x0EBu, "HPTL think.selfGimmickUsedMask offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.selfPartyAliveMask) == 0x0ECu, "HPTL think.selfPartyAliveMask offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.selfSwitchForbiddenMask) == 0x0EDu, "HPTL think.selfSwitchForbiddenMask offset");
+static_assert(offsetof(struct PoketopiaAiBattlePacket, payload.think.forcedSwitchSlotMask) == 0x0EEu, "HPTL think.forcedSwitchSlotMask offset");
+
+static struct PoketopiaAiBattleDatabase* EnsureAiBattleDb(struct GBAPoketopiaExt* ext) {
+	if (!ext) {
+		return NULL;
+	}
+	if (ext->aiBattleDbChecked) {
+		return ext->aiBattleDb;
+	}
+
+	char assetsDir[512];
+	ResolveAssetsDir(assetsDir, sizeof(assetsDir));
+	if (!assetsDir[0]) {
+		/* Leave aiBattleDbChecked false so late asset configuration can succeed cleanly. */
+		return NULL;
+	}
+	struct PoketopiaAiDatabase* baseDb = EnsureAiSelectDb(ext);
+	if (!baseDb || !baseDb->loaded) {
+		return NULL;
+	}
+	ext->aiBattleDbChecked = true;
+
+	struct PoketopiaAiBattleDatabase* bdb = calloc(1, sizeof(*bdb));
+	if (!bdb) {
+		return NULL;
+	}
+	if (!PoketopiaAiBattleDbInit(bdb, baseDb, assetsDir)) {
+		PoketopiaAiBattleDbDeinit(bdb);
+		free(bdb);
+		return NULL;
+	}
+	if (ext->aiBattleWeightsSinglesPath[0]) {
+		struct PoketopiaAiBattleWeights tmp;
+		if (PoketopiaAiBattleLoadWeightsTsv(&tmp, ext->aiBattleWeightsSinglesPath)) {
+			bdb->weightsSingles = tmp;
+			bdb->weightsProfiles[0][POKE_AIB_PROFILE_VANILLA] = tmp;
+			bdb->profileLoadedMask[0] |= (uint8_t) (1u << POKE_AIB_PROFILE_VANILLA);
+		} else {
+			fprintf(stderr, "[poketopia_ext] warning: failed to load singles weights TSV '%s'; using defaults\n",
+				ext->aiBattleWeightsSinglesPath);
+		}
+	}
+	if (ext->aiBattleWeightsDoublesPath[0]) {
+		struct PoketopiaAiBattleWeights tmp;
+		if (PoketopiaAiBattleLoadWeightsTsv(&tmp, ext->aiBattleWeightsDoublesPath)) {
+			bdb->weightsDoubles = tmp;
+			bdb->weightsProfiles[1][POKE_AIB_PROFILE_VANILLA] = tmp;
+			bdb->profileLoadedMask[1] |= (uint8_t) (1u << POKE_AIB_PROFILE_VANILLA);
+		} else {
+			fprintf(stderr, "[poketopia_ext] warning: failed to load doubles weights TSV '%s'; using defaults\n",
+				ext->aiBattleWeightsDoublesPath);
+		}
+	}
+	static_assert(POKE_AIB_PROFILE_COUNT == 4u, "aiBattleWeightsOverridePaths expects 4 weight profiles");
+	for (uint8_t fmt = 0u; fmt < 2u; ++fmt) {
+		for (uint8_t p = 1u; p < POKE_AIB_PROFILE_COUNT; ++p) {
+			const char* overridePath = ext->aiBattleWeightsOverridePaths[fmt][p - 1u];
+			if (!overridePath[0]) {
+				continue;
+			}
+			struct PoketopiaAiBattleWeights tmp;
+			if (PoketopiaAiBattleLoadWeightsTsv(&tmp, overridePath)) {
+				bdb->weightsProfiles[fmt][p] = tmp;
+				bdb->profileLoadedMask[fmt] |= (uint8_t) (1u << p);
+			} else {
+				fprintf(stderr,
+					"[poketopia_ext] warning: failed to load profile %u weights TSV '%s'; ignoring override\n",
+					(unsigned) p, overridePath);
+			}
+		}
+	}
+	ext->aiBattleDb = bdb;
+	return bdb;
+}
+
+static struct PoketopiaAiBattleSession* EnsureAiBattleSession(struct GBAPoketopiaExt* ext) {
+	if (!ext) {
+		return NULL;
+	}
+	if (!ext->aiBattleSession) {
+		ext->aiBattleSession = calloc(1, sizeof(*ext->aiBattleSession));
+	}
+	return ext->aiBattleSession;
+}
+
+static void CancelAndWaitAiBattleWorker(struct PoketopiaAiBattleWorker* w);
+
+bool GBAPoketopiaExtReloadBattleWeightsProfile(
+	struct GBAPoketopiaExt* ext,
+	uint8_t profile,
+	const char* singlesPath,
+	const char* doublesPath) {
+	if (!ext || profile >= POKE_AIB_PROFILE_COUNT) {
+		return false;
+	}
+	struct PoketopiaAiBattleWeights nextS;
+	struct PoketopiaAiBattleWeights nextD;
+	memset(&nextS, 0, sizeof(nextS));
+	memset(&nextD, 0, sizeof(nextD));
+	if (singlesPath && !PoketopiaAiBattleLoadWeightsTsv(&nextS, singlesPath)) {
+		return false;
+	}
+	if (doublesPath && !PoketopiaAiBattleLoadWeightsTsv(&nextD, doublesPath)) {
+		return false;
+	}
+	/* Stop any running solver before swapping weight tables or recorded paths. */
+	CancelAndWaitAiBattleWorker(ext->aiBattleWorker);
+	if (singlesPath) {
+		if (profile == POKE_AIB_PROFILE_VANILLA) {
+			snprintf(ext->aiBattleWeightsSinglesPath, sizeof(ext->aiBattleWeightsSinglesPath), "%s", singlesPath);
+		} else {
+			snprintf(ext->aiBattleWeightsOverridePaths[0][profile - 1u],
+				sizeof(ext->aiBattleWeightsOverridePaths[0][profile - 1u]), "%s", singlesPath);
+		}
+		if (ext->aiBattleDb) {
+			ext->aiBattleDb->weightsProfiles[0][profile] = nextS;
+			ext->aiBattleDb->profileLoadedMask[0] |= (uint8_t) (1u << profile);
+			if (profile == POKE_AIB_PROFILE_VANILLA) {
+				ext->aiBattleDb->weightsSingles = nextS;
+			}
+		}
+	}
+	if (doublesPath) {
+		if (profile == POKE_AIB_PROFILE_VANILLA) {
+			snprintf(ext->aiBattleWeightsDoublesPath, sizeof(ext->aiBattleWeightsDoublesPath), "%s", doublesPath);
+		} else {
+			snprintf(ext->aiBattleWeightsOverridePaths[1][profile - 1u],
+				sizeof(ext->aiBattleWeightsOverridePaths[1][profile - 1u]), "%s", doublesPath);
+		}
+		if (ext->aiBattleDb) {
+			ext->aiBattleDb->weightsProfiles[1][profile] = nextD;
+			ext->aiBattleDb->profileLoadedMask[1] |= (uint8_t) (1u << profile);
+			if (profile == POKE_AIB_PROFILE_VANILLA) {
+				ext->aiBattleDb->weightsDoubles = nextD;
+			}
+		}
+	}
+	return true;
+}
+
+bool GBAPoketopiaExtReloadBattleWeights(
+	struct GBAPoketopiaExt* ext,
+	const char* singlesPath,
+	const char* doublesPath) {
+	return GBAPoketopiaExtReloadBattleWeightsProfile(
+		ext, POKE_AIB_PROFILE_VANILLA, singlesPath, doublesPath);
+}
+
+/*
+ * Persistent HPTL host context and lazy background worker.
+ *
+ * Thread ownership:
+ * - Emulation thread exclusively calls HandlePokeExtAiBattle, Reset, and Deinit.
+ * - Background worker thread (created lazily on first async THINK_START when
+ *   USE_PTHREADS is enabled) executes AiBattleWorkerMain.
+ * - Fields marked [mu] are protected by mu; session and think packet snapshots
+ *   are copied by value under mu so the solver never races with subsequent packets.
+ * - activeGeneration prevents a cancelled/stale job from overwriting a newer job.
+ */
+struct PoketopiaAiBattleWorker {
+	bool hasInit;
+	uint32_t battleSeed;
+	const struct PoketopiaAiBattleDatabase* bdb; /* Immutable while worker runs */
+
+#ifdef USE_PTHREADS
+	pthread_t thread;
+	bool threadStarted;
+	pthread_mutex_t mu;
+	pthread_cond_t cv;
+	pthread_cond_t cvDone;
+#endif
+	bool shutdown;                               /* [mu] worker loop termination signal */
+	bool jobPending;                             /* [mu] pending snapshot waiting for worker pickup */
+	bool jobRunning;                             /* [mu] worker is actively executing a job */
+	bool jobDone;                                /* [mu] result matches activeGeneration */
+	volatile bool cancelRequested;               /* [mu/atomic] cooperative cancel flag polled by search */
+	uint64_t activeGeneration;                   /* [mu] bumped on cancel/new job/reset */
+	uint64_t pendingGeneration;                  /* [mu] generation assigned to queued job */
+	uint32_t pendingSequence;                    /* [mu] RPC sequence of queued THINK_START */
+	const struct PoketopiaAiBattleDatabase* pendingBdb; /* [mu] immutable DB pointer for queued job */
+	struct PoketopiaAiBattleSession pendingSession; /* [mu] value snapshot of belief session */
+	uint8_t pendingThinkRaw[400];                /* [mu] job copy of think payload */
+	struct PoketopiaAiBattleJobState result;     /* [mu] completed result for activeGeneration */
+};
+
+static void ZeroAiBattleResultInEwram(uint8_t* raw) {
+	memset(raw + 0x1A0u, 0, 48u);
+}
+
+static void WriteAiBattleResultToEwram(uint8_t* raw, const struct PoketopiaAiBattleJobState* res) {
+	raw[0x00Eu] = res->outStatus;
+	for (uint32_t i = 0; i < 2u; ++i) {
+		uint8_t* dst = raw + 0x1A0u + i * 8u;
+		dst[0] = res->outDecisions[i].actionType;
+		dst[1] = res->outDecisions[i].moveSlot;
+		dst[2] = res->outDecisions[i].targetBattler;
+		dst[3] = res->outDecisions[i].switchPartySlot;
+		dst[4] = res->outDecisions[i].gimmickFlags;
+		dst[5] = res->outDecisions[i].reasonCode;
+		dst[6] = res->outDecisions[i].confidence;
+		dst[7] = res->outDecisions[i].pad;
+	}
+	WriteLE32(raw + 0x1B0u, (uint32_t) res->outBestScore);
+	WriteLE32(raw + 0x1B4u, res->outNodesEvaluated);
+	WriteLE16(raw + 0x1B8u, res->outElapsedMs);
+	raw[0x1BAu] = res->outSearchDepth;
+	raw[0x1BBu] = res->outFallbackUsed;
+	memcpy(raw + 0x1BCu, res->outResultReserved, sizeof(res->outResultReserved));
+}
+
+static void DecodeInitPayload(const uint8_t initRaw[400], struct PoketopiaAiBattleInitReq* req) {
+	memset(req, 0, sizeof(*req));
+	req->battleSeed = ReadLE32(initRaw + 0x000u);
+	req->format = initRaw[0x004u];
+	req->selfCount = initRaw[0x005u];
+	req->oppCount = initRaw[0x006u];
+	req->actingSide = initRaw[0x007u];
+	req->balanceModeMask = initRaw[0x008u];
+	req->allowedGimmickMask = initRaw[0x009u];
+	req->poolId = ReadLE16(initRaw + 0x00Eu);
+	for (uint8_t i = 0u; i < POKE_AIB_MAX_PARTY; ++i) {
+		req->oppSpecies[i] = ReadLE16(initRaw + 0x010u + (i * 2u));
+		req->oppLevel[i] = initRaw[0x01Cu + i];
+		req->oppType1[i] = initRaw[0x022u + i];
+		req->oppType2[i] = initRaw[0x028u + i];
+		req->oppRevealPolicy[i] = initRaw[0x02Eu + i];
+		req->oppPublicPassive[i] = ReadLE16(initRaw + 0x034u + (i * 2u));
+	}
+}
+
+static void DecodeAndApplySelfSync(const uint8_t selfRaw[400], struct PoketopiaAiBattleSession* sess) {
+	uint8_t slotOffset = selfRaw[0x000u];
+	uint8_t monCount = selfRaw[0x001u];
+	if (monCount > POKE_AIB_MAX_PARTY) {
+		monCount = POKE_AIB_MAX_PARTY;
+	}
+	struct PoketopiaAiBattleSelfSlot slots[POKE_AIB_MAX_PARTY];
+	memset(slots, 0, sizeof(slots));
+	for (uint8_t i = 0u; i < monCount; ++i) {
+		const uint8_t* mp = selfRaw + 0x004u + (i * sizeof(struct PoketopiaAiBattleSelfMon));
+		slots[i].species = ReadLE16(mp + 0x00u);
+		slots[i].item = ReadLE16(mp + 0x02u);
+		slots[i].ability = ReadLE16(mp + 0x04u);
+		slots[i].passiveAbility = ReadLE16(mp + 0x06u);
+		for (uint8_t m = 0u; m < POKE_AIB_MAX_MOVES; ++m) {
+			slots[i].moves[m] = ReadLE16(mp + 0x08u + (m * 2u));
+		}
+		slots[i].status1 = ReadLE32(mp + 0x10u);
+		slots[i].curHp = ReadLE16(mp + 0x14u);
+		slots[i].maxHp = ReadLE16(mp + 0x16u);
+		for (uint8_t s = 0u; s < 5u; ++s) {
+			slots[i].stats[s] = ReadLE16(mp + 0x18u + (s * 2u));
+		}
+		for (uint8_t m = 0u; m < POKE_AIB_MAX_MOVES; ++m) {
+			slots[i].pp[m] = mp[0x22u + m];
+		}
+		slots[i].level = mp[0x26u];
+		slots[i].teraType = mp[0x27u];
+		slots[i].nature = mp[0x28u];
+		slots[i].gimmickFlags = mp[0x29u];
+		slots[i].evPreset = mp[0x2Au];
+	}
+	PoketopiaAiBattleSessionSyncSelf(sess, slotOffset, monCount, slots);
+}
+
+static void DecodeAndApplyObserve(const uint8_t obsRaw[400], struct PoketopiaAiBattleSession* sess) {
+	uint8_t evCount = obsRaw[0x000u];
+	if (evCount > 24u) {
+		evCount = 24u;
+	}
+	for (uint8_t i = 0u; i < evCount; ++i) {
+		const uint8_t* ep = obsRaw + 0x004u + (i * sizeof(struct PoketopiaAiBattleEvent));
+		struct PoketopiaAiBattleObsEvent ev;
+		ev.eventSeq = ReadLE32(ep + 0x00u);
+		ev.eventType = ep[0x04u];
+		ev.battler = ep[0x05u];
+		ev.partySlot = ep[0x06u];
+		ev.flags = ep[0x07u];
+		ev.arg0 = ReadLE16(ep + 0x08u);
+		ev.arg1 = ReadLE16(ep + 0x0Au);
+		ev.arg2 = ReadLE16(ep + 0x0Cu);
+		ev.arg3 = ReadLE16(ep + 0x0Eu);
+		PoketopiaAiBattleSessionObserve(sess, &ev);
+	}
+}
+
+/*
+ * Executes the live Expectiminimax+PIMC solver against a snapshot of the belief
+ * session and 400-byte think payload, polling cancelRequested promptly.
+ */
+static void ExecuteAiBattleThink(
+	uint64_t generation,
+	uint32_t sequence,
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiBattleSession* sessSnap,
+	const uint8_t thinkRaw[400],
+	const volatile bool* cancelRequested,
+	struct PoketopiaAiBattleJobState* outRes) {
+	memset(outRes, 0, sizeof(*outRes));
+	outRes->generation = generation;
+	outRes->sequence = sequence;
+
+	if (!bdb || !sessSnap) {
+		outRes->outStatus = POKE_AIB_STATUS_ERR_NO_DB;
+		return;
+	}
+
+	struct PoketopiaAiBattlePacket pkt;
+	memset(&pkt, 0, sizeof(pkt));
+	memcpy(pkt.payload.raw, thinkRaw, sizeof(pkt.payload.raw));
+
+	struct PoketopiaAiBattleThinkResult sr;
+	bool ok = PoketopiaAiBattleDecideFromPacket(bdb, sessSnap, &pkt, cancelRequested, &sr);
+	if (!ok || !sr.ok) {
+		outRes->outStatus = POKE_AIB_STATUS_ERR_INVALID;
+		outRes->outFallbackUsed = 1u;
+		return;
+	}
+	outRes->outStatus = sr.timedOut ? POKE_AIB_STATUS_TIMEOUT_BEST : POKE_AIB_STATUS_OK;
+	for (uint32_t i = 0u; i < 2u; ++i) {
+		outRes->outDecisions[i].actionType = sr.decisions[i].actionType;
+		outRes->outDecisions[i].moveSlot = sr.decisions[i].moveSlot;
+		outRes->outDecisions[i].targetBattler = sr.decisions[i].targetBattler;
+		outRes->outDecisions[i].switchPartySlot = sr.decisions[i].switchPartySlot;
+		outRes->outDecisions[i].gimmickFlags = sr.decisions[i].gimmickFlags;
+		outRes->outDecisions[i].reasonCode = sr.decisions[i].reasonCode;
+		outRes->outDecisions[i].confidence = sr.decisions[i].confidence;
+		outRes->outDecisions[i].pad = 0u;
+	}
+	outRes->outBestScore = sr.bestScore;
+	outRes->outNodesEvaluated = sr.nodesEvaluated;
+	outRes->outElapsedMs = sr.elapsedMs;
+	outRes->outSearchDepth = sr.searchDepth;
+	outRes->outFallbackUsed = sr.fallbackUsed ? 1u : 0u;
+}
+
+#ifdef USE_PTHREADS
+static void* AiBattleWorkerMain(void* arg) {
+	struct PoketopiaAiBattleWorker* w = (struct PoketopiaAiBattleWorker*) arg;
+	for (;;) {
+		uint64_t gen;
+		uint32_t seq;
+		const struct PoketopiaAiBattleDatabase* bdb;
+		struct PoketopiaAiBattleSession sessSnap;
+		uint8_t thinkSnap[400];
+
+		pthread_mutex_lock(&w->mu);
+		while (!w->shutdown && !w->jobPending) {
+			pthread_cond_wait(&w->cv, &w->mu);
+		}
+		if (w->shutdown) {
+			pthread_mutex_unlock(&w->mu);
+			break;
+		}
+		gen = w->pendingGeneration;
+		seq = w->pendingSequence;
+		bdb = w->pendingBdb;
+		sessSnap = w->pendingSession;
+		memcpy(thinkSnap, w->pendingThinkRaw, sizeof(thinkSnap));
+		w->jobPending = false;
+		w->jobRunning = true;
+		pthread_mutex_unlock(&w->mu);
+
+		struct PoketopiaAiBattleJobState res;
+		ExecuteAiBattleThink(gen, seq, bdb, &sessSnap, thinkSnap, &w->cancelRequested, &res);
+
+		pthread_mutex_lock(&w->mu);
+		w->jobRunning = false;
+		/* Discard completion if a newer job, state sync, or shutdown superseded gen. */
+		if (gen == w->activeGeneration && !w->shutdown) {
+			w->result = res;
+			w->jobDone = true;
+		}
+		pthread_cond_broadcast(&w->cvDone);
+		pthread_mutex_unlock(&w->mu);
+	}
+	return NULL;
+}
+#endif
+
+static struct PoketopiaAiBattleWorker* EnsureAiBattleWorker(struct GBAPoketopiaExt* ext) {
+	if (ext->aiBattleWorker) {
+		return ext->aiBattleWorker;
+	}
+	struct PoketopiaAiBattleWorker* w = calloc(1, sizeof(*w));
+	if (!w) {
+		return NULL;
+	}
+#ifdef USE_PTHREADS
+	if (pthread_mutex_init(&w->mu, NULL) != 0) {
+		free(w);
+		return NULL;
+	}
+	if (pthread_cond_init(&w->cv, NULL) != 0) {
+		pthread_mutex_destroy(&w->mu);
+		free(w);
+		return NULL;
+	}
+	if (pthread_cond_init(&w->cvDone, NULL) != 0) {
+		pthread_cond_destroy(&w->cv);
+		pthread_mutex_destroy(&w->mu);
+		free(w);
+		return NULL;
+	}
+#endif
+	ext->aiBattleWorker = w;
+	return w;
+}
+
+static void CancelAndWaitAiBattleWorker(struct PoketopiaAiBattleWorker* w) {
+	if (!w) {
+		return;
+	}
+#ifdef USE_PTHREADS
+	pthread_mutex_lock(&w->mu);
+	w->activeGeneration++;
+	w->cancelRequested = true;
+	w->jobPending = false;
+	w->jobDone = false;
+	while (w->jobRunning) {
+		pthread_cond_wait(&w->cvDone, &w->mu);
+	}
+	w->cancelRequested = false;
+	pthread_mutex_unlock(&w->mu);
+#else
+	w->activeGeneration++;
+	w->jobPending = false;
+	w->jobDone = false;
+#endif
+}
+
+static void DestroyAiBattleWorker(struct GBAPoketopiaExt* ext) {
+	if (!ext || !ext->aiBattleWorker) {
+		return;
+	}
+	struct PoketopiaAiBattleWorker* w = ext->aiBattleWorker;
+#ifdef USE_PTHREADS
+	pthread_mutex_lock(&w->mu);
+	w->activeGeneration++;
+	w->shutdown = true;
+	w->cancelRequested = true;
+	w->jobPending = false;
+	w->jobDone = false;
+	pthread_cond_broadcast(&w->cv);
+	pthread_mutex_unlock(&w->mu);
+
+	if (w->threadStarted) {
+		pthread_join(w->thread, NULL);
+		w->threadStarted = false;
+	}
+	pthread_cond_destroy(&w->cvDone);
+	pthread_cond_destroy(&w->cv);
+	pthread_mutex_destroy(&w->mu);
+#endif
+	free(w);
+	ext->aiBattleWorker = NULL;
+}
+
+/*
+ * Records aggregate HPTL think status, latency, timeout/error, and decision
+ * telemetry counters, skipping empty/POKE_SIM_ACT_NONE decision slots.
+ */
+static void RecordAiBattleThinkTelemetry(
+	struct GBAPoketopiaExt* ext,
+	const struct PoketopiaAiBattleJobState* res) {
+	if (!ext || !res) {
+		return;
+	}
+	ext->aiBattleTelemetry.thinkCount++;
+	ext->aiBattleTelemetry.lastStatus = res->outStatus;
+	if (res->outStatus == POKE_AIB_STATUS_TIMEOUT_BEST) {
+		ext->aiBattleTelemetry.timeoutCount++;
+	} else if (res->outStatus == POKE_AIB_STATUS_ERR_INVALID || res->outStatus == POKE_AIB_STATUS_ERR_NO_DB) {
+		ext->aiBattleTelemetry.errorCount++;
+	}
+	if (res->outFallbackUsed != 0u) {
+		ext->aiBattleTelemetry.fallbackCount++;
+	}
+	if (res->outElapsedMs > ext->aiBattleTelemetry.maxElapsedMs) {
+		ext->aiBattleTelemetry.maxElapsedMs = res->outElapsedMs;
+	}
+	for (uint32_t i = 0u; i < 2u; ++i) {
+		const struct PoketopiaAiBattleDecision* d = &res->outDecisions[i];
+		/* Unused Singles / single-forced-switch slots remain zero-filled (confidence == 0, reasonCode == 0). */
+		bool nonEmpty = (d->actionType != POKE_SIM_ACT_NONE)
+			&& (d->confidence != 0u || d->reasonCode != 0u || d->actionType == POKE_SIM_ACT_SWITCH);
+		if (!nonEmpty) {
+			continue;
+		}
+		ext->aiBattleTelemetry.totalDecisionCount++;
+		if (d->actionType == POKE_SIM_ACT_SWITCH) {
+			ext->aiBattleTelemetry.switchDecisionCount++;
+		}
+	}
+}
+
+/*
+ * Handles bidirectional HPTL (0x0016) battle AI RPC packets directly against EWRAM.
+ *
+ * Preconditions:
+ *   gba != NULL, gba->memory.wram != NULL, ext != NULL.
+ * Postconditions:
+ *   Never modifies activeScreen or overlayActive (pure compute RPC, matching HPTB).
+ *   On valid header and bounds, updates outStatus (and 0x1A0..0x1CF when complete)
+ *   in EWRAM using explicit little-endian encoding.
+ */
+static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, uint32_t ewramAddr) {
+	if (!gba || !gba->memory.wram || !ext) {
+		if (ext) {
+			ext->invalidPacketsRejected++;
+		}
+		return false;
+	}
+	if (ewramAddr < GBA_BASE_EWRAM || ewramAddr >= GBA_BASE_EWRAM + GBA_SIZE_EWRAM) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+	uint32_t offset = ewramAddr - GBA_BASE_EWRAM;
+	if (offset > GBA_SIZE_EWRAM - sizeof(struct PoketopiaAiBattlePacket)) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	uint8_t* raw = (uint8_t*) gba->memory.wram + offset;
+	uint32_t magic = ReadLE32(raw + 0x000u);
+	uint16_t version = ReadLE16(raw + 0x004u);
+	uint16_t commandId = ReadLE16(raw + 0x006u);
+	if (magic != POKE_EXT_AI_BATTLE_MAGIC || version != POKE_EXT_ABI_VERSION || commandId != POKE_EXT_CMD_AI_BATTLE_V1) {
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	uint32_t sequence = ReadLE32(raw + 0x008u);
+	uint8_t opCode = raw[0x00Cu];
+	uint8_t reqMode = raw[0x00Du];
+
+	struct PoketopiaAiBattleWorker* w = EnsureAiBattleWorker(ext);
+	if (!w) {
+		ZeroAiBattleResultInEwram(raw);
+		raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+		ext->aiBattleTelemetry.errorCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
+		ext->invalidPacketsRejected++;
+		return false;
+	}
+
+	switch (opCode) {
+	case POKE_AIB_OP_INIT: {
+		CancelAndWaitAiBattleWorker(w);
+		struct PoketopiaAiBattleInitReq initReq;
+		DecodeInitPayload(raw + 0x010u, &initReq);
+		w->hasInit = true;
+		w->battleSeed = initReq.battleSeed;
+		w->bdb = EnsureAiBattleDb(ext);
+		struct PoketopiaAiBattleSession* sess = EnsureAiBattleSession(ext);
+		if (sess) {
+			PoketopiaAiBattleSessionInit(sess, w->bdb, &initReq);
+		}
+		ZeroAiBattleResultInEwram(raw);
+		raw[0x00Eu] = POKE_AIB_STATUS_OK;
+		ext->aiBattleTelemetry.initCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_OK;
+		ext->validPacketsReceived++;
+		return true;
+	}
+
+	case POKE_AIB_OP_SYNC_SELF: {
+		CancelAndWaitAiBattleWorker(w);
+		struct PoketopiaAiBattleSession* sess = EnsureAiBattleSession(ext);
+		if (sess) {
+			DecodeAndApplySelfSync(raw + 0x010u, sess);
+		}
+		ZeroAiBattleResultInEwram(raw);
+		raw[0x00Eu] = POKE_AIB_STATUS_OK;
+		ext->aiBattleTelemetry.syncSelfCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_OK;
+		ext->validPacketsReceived++;
+		return true;
+	}
+
+	case POKE_AIB_OP_OBSERVE_EVENTS: {
+		CancelAndWaitAiBattleWorker(w);
+		struct PoketopiaAiBattleSession* sess = EnsureAiBattleSession(ext);
+		if (sess) {
+			DecodeAndApplyObserve(raw + 0x010u, sess);
+		}
+		ZeroAiBattleResultInEwram(raw);
+		raw[0x00Eu] = POKE_AIB_STATUS_OK;
+		ext->aiBattleTelemetry.observeCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_OK;
+		ext->validPacketsReceived++;
+		return true;
+	}
+
+	case POKE_AIB_OP_THINK_START: {
+		if (reqMode != POKE_AIB_REQ_ASYNC && reqMode != POKE_AIB_REQ_SYNC_BLOCKING) {
+			ZeroAiBattleResultInEwram(raw);
+			raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+			ext->aiBattleTelemetry.errorCount++;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
+			ext->invalidPacketsRejected++;
+			return false;
+		}
+		CancelAndWaitAiBattleWorker(w);
+
+		struct PoketopiaAiBattleDatabase* bdb = EnsureAiBattleDb(ext);
+		if (!bdb) {
+			ZeroAiBattleResultInEwram(raw);
+			raw[0x00Eu] = POKE_AIB_STATUS_ERR_NO_DB;
+			ext->aiBattleTelemetry.errorCount++;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_NO_DB;
+			ext->validPacketsReceived++;
+			return true;
+		}
+		struct PoketopiaAiBattleSession* sess = EnsureAiBattleSession(ext);
+		if (!w->hasInit || !sess) {
+			ZeroAiBattleResultInEwram(raw);
+			raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+			ext->aiBattleTelemetry.errorCount++;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
+			ext->invalidPacketsRejected++;
+			return false;
+		}
+		w->bdb = bdb;
+		ext->aiBattleTelemetry.lastTurnNumber = ReadLE16(raw + 0x010u);
+
+		if (reqMode == POKE_AIB_REQ_SYNC_BLOCKING) {
+			uint64_t syncGen;
+#ifdef USE_PTHREADS
+			pthread_mutex_lock(&w->mu);
+			syncGen = ++w->activeGeneration;
+			pthread_mutex_unlock(&w->mu);
+#else
+			syncGen = ++w->activeGeneration;
+#endif
+			struct PoketopiaAiBattleJobState res;
+			ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+			struct PoketopiaAiBattlePacket recPkt;
+			memset(&recPkt, 0, sizeof(recPkt));
+			memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
+			PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
+			WriteAiBattleResultToEwram(raw, &res);
+			RecordAiBattleThinkTelemetry(ext, &res);
+			ext->validPacketsReceived++;
+			return true;
+		}
+
+#ifdef USE_PTHREADS
+		if (!w->threadStarted) {
+			if (pthread_create(&w->thread, NULL, AiBattleWorkerMain, w) != 0) {
+				/* Fall back synchronously rather than leaving the caller stuck polling forever. */
+				pthread_mutex_lock(&w->mu);
+				uint64_t syncGen = ++w->activeGeneration;
+				pthread_mutex_unlock(&w->mu);
+				struct PoketopiaAiBattleJobState res;
+				ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+				struct PoketopiaAiBattlePacket recPkt;
+				memset(&recPkt, 0, sizeof(recPkt));
+				memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
+				PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
+				WriteAiBattleResultToEwram(raw, &res);
+				RecordAiBattleThinkTelemetry(ext, &res);
+				ext->validPacketsReceived++;
+				return true;
+			}
+			w->threadStarted = true;
+		}
+
+		pthread_mutex_lock(&w->mu);
+		w->pendingGeneration = ++w->activeGeneration;
+		w->pendingSequence = sequence;
+		w->pendingBdb = bdb;
+		w->pendingSession = *sess;
+		memcpy(w->pendingThinkRaw, raw + 0x010u, sizeof(w->pendingThinkRaw));
+		w->cancelRequested = false;
+		w->jobDone = false;
+		w->jobPending = true;
+		pthread_cond_signal(&w->cv);
+		pthread_mutex_unlock(&w->mu);
+
+		/* Record live turn/slot state after snapshotting pre-turn state for the worker. */
+		struct PoketopiaAiBattlePacket recPkt;
+		memset(&recPkt, 0, sizeof(recPkt));
+		memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
+		PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
+
+		ZeroAiBattleResultInEwram(raw);
+		raw[0x00Eu] = POKE_AIB_STATUS_PENDING;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_PENDING;
+		ext->validPacketsReceived++;
+		return true;
+#else
+		{
+			uint64_t syncGen = ++w->activeGeneration;
+			struct PoketopiaAiBattleJobState res;
+			ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+			struct PoketopiaAiBattlePacket recPkt;
+			memset(&recPkt, 0, sizeof(recPkt));
+			memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
+			PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
+			WriteAiBattleResultToEwram(raw, &res);
+			RecordAiBattleThinkTelemetry(ext, &res);
+			ext->validPacketsReceived++;
+			return true;
+		}
+#endif
+	}
+
+	case POKE_AIB_OP_THINK_POLL: {
+		bool ready = false;
+		bool busy = false;
+		struct PoketopiaAiBattleJobState res;
+		memset(&res, 0, sizeof(res));
+
+#ifdef USE_PTHREADS
+		pthread_mutex_lock(&w->mu);
+		if (w->jobDone && w->result.generation == w->activeGeneration) {
+			res = w->result;
+			w->jobDone = false;
+			ready = true;
+		} else if (w->jobPending || w->jobRunning) {
+			busy = true;
+		}
+		pthread_mutex_unlock(&w->mu);
+#endif
+		if (ready) {
+			WriteAiBattleResultToEwram(raw, &res);
+			RecordAiBattleThinkTelemetry(ext, &res);
+		} else if (busy) {
+			ZeroAiBattleResultInEwram(raw);
+			raw[0x00Eu] = POKE_AIB_STATUS_PENDING;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_PENDING;
+		} else {
+			ZeroAiBattleResultInEwram(raw);
+			raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+			ext->aiBattleTelemetry.errorCount++;
+			ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
+		}
+		ext->validPacketsReceived++;
+		return true;
+	}
+
+	default:
+		ZeroAiBattleResultInEwram(raw);
+		raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
+		ext->aiBattleTelemetry.errorCount++;
+		ext->aiBattleTelemetry.lastStatus = POKE_AIB_STATUS_ERR_INVALID;
+		ext->invalidPacketsRejected++;
+		return false;
+	}
 }
 
 static bool SnapshotOptionPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext) {
@@ -5400,6 +6259,9 @@ void GBAPoketopiaIOWrite16(struct GBA* gba, uint32_t address, uint16_t value) {
 				ext->overlayActive = true;
 				ext->dirty = true;
 			}
+		} else if (value == POKE_EXT_CMD_AI_BATTLE_V1) {
+			/* Pure compute RPC (async/sync): never alters activeScreen or overlayActive. */
+			HandlePokeExtAiBattle(gba, ext, ext->packetPtr);
 		} else {
 			ext->lastCmd = value;
 		}
@@ -5470,6 +6332,8 @@ uint16_t GBAPoketopiaIORead16(struct GBA* gba, uint32_t address) {
 		return ext->vkeys;
 	case POKE_EXT_REG_MODE:
 		return (uint16_t) ext->activeBalanceModeMask;
+	case POKE_EXT_REG_CAPS:
+		return ext->headlessSyncMode ? POKE_EXT_CAP_HEADLESS_SYNC : 0u;
 	default:
 		return 0u;
 	}
@@ -7661,6 +8525,190 @@ static int DrawBalanceModePills(
 	}
 	// Exact horizontal span occupied by the rendered pill(s) and internal gaps.
 	return totalW;
+}
+
+/*
+ * Draws a compact battle timer pill (60s turn / 15m total) for HPT8 and
+ * in-battle HPT9 headers. Renders nothing and returns 0 when ENABLED is clear
+ * or space is insufficient so timer-OFF layouts stay pixel-identical.
+ *
+ * Params:
+ *   ext          - Host extension context for font width queries.
+ *   p            - Active mPainter targeting the output frame or canvas.
+ *   turnTenths   - Remaining turn clock in tenths of a second [0..600].
+ *   totalSeconds - Remaining total match clock in whole seconds [0..900].
+ *   timerFlags   - Bitmask of POKE_BUI_TIMER_FLAG_*.
+ *   forceMuted   - When true (e.g. LIVE phase), always render compact muted total-only pill.
+ *   x, y         - Anchor X (left edge, or right edge when rightAlign is true) and top Y.
+ *   h            - Pill height in logical pixels (typical: 16..20).
+ *   maxW         - Maximum horizontal width budget available for the pill.
+ *   rightAlign   - When true, right edge aligns to x; otherwise left edge aligns to x.
+ *   alpha        - Opacity multiplier in [0.0f, 1.0f].
+ * Returns:
+ *   Horizontal pixel width consumed, or 0 when hidden or skipped due to invalid args/maxW.
+ * Preconditions:
+ *   ext != NULL and p != NULL when drawing is expected.
+ * Postconditions:
+ *   All drawn pixels remain strictly inside [x - maxW, x] (right-aligned) or
+ *   [x, x + maxW] (left-aligned) and [y, y + h].
+ */
+static int DrawBattleTimerPill(
+	struct GBAPoketopiaExt* ext, struct mPainter* p,
+	uint16_t turnTenths, uint16_t totalSeconds, uint8_t timerFlags,
+	bool forceMuted, int x, int y, int h, int maxW,
+	bool rightAlign, float alpha) {
+	if (!ext || !p || (timerFlags & POKE_BUI_TIMER_FLAG_ENABLED) == 0u || h <= 0 || maxW <= 0 || alpha <= 0.0f) {
+		return 0;
+	}
+
+	if (turnTenths > 600u) {
+		turnTenths = 600u;
+	}
+	if (totalSeconds > 900u) {
+		totalSeconds = 900u;
+	}
+
+	bool active = !forceMuted && ((timerFlags & POKE_BUI_TIMER_FLAG_ACTIVE) != 0u);
+	bool turnWarn = ((timerFlags & POKE_BUI_TIMER_FLAG_TURN_WARN) != 0u);
+	bool totalWarn = ((timerFlags & POKE_BUI_TIMER_FLAG_TOTAL_WARN) != 0u);
+	bool expTurn = ((timerFlags & POKE_BUI_TIMER_FLAG_EXPIRED_TURN) != 0u);
+	bool expTotal = ((timerFlags & POKE_BUI_TIMER_FLAG_EXPIRED_TOTAL) != 0u);
+
+	char turnBuf[12];
+	char totalBuf[12];
+	snprintf(turnBuf, sizeof(turnBuf), "%u.%u", (unsigned) (turnTenths / 10u), (unsigned) (turnTenths % 10u));
+	snprintf(totalBuf, sizeof(totalBuf), "%02u:%02u", (unsigned) (totalSeconds / 60u), (unsigned) (totalSeconds % 60u));
+
+	// Reserve width from fixed widest templates so 0.1s ticks never jitter horizontally.
+	bool showTurn = active;
+	bool showIcon = false;
+	int pt = 6;
+	int padX = 5;
+	int divGap = 3;
+	int turnSegW = 0;
+	int totalSegW = 0;
+	int pillW = 0;
+
+	if (showTurn) {
+		turnSegW = TextWidthPxBold(ext, p, pt, "60.0");
+		int twCur = TextWidthPxBold(ext, p, pt, turnBuf);
+		if (twCur > turnSegW) {
+			turnSegW = twCur;
+		}
+		totalSegW = TextWidthPxBold(ext, p, pt, "15:00");
+		int totCur = TextWidthPxBold(ext, p, pt, totalBuf);
+		if (totCur > totalSegW) {
+			totalSegW = totCur;
+		}
+		pillW = padX + turnSegW + divGap + 1 + divGap + totalSegW + padX;
+		if (pillW > maxW) {
+			pt = 5;
+			padX = 3;
+			divGap = 2;
+			turnSegW = TextWidthPxBold(ext, p, pt, "60.0");
+			twCur = TextWidthPxBold(ext, p, pt, turnBuf);
+			if (twCur > turnSegW) {
+				turnSegW = twCur;
+			}
+			totalSegW = TextWidthPxBold(ext, p, pt, "15:00");
+			totCur = TextWidthPxBold(ext, p, pt, totalBuf);
+			if (totCur > totalSegW) {
+				totalSegW = totCur;
+			}
+			pillW = padX + turnSegW + divGap + 1 + divGap + totalSegW + padX;
+		}
+		if (pillW > maxW) {
+			// Fall back to compact total-only pill rather than overflowing neighbor slabs.
+			showTurn = false;
+		}
+	}
+
+	if (!showTurn) {
+		pt = 6;
+		padX = 4;
+		totalSegW = TextWidthPxBold(ext, p, pt, "15:00");
+		int totCur = TextWidthPxBold(ext, p, pt, totalBuf);
+		if (totCur > totalSegW) {
+			totalSegW = totCur;
+		}
+		if (h >= 12 && padX + 7 + 3 + totalSegW + padX <= maxW) {
+			showIcon = true;
+			pillW = padX + 7 + 3 + totalSegW + padX;
+		} else if (padX + totalSegW + padX <= maxW) {
+			showIcon = false;
+			pillW = padX + totalSegW + padX;
+		} else {
+			pt = 5;
+			padX = 3;
+			totalSegW = TextWidthPxBold(ext, p, pt, "15:00");
+			totCur = TextWidthPxBold(ext, p, pt, totalBuf);
+			if (totCur > totalSegW) {
+				totalSegW = totCur;
+			}
+			showIcon = false;
+			pillW = padX + totalSegW + padX;
+			if (pillW > maxW) {
+				return 0;
+			}
+		}
+	}
+
+	uint32_t bgCol = active ? 0xFF141E28u : 0xCC161A22u;
+	uint32_t bdCol = active ? 0xFF38BDF8u : 0xFF526071u;
+	uint32_t turnFg = 0xFFFFFFFFu;
+	uint32_t totalFg = active ? 0xFFCBD5E1u : 0xFFB6C2D0u;
+	uint32_t divCol = 0xFF334155u;
+
+	if (expTotal) {
+		bdCol = active ? 0xFFE62845u : 0xFFC03040u;
+		totalFg = 0xFFFF647Au;
+	} else if (totalWarn) {
+		bdCol = active ? 0xFFF6C038u : 0xFFB88B1Eu;
+		totalFg = 0xFFF6C038u;
+	}
+
+	if (showTurn) {
+		if (expTurn) {
+			turnFg = 0xFFFF647Au;
+			if (!expTotal) {
+				bdCol = 0xFFE62845u;
+			}
+		} else if (turnWarn) {
+			turnFg = 0xFFF6C038u;
+			if (!expTotal && !totalWarn) {
+				bdCol = 0xFFF6C038u;
+			}
+		}
+	}
+
+	int px = rightAlign ? (x - pillW) : x;
+	int rad = (h >= 16) ? 4 : 3;
+	DrawRoundedRectFill(p, px, y, pillW, h, rad, ScaleColorAlpha(bgCol, alpha));
+	DrawRoundedRectBorder(p, px, y, pillW, h, rad, ScaleColorAlpha(bdCol, alpha), 1);
+
+	int cy = y + h / 2;
+	if (showTurn) {
+		int turnCx = px + padX + turnSegW / 2;
+		int divX = px + padX + turnSegW + divGap;
+		int totalCx = divX + 1 + divGap + totalSegW / 2;
+		DrawLabelBold(ext, p, pt, ScaleColorAlpha(turnFg, alpha), turnBuf, turnCx, cy, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawBox(p, divX, y + 3, 1, (h > 6) ? (h - 6) : 1, ScaleColorAlpha(divCol, alpha), 0, 0);
+		DrawLabelBold(ext, p, pt, ScaleColorAlpha(totalFg, alpha), totalBuf, totalCx, cy, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		int curX = px + padX;
+		if (showIcon) {
+			int iconY = y + (h - 7) / 2;
+			uint32_t icoCol = ScaleColorAlpha(totalFg, alpha);
+			DrawRoundedRectBorder(p, curX, iconY, 7, 7, 3, icoCol, 1);
+			DrawBox(p, curX + 3, iconY + 1, 1, 3, icoCol, 0, 0);
+			DrawBox(p, curX + 3, iconY + 3, 2, 1, icoCol, 0, 0);
+			curX += 10;
+		}
+		DrawLabelBold(ext, p, pt, ScaleColorAlpha(totalFg, alpha), totalBuf,
+			curX + totalSegW / 2, cy, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	return pillW;
 }
 
 /*
@@ -14491,6 +15539,12 @@ static void DrawBattleLiveTopStrip(
 	bool isWild = (pkt->isWild != 0);
 	int fx = 10;
 	int maxFx = POKE_EXT_WIDTH - 10;
+	int timerW = DrawBattleTimerPill(
+		ext, p, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+		true, maxFx, 4, 20, maxFx - fx, true, alpha);
+	if (timerW > 0) {
+		maxFx -= timerW + 4;
+	}
 	int balW = DrawBalanceModePills(ext, p, pkt->balanceModeMask, maxFx, 6, 16, maxFx - fx, true, alpha);
 	if (balW > 0) {
 		maxFx -= balW + 4;
@@ -14963,21 +16017,34 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 			(pkt->surrenderMode == 1u) ? "長押しで確定..." : "長押しで確認を開く...");
 		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, holdBuf, 10 + chipW + 8, 12, mALIGN_LEFT | mALIGN_VCENTER);
 		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
-		DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, 568, 5, 16, 142, true, 1.0f);
+		int pillMaxX = 568;
+		int holdRightMinX = 424;
+		int timerW = DrawBattleTimerPill(
+			ext, &painter, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+			false, pillMaxX, 5, 16, pillMaxX - holdRightMinX, true, 1.0f);
+		if (timerW > 0) {
+			pillMaxX -= timerW + 4;
+		}
+		int balMaxW = (timerW > 0) ? (pillMaxX - holdRightMinX) : 142;
+		if (balMaxW > 0) {
+			DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, pillMaxX, 5, 16, balMaxW, true, 1.0f);
+		}
 	} else {
 		bool hasBalPills = ((pkt->balanceModeMask & POKE_BALANCE_MASK_VISIBLE_PILLS) != 0u);
-		/* Compact left/ball slabs when BAL/BONUS/PAS pills are active so 2+ field pills still fit. */
-		int forfeitW = hasBalPills ? 104 : 138;
-		int fmtX = hasBalPills ? 106 : 140;
-		int fmtW = hasBalPills ? 68 : 86;
-		int fmtCx = hasBalPills ? 135 : 178;
-		int pBallX = hasBalPills ? 176 : 228;
-		int pBallW = hasBalPills ? 102 : 106;
-		int pBallsDrawX = hasBalPills ? 178 : 232;
-		int vsX = hasBalPills ? 283 : 342;
-		int oBallX = hasBalPills ? 298 : 356;
-		int oBallW = hasBalPills ? 102 : 106;
-		int oBallsDrawX = hasBalPills ? 300 : 360;
+		bool hasTimerPill = ((pkt->timerFlags & POKE_BUI_TIMER_FLAG_ENABLED) != 0u);
+		bool compactTopBar = hasBalPills || hasTimerPill;
+		/* Compact left/ball slabs when BAL/BONUS/PAS or timer pills are active so 2+ field pills still fit. */
+		int forfeitW = compactTopBar ? 104 : 138;
+		int fmtX = compactTopBar ? 106 : 140;
+		int fmtW = compactTopBar ? 68 : 86;
+		int fmtCx = compactTopBar ? 135 : 178;
+		int pBallX = compactTopBar ? 176 : 228;
+		int pBallW = compactTopBar ? 102 : 106;
+		int pBallsDrawX = compactTopBar ? 178 : 232;
+		int vsX = compactTopBar ? 283 : 342;
+		int oBallX = compactTopBar ? 298 : 356;
+		int oBallW = compactTopBar ? 102 : 106;
+		int oBallsDrawX = compactTopBar ? 300 : 360;
 
 		if (canForfeit) {
 			DrawSlantedSlab(&painter, 0, 2, forfeitW, 21, 0, -10, 0xFF161A22u, 0xFFE62845u, 0xFF262D3Bu);
@@ -15020,6 +16087,12 @@ static void DrawBattleUiOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480,
 
 		/* Right edge 568 clears [ZL] slab bottom-left vertex (570 at y=22, 571 at y=20). */
 		int pillMaxX = 568;
+		int timerW = DrawBattleTimerPill(
+			ext, &painter, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+			false, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
+		if (timerW > 0) {
+			pillMaxX -= timerW + 4;
+		}
 		int balW = DrawBalanceModePills(ext, &painter, pkt->balanceModeMask, pillMaxX, 5, 16, pillMaxX - nextX, true, 1.0f);
 		if (balW > 0) {
 			pillMaxX -= balW + 4;
@@ -16765,12 +17838,28 @@ static void DrawPartyBattleTopTracker(
 	DrawLabelBold(ext, p, 11, 0xFFFFFFFFu, title, 40, 20, mALIGN_LEFT | mALIGN_VCENTER);
 
 	const char* sub = "相手6体（既出=活性）";
+	const char* subShort = "相手6体";
 	if (pkt->oppTrackerMode == POKE_PARTY_OPP_TRAINER_BLIND) {
 		sub = "相手（未登場=？）";
+		subShort = "相手？";
 	} else if (pkt->oppTrackerMode == POKE_PARTY_OPP_WILD_1) {
 		sub = "野生のポケモン";
+		subShort = "野生";
 	}
-	DrawLabel(p, 7, 0xFFC4CED6u, sub, 12, 43, mALIGN_LEFT | mALIGN_VCENTER);
+	bool hasTimerPill = (pkt->mode == POKE_PARTY_MODE_IN_BATTLE) && ((pkt->timerFlags & POKE_BUI_TIMER_FLAG_ENABLED) != 0u);
+	if (hasTimerPill) {
+		/* Right edge 152 leaves an 8px gap before opponent tracker card 0 (x=160). */
+		int timerW = DrawBattleTimerPill(
+			ext, p, pkt->timerTurnTenths, pkt->timerTotalSeconds, pkt->timerFlags,
+			false, 152, 34, 17, 98, true, 1.0f);
+		int subMaxW = (timerW > 0) ? (152 - timerW - 14) : 140;
+		if (subMaxW >= 12) {
+			DrawLabelBoldFit(ext, p, 7, 5, subMaxW, 0xFFC4CED6u,
+				(timerW > 0) ? subShort : sub, 10, 42, mALIGN_LEFT | mALIGN_VCENTER);
+		}
+	} else {
+		DrawLabel(p, 7, 0xFFC4CED6u, sub, 12, 43, mALIGN_LEFT | mALIGN_VCENTER);
+	}
 
 	/* 6-slot Opponent Reveal Tracker (x=160..708, y=6..50) */
 	const int ox0 = 160;
@@ -20521,7 +21610,10 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 29: /* PASSIVE_ALL_UNLOCKED */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（全種族解放）" : "OFF（個別解放）");
 		return;
-	case 30: /* CLOSE */
+	case 30: /* BATTLE_TIMER */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（60秒/15分）" : "OFF");
+		return;
+	case 31: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -20531,8 +21623,8 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 }
 
 /*
- * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 30 option
- * IDs (0..28 settings including Champions Mode, 4-way split balance & Passive Ability + 29 Save & Exit).
+ * Renders the 720x480 Japanese HD Option Menu (HPTH v1) supporting all 32 option
+ * IDs (0..30 settings including Champions Mode, 4-way split balance, Passive Ability & Battle Timer + 31 Save & Exit).
  *
  * Params:
  *   ext - Extension context holding optionPacket, fonts, assets, and canvas.
@@ -20543,7 +21635,7 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
  * Postconditions:
  *   Draws category tabs, 8 visible option rows, scrollbar, and 2-line description.
  * Edge cases:
- *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 30 to fallback text.
+ *   Returns cleanly on canvas allocation failure; clamps unknown optId >= 32 to fallback text.
  */
 static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 	if (!ext->canvas) {
@@ -20564,7 +21656,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[31] = {
+	static const char* const sOptionLabels[32] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -20595,9 +21687,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"追加タマゴ技（ボーナス技）",
 		"パッシブ特性（第2特性）",
 		"パッシブ全解放（ブースト）",
+		"バトル持ち時間制",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[31] = {
+	static const char* const sOptionDescs[32] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -20628,6 +21721,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"種族ごとの追加タマゴ技（最大4種）を技編集・対戦で使用可能にします（既定はOFF）。",
 		"通常特性に加えて全種族へ第2特性（パッシブ特性）を有効化します。OFF時は完全バニラ挙動になります。",
 		"ONにするとパッシブEXPに関わらず全種族のパッシブを即解放します。OFFは対戦勝利で種族ごとに解放します。",
+		"選択60秒（超過で先頭技・味方除外ランダム対象自動選択）・総合15分（切れで降参敗北）。既定ON。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
@@ -20682,7 +21776,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 30u);
+		bool isClose = (choiceCount == 0u || optId == 31u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -20699,7 +21793,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 31u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 32u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -20745,8 +21839,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 31u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 31u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 32u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 32u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];
@@ -22442,7 +23536,7 @@ static bool WrapBattleMsgLines(
  * battles so vanilla GBA teal textboxes never flash between messages.
  */
 static void DrawBattleMsgOverlay(struct GBAPoketopiaExt* ext, mColor* out720x480, size_t outStride) {
-	if (!ext || ext->overlayActive) {
+	if (!ext || ext->overlayActive || !out720x480 || outStride < POKE_EXT_OUT_WIDTH) {
 		return;
 	}
 	if (ext->battleUiActive && ext->battleUiPacket.active

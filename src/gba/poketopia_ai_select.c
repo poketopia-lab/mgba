@@ -1681,12 +1681,12 @@ static int32_t ComputeSelfBaseQuality(
  * Edge cases:
  *   When balance TSVs were absent at init, falls back to vanilla db->species[species].
  */
-static const struct PoketopiaAiSpeciesMeta* GetSpeciesMetaForMask(
+const struct PoketopiaAiSpeciesMeta* PoketopiaAiGetSpeciesMetaForMask(
 	const struct PoketopiaAiDatabase* db,
 	uint8_t balanceModeMask,
 	uint16_t species) {
-	/* Guard: invalid or missing species returns NULL. */
-	if (species == 0 || species >= POKE_AI_MAX_SPECIES_CAP || !db->species[species].valid) {
+	/* Guard: NULL database/backing array, invalid, or missing species returns NULL. */
+	if (!db || !db->species || species == 0 || species >= POKE_AI_MAX_SPECIES_CAP || !db->species[species].valid) {
 		return NULL;
 	}
 	uint8_t effMask = balanceModeMask & (POKE_AI_BALANCE_MASK_STATS_TYPES | POKE_AI_BALANCE_MASK_ABILITIES);
@@ -1725,12 +1725,12 @@ static const struct PoketopiaAiSpeciesMeta* GetSpeciesMetaForMask(
  * Edge cases:
  *   When balance_moves.tsv was absent or MOVES bit is clear, returns vanilla db->moves[move].
  */
-static const struct PoketopiaAiMoveMeta* GetMoveMetaForMask(
+const struct PoketopiaAiMoveMeta* PoketopiaAiGetMoveMetaForMask(
 	const struct PoketopiaAiDatabase* db,
 	uint8_t balanceModeMask,
 	uint16_t move) {
-	/* Guard: invalid or missing move returns NULL. */
-	if (move == 0 || move >= POKE_AI_MAX_MOVES_CAP || !db->moves[move].valid) {
+	/* Guard: NULL database/backing array, invalid, or missing move returns NULL. */
+	if (!db || !db->moves || move == 0 || move >= POKE_AI_MAX_MOVES_CAP || !db->moves[move].valid) {
 		return NULL;
 	}
 	bool useCh = (balanceModeMask & POKE_AI_BALANCE_MASK_CHAMPIONS) != 0u;
@@ -1781,13 +1781,14 @@ static const struct PoketopiaAiAbilityMeta* GetAbilityMeta(const struct Poketopi
  * Postconditions:
  *   Does not mutate db.
  */
-static uint16_t GetPassiveAbilityForMask(
+uint16_t PoketopiaAiGetPassiveForMask(
 	const struct PoketopiaAiDatabase* db,
 	uint8_t balanceModeMask,
 	uint16_t species,
 	uint16_t normalAbility) {
-	/* Guard: bit 5 off, missing passive table, or invalid species ID disables passive evaluation. */
-	if (!(balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE)
+	/* Guard: NULL db, bit 5 off, missing passive table, or invalid species ID disables passive evaluation. */
+	if (!db
+		|| !(balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE)
 		|| !db->passiveAbilities
 		|| species == 0u
 		|| species >= POKE_AI_MAX_SPECIES_CAP) {
@@ -1977,7 +1978,7 @@ static int32_t BestSelfAttackPct(
 
 	int32_t best = 0;
 	for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-		const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, s->moves[m]);
+		const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(ctx->db, ctx->balanceModeMask, s->moves[m]);
 		if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS) {
 			continue;
 		}
@@ -2041,7 +2042,7 @@ static int32_t BestOppPublicAttackPct(
 
 	/* First evaluate representative moves if provided by meta_overrides.tsv. */
 	for (uint8_t m = 0; m < o->projMoveCount; ++m) {
-		const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, o->projMoves[m]);
+		const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(ctx->db, ctx->balanceModeMask, o->projMoves[m]);
 		if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS) {
 			continue;
 		}
@@ -2121,7 +2122,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		if (src->species == 0) {
 			continue;
 		}
-		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, src->species);
+		const struct PoketopiaAiSpeciesMeta* sp = PoketopiaAiGetSpeciesMetaForMask(db, ctx->balanceModeMask, src->species);
 		dst->valid = true;
 		dst->species = src->species;
 		dst->teraType = src->teraType;
@@ -2152,7 +2153,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		bool selfPasEligible = ((req->selfPassiveEligibleMask & POKE_AI_PASSIVE_MASK_EXPLICIT) == 0u)
 			|| ((req->selfPassiveEligibleMask & (1u << i)) != 0u);
 		uint16_t pasAb = selfPasEligible
-			? GetPassiveAbilityForMask(db, ctx->balanceModeMask, src->species, src->ability)
+			? PoketopiaAiGetPassiveForMask(db, ctx->balanceModeMask, src->species, src->ability)
 			: 0u;
 		const struct PoketopiaAiAbilityMeta* pam = GetAbilityMeta(db, pasAb);
 		if (pam) {
@@ -2171,7 +2172,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 
 		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
 			dst->moves[m] = src->moves[m];
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, src->moves[m]);
+			const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(db, ctx->balanceModeMask, src->moves[m]);
 			if (!mm) {
 				continue;
 			}
@@ -2191,7 +2192,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 		dst->gimmickFlags = src->gimmickFlags;
 		bool hasFlyingAtk = false;
 		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, dst->moves[m]);
+			const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(db, ctx->balanceModeMask, dst->moves[m]);
 			if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS && mm->type == T_FLYING) {
 				hasFlyingAtk = true;
 			}
@@ -2221,7 +2222,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 					match = true;
 				}
 				if (match) {
-					const struct PoketopiaAiSpeciesMeta* candSp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, fm->targetSpecies);
+					const struct PoketopiaAiSpeciesMeta* candSp = PoketopiaAiGetSpeciesMetaForMask(db, ctx->balanceModeMask, fm->targetSpecies);
 					if (candSp) {
 						matchedForm = fm;
 						targetSp = candSp;
@@ -2278,7 +2279,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				}
 			}
 			const struct PoketopiaAiAbilityMeta* tam = GetAbilityMeta(db, targetSp->abilities[0]);
-			uint16_t formPasAb = GetPassiveAbilityForMask(
+			uint16_t formPasAb = PoketopiaAiGetPassiveForMask(
 				db, ctx->balanceModeMask, matchedForm->targetSpecies, targetSp->abilities[0]);
 			const struct PoketopiaAiAbilityMeta* fpam = GetAbilityMeta(db, formPasAb);
 			dst->formAbilityFlags = (tam ? tam->flags : 0ULL) | (fpam ? fpam->flags : 0ULL);
@@ -2409,7 +2410,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				if ((b->itemFlags & POKE_AI_IFLAG_WEAKNESS_POLICY) || (b->abilityFlags & POKE_AI_AFLAG_STEAM_ENGINE)) {
 					int32_t bestWp = 0;
 					for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-						const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, a->moves[m]);
+						const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(db, ctx->balanceModeMask, a->moves[m]);
 						if (!mm || mm->category == POKE_AI_CAT_NONE || mm->category == POKE_AI_CAT_STATUS || (mm->flags & POKE_AI_MFLAG_FAKE_OUT)) {
 							continue;
 						}
@@ -2502,7 +2503,7 @@ static void AnalyzeSelfParty(struct RosterContext* ctx) {
 				/* 14. Ally-hitting Spread Move (EQ/Surf/Discharge) + Telepathy / Type Immunity (or anti-synergy). */
 				if (a->moveFlags & POKE_AI_MFLAG_HITS_ALLY) {
 					for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-						const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, a->moves[m]);
+						const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(db, ctx->balanceModeMask, a->moves[m]);
 						if (!mm || !(mm->flags & POKE_AI_MFLAG_HITS_ALLY) || mm->power < 55u) {
 							continue;
 						}
@@ -2804,7 +2805,7 @@ static void InferOpponentContextualAbilities(struct RosterContext* ctx) {
 	for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
 		struct OppMonProfile* o = &ctx->opp[i];
 		if (!o->valid) continue;
-		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
+		const struct PoketopiaAiSpeciesMeta* sp = PoketopiaAiGetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
 		if (!sp) continue;
 
 		/* Deduplicate non-zero legal abilities preserving slot order for deterministic ties. */
@@ -2932,7 +2933,7 @@ static void AnalyzeOpponentGimmickDeltas(struct RosterContext* ctx) {
 		for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
 			struct OppMonProfile* o = &ctx->opp[i];
 			if (!o->valid || o->typeHidden) continue;
-			const struct PoketopiaAiSpeciesMeta* baseSp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
+			const struct PoketopiaAiSpeciesMeta* baseSp = PoketopiaAiGetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
 			if (!baseSp) continue;
 
 			int32_t baseBst = 0;
@@ -2954,7 +2955,7 @@ static void AnalyzeOpponentGimmickDeltas(struct RosterContext* ctx) {
 					&& fm->kind != POKE_AI_FORM_PRIMAL) {
 					continue;
 				}
-				const struct PoketopiaAiSpeciesMeta* tSp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, fm->targetSpecies);
+				const struct PoketopiaAiSpeciesMeta* tSp = PoketopiaAiGetSpeciesMetaForMask(db, ctx->balanceModeMask, fm->targetSpecies);
 				if (!tSp) continue;
 
 				uint16_t mAtk = (uint16_t) ClampI32((int32_t) o->estAtk + ((int32_t) tSp->baseStats[1] - (int32_t) baseSp->baseStats[1]), 1, 999);
@@ -2969,7 +2970,7 @@ static void AnalyzeOpponentGimmickDeltas(struct RosterContext* ctx) {
 				int32_t basePower = basePowerRaw;
 
 				const struct PoketopiaAiAbilityMeta* tam = GetAbilityMeta(db, tSp->abilities[0]);
-				uint16_t tPasAb = GetPassiveAbilityForMask(db, ctx->balanceModeMask, fm->targetSpecies, tSp->abilities[0]);
+				uint16_t tPasAb = PoketopiaAiGetPassiveForMask(db, ctx->balanceModeMask, fm->targetSpecies, tSp->abilities[0]);
 				const struct PoketopiaAiAbilityMeta* tpam = GetAbilityMeta(db, tPasAb);
 				uint64_t tAbFlags = (tam ? tam->flags : 0ULL) | (tpam ? tpam->flags : 0ULL);
 				bool tDualOff = (tam && (tam->flags & POKE_AI_AFLAG_OFFENSIVE_BOOST))
@@ -3215,7 +3216,7 @@ static void DeduceOpponentTeraTypes(struct RosterContext* ctx) {
 		if (sm->type2 > T_NONE && sm->type2 < POKE_AI_NUM_TYPES) selfHasAtkType[sm->type2] = 1u;
 		if (sm->moveFlags & POKE_AI_MFLAG_SLEEP) selfHasSleep = true;
 		for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(db, ctx->balanceModeMask, sm->moves[m]);
+			const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(db, ctx->balanceModeMask, sm->moves[m]);
 			if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS
 				&& mm->type > T_NONE && mm->type < POKE_AI_NUM_TYPES) {
 				selfHasAtkType[mm->type] = 1u;
@@ -3242,7 +3243,7 @@ static void DeduceOpponentTeraTypes(struct RosterContext* ctx) {
 	for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
 		struct OppMonProfile* o = &ctx->opp[i];
 		if (!o->valid || o->typeHidden) continue;
-		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
+		const struct PoketopiaAiSpeciesMeta* sp = PoketopiaAiGetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
 
 		uint8_t top1T = 0u, top2T = 0u;
 		int32_t top1S = INT32_MIN, top2S = INT32_MIN;
@@ -3343,7 +3344,7 @@ static void AnalyzeOpponentParty(struct RosterContext* ctx) {
 		if (src->species == 0) {
 			continue;
 		}
-		const struct PoketopiaAiSpeciesMeta* sp = GetSpeciesMetaForMask(db, ctx->balanceModeMask, src->species);
+		const struct PoketopiaAiSpeciesMeta* sp = PoketopiaAiGetSpeciesMetaForMask(db, ctx->balanceModeMask, src->species);
 		dst->valid = true;
 		dst->species = src->species;
 		dst->typeHidden = (src->typeDisplayPolicy == POKE_AI_POLICY_HIDDEN);
@@ -3403,7 +3404,7 @@ static void AnalyzeOpponentParty(struct RosterContext* ctx) {
 		bool oppPasEligible = ((req->oppPassiveEligibleMask & POKE_AI_PASSIVE_MASK_EXPLICIT) == 0u)
 			|| ((req->oppPassiveEligibleMask & (1u << i)) != 0u);
 		dst->passiveAbility = oppPasEligible
-			? GetPassiveAbilityForMask(db, ctx->balanceModeMask, src->species, 0u)
+			? PoketopiaAiGetPassiveForMask(db, ctx->balanceModeMask, src->species, 0u)
 			: 0u;
 		/* Suppress passive when every legal normal ability equals it (guaranteed runtime duplicate). */
 		if (sp && dst->passiveAbility != 0u) {
@@ -4153,7 +4154,7 @@ static int32_t CalcSelfTeraValue(
 	/* Offensive Tera STAB boost + weather/terrain amplification. */
 	bool hasTeraMove = false;
 	for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
-		const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, sm->moves[m]);
+		const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(ctx->db, ctx->balanceModeMask, sm->moves[m]);
 		if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS && mm->type == tt) {
 			hasTeraMove = true;
 			break;
@@ -4464,7 +4465,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 			if (om->type2 < POKE_AI_NUM_TYPES) oppAttackTypeSeen[om->type2] = 1u;
 		}
 		for (uint8_t m = 0; m < om->projMoveCount; ++m) {
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, om->projMoves[m]);
+			const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(ctx->db, ctx->balanceModeMask, om->projMoves[m]);
 			if (mm && mm->category != POKE_AI_CAT_NONE && mm->category != POKE_AI_CAT_STATUS && mm->type < POKE_AI_NUM_TYPES) {
 				oppAttackTypeSeen[mm->type] = 1u;
 			}
@@ -4905,7 +4906,7 @@ static struct MatchupBreakdown EvaluateMatchup(
 			oppHasParaUser = true;
 		}
 		for (uint8_t m = 0; m < om->projMoveCount; ++m) {
-			const struct PoketopiaAiMoveMeta* mm = GetMoveMetaForMask(ctx->db, ctx->balanceModeMask, om->projMoves[m]);
+			const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(ctx->db, ctx->balanceModeMask, om->projMoves[m]);
 			if (!mm) continue;
 			if (mm->flags & POKE_AI_MFLAG_BURN) oppHasBurnUser = true;
 			if (mm->category == POKE_AI_CAT_STATUS && mm->type == T_ELECTRIC) oppHasParaUser = true;

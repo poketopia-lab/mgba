@@ -80,6 +80,8 @@ MFLAG_HITS_ALLY          = 1 << 40
 MFLAG_STORED_POWER       = 1 << 41
 MFLAG_BODY_PRESS         = 1 << 42
 MFLAG_FOUL_PLAY          = 1 << 43
+MFLAG_CONTACT            = 1 << 44
+MFLAG_SOUND              = 1 << 45
 
 # Move target categories (uint8_t)
 MTARGET_SINGLE_FOE    = 0
@@ -1103,6 +1105,21 @@ def classify_move_flags(
         flags |= MFLAG_BODY_PRESS
     if has_tok("EFFECT_FOUL_PLAY") or enum_name == "MOVE_FOUL_PLAY":
         flags |= MFLAG_FOUL_PLAY
+    # Evaluate cpp-folded expressions (e.g. "8 >= 3" from B_UPDATED_MOVE_DATA >= GEN_4).
+    mc = re.search(r"\.makesContact\s*=\s*([^,\n}]+)", block)
+    if mc:
+        try:
+            if eval_c_expr(mc.group(1), {"TRUE": 1, "FALSE": 0}):
+                flags |= MFLAG_CONTACT
+        except Exception:
+            pass
+    sm = re.search(r"\.soundMove\s*=\s*([^,\n}]+)", block)
+    if sm:
+        try:
+            if eval_c_expr(sm.group(1), {"TRUE": 1, "FALSE": 0}):
+                flags |= MFLAG_SOUND
+        except Exception:
+            pass
 
     # Weakness-Policy self-trigger candidate: damages ally (single or spread) with controlled power.
     if category != cat_status and not (flags & MFLAG_FAKE_OUT):

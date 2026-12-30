@@ -1,0 +1,53 @@
+# Scoring weights for Poketopia host-side battle AI (Singles 3v3/6v6).
+# Format: <key>\t<integer_value>
+# Fixed integer scale: 100 = 1.0x baseline. All 38 keys match battle_weights_doubles.tsv.
+
+# Material & KO
+ko_value	1200
+hp_pct_diff	115
+expected_damage_weight	110
+kill_threat_bonus	155
+faint_risk_penalty	145
+speed_advantage_bonus	90
+type_matchup_weight	125
+
+# Switching & Anti-loop
+switch_base_cost	45
+switch_streak_penalty	90
+switch_safe_resist_bonus	95
+hazard_switch_penalty	110
+turn_decay_penalty	14
+draw_avoid_penalty	260
+
+# Status & Boosts
+boost_offense_weight	135
+boost_defense_weight	115
+boost_speed_weight	125
+burn_physical_bonus	130
+para_speed_bonus	110
+sleep_freeze_bonus	195
+toxic_stall_bonus	135
+
+# Field & Screens
+weather_synergy_bonus	85
+terrain_synergy_bonus	85
+trick_room_synergy_bonus	75
+tailwind_synergy_bonus	65
+screen_active_bonus	80
+hazard_set_bonus	120
+
+# Gimmicks
+gimmick_save_bonus	55
+mega_tempo_bonus	125
+zmove_ko_bonus	150
+dynamax_hp_tempo_bonus	110
+tera_defensive_flip_bonus	120
+tera_stab_burst_bonus	135
+
+# Doubles & Tactics
+protect_read_bonus	45
+protect_waste_penalty	60
+fakeout_respect_weight	25
+spread_pressure_weight	15
+redirect_support_bonus	0
+partner_combo_bonus	0
