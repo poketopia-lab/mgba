@@ -23,7 +23,11 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#ifdef USE_PTHREADS
+#if !defined(DISABLE_THREADING) && (defined(USE_PTHREADS) || defined(_WIN32))
+#define POKE_AIB_HAS_WORKER_THREAD 1
+#endif
+
+#if defined(POKE_AIB_HAS_WORKER_THREAD) && defined(USE_PTHREADS)
 #include <pthread.h>
 #endif
 
@@ -5196,6 +5200,12 @@ static bool HandleAiTeamSelectRpc(struct GBA* gba, struct GBAPoketopiaExt* ext) 
 struct PoketopiaAiBattleJobState {
 	uint64_t generation;
 	uint32_t sequence;
+	uint16_t turnNumber;
+	uint16_t timeBudgetMs;
+	uint8_t promptType;
+	uint8_t format;
+	uint8_t policyTier;
+	bool ranAsync;
 	uint8_t outStatus;
 	struct PoketopiaAiBattleDecision outDecisions[2];
 	int32_t outBestScore;
@@ -5371,36 +5381,154 @@ bool GBAPoketopiaExtReloadBattleWeights(
 }
 
 /*
+ * Internal threading adapter for the HPTL background worker.
+ *
+ * Keeps Poketopia's async solver independent of upstream mGBA's Win32
+ * threading.h (whose wrappers return stale GetLastError() codes and omit
+ * CloseHandle on ThreadJoin) while remaining enabled on both POSIX
+ * (USE_PTHREADS) and Windows (_WIN32, where CMake leaves USE_PTHREADS unset).
+ */
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+#ifdef USE_PTHREADS
+typedef pthread_t AiWorkerThread;
+typedef pthread_mutex_t AiWorkerMutex;
+typedef pthread_cond_t AiWorkerCond;
+#define AI_WORKER_THREAD_ENTRY static void*
+#define AI_WORKER_THREAD_RETURN return NULL
+
+static bool AiWorkerMutexInit(AiWorkerMutex* m) {
+	return pthread_mutex_init(m, NULL) == 0;
+}
+static void AiWorkerMutexDestroy(AiWorkerMutex* m) {
+	pthread_mutex_destroy(m);
+}
+static void AiWorkerMutexLock(AiWorkerMutex* m) {
+	pthread_mutex_lock(m);
+}
+static void AiWorkerMutexUnlock(AiWorkerMutex* m) {
+	pthread_mutex_unlock(m);
+}
+static bool AiWorkerCondInit(AiWorkerCond* c) {
+	return pthread_cond_init(c, NULL) == 0;
+}
+static void AiWorkerCondDestroy(AiWorkerCond* c) {
+	pthread_cond_destroy(c);
+}
+static void AiWorkerCondWait(AiWorkerCond* c, AiWorkerMutex* m) {
+	pthread_cond_wait(c, m);
+}
+static void AiWorkerCondSignal(AiWorkerCond* c) {
+	pthread_cond_signal(c);
+}
+static void AiWorkerCondBroadcast(AiWorkerCond* c) {
+	pthread_cond_broadcast(c);
+}
+static bool AiWorkerThreadStart(AiWorkerThread* t, void* (*fn)(void*), void* arg) {
+	return pthread_create(t, NULL, fn, arg) == 0;
+}
+static void AiWorkerThreadJoin(AiWorkerThread* t) {
+	pthread_join(*t, NULL);
+}
+#elif defined(_WIN32)
+typedef HANDLE AiWorkerThread;
+typedef CRITICAL_SECTION AiWorkerMutex;
+typedef CONDITION_VARIABLE AiWorkerCond;
+#define AI_WORKER_THREAD_ENTRY static DWORD WINAPI
+#define AI_WORKER_THREAD_RETURN return 0
+
+static bool AiWorkerMutexInit(AiWorkerMutex* m) {
+	InitializeCriticalSection(m);
+	return true;
+}
+static void AiWorkerMutexDestroy(AiWorkerMutex* m) {
+	DeleteCriticalSection(m);
+}
+static void AiWorkerMutexLock(AiWorkerMutex* m) {
+	EnterCriticalSection(m);
+}
+static void AiWorkerMutexUnlock(AiWorkerMutex* m) {
+	LeaveCriticalSection(m);
+}
+static bool AiWorkerCondInit(AiWorkerCond* c) {
+	InitializeConditionVariable(c);
+	return true;
+}
+static void AiWorkerCondDestroy(AiWorkerCond* c) {
+	/* Win32 CONDITION_VARIABLE has no destroy routine. */
+	(void) c;
+}
+static void AiWorkerCondWait(AiWorkerCond* c, AiWorkerMutex* m) {
+	SleepConditionVariableCS(c, m, INFINITE);
+}
+static void AiWorkerCondSignal(AiWorkerCond* c) {
+	WakeConditionVariable(c);
+}
+static void AiWorkerCondBroadcast(AiWorkerCond* c) {
+	WakeAllConditionVariable(c);
+}
+static bool AiWorkerThreadStart(AiWorkerThread* t, LPTHREAD_START_ROUTINE fn, void* arg) {
+	/* Check CreateThread handle directly instead of GetLastError(), which may hold a stale error. */
+	HANDLE h = CreateThread(NULL, 0, fn, arg, 0, NULL);
+	if (!h) {
+		return false;
+	}
+	*t = h;
+	return true;
+}
+static void AiWorkerThreadJoin(AiWorkerThread* t) {
+	if (*t) {
+		WaitForSingleObject(*t, INFINITE);
+		CloseHandle(*t);
+		*t = NULL;
+	}
+}
+#endif
+#endif
+
+/*
  * Persistent HPTL host context and lazy background worker.
  *
- * Thread ownership:
+ * Thread ownership and lock-free cancellation contract:
  * - Emulation thread exclusively calls HandlePokeExtAiBattle, Reset, and Deinit.
  * - Background worker thread (created lazily on first async THINK_START when
- *   USE_PTHREADS is enabled) executes AiBattleWorkerMain.
+ *   POKE_AIB_HAS_WORKER_THREAD is enabled) executes AiBattleWorkerMain.
  * - Fields marked [mu] are protected by mu; session and think packet snapshots
- *   are copied by value under mu so the solver never races with subsequent packets.
- * - activeGeneration prevents a cancelled/stale job from overwriting a newer job.
+ *   are copied by value under mu so state updates (INIT / SYNC_SELF / OBSERVE_EVENTS)
+ *   and superseding async THINK_START never need to block waiting for a stale job.
+ * - runningCancel applies only to the currently running job (runningGeneration);
+ *   the emulation thread only sets it true while jobRunning is true, and the worker
+ *   clears it under mu right before starting the next dequeued job so a stale cancel
+ *   cannot leak into a newer queued job.
+ * - Blocking wait (CancelAndWaitAiBattleWorker) is reserved for lifecycle/mutation
+ *   boundaries that require exclusive DB or worker ownership (Reset, Deinit,
+ *   weight reload, and synchronous THINK_START).
  */
 struct PoketopiaAiBattleWorker {
 	bool hasInit;
 	uint32_t battleSeed;
 	const struct PoketopiaAiBattleDatabase* bdb; /* Immutable while worker runs */
 
-#ifdef USE_PTHREADS
-	pthread_t thread;
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+	AiWorkerThread thread;
 	bool threadStarted;
-	pthread_mutex_t mu;
-	pthread_cond_t cv;
-	pthread_cond_t cvDone;
+	AiWorkerMutex mu;
+	AiWorkerCond cv;
+	AiWorkerCond cvDone;
 #endif
 	bool shutdown;                               /* [mu] worker loop termination signal */
 	bool jobPending;                             /* [mu] pending snapshot waiting for worker pickup */
 	bool jobRunning;                             /* [mu] worker is actively executing a job */
 	bool jobDone;                                /* [mu] result matches activeGeneration */
-	volatile bool cancelRequested;               /* [mu/atomic] cooperative cancel flag polled by search */
+	volatile bool runningCancel;                 /* [mu/volatile] cooperative cancel flag for runningGeneration only */
 	uint64_t activeGeneration;                   /* [mu] bumped on cancel/new job/reset */
+	uint64_t runningGeneration;                  /* [mu] generation currently executing on worker (0 when idle) */
 	uint64_t pendingGeneration;                  /* [mu] generation assigned to queued job */
 	uint32_t pendingSequence;                    /* [mu] RPC sequence of queued THINK_START */
+	uint16_t pendingTurnNumber;                  /* [mu] turnNumber for PlayLog diagnostics */
+	uint16_t pendingTimeBudgetMs;                /* [mu] requested budgetMs for PlayLog diagnostics */
+	uint8_t pendingPromptType;                   /* [mu] promptType for PlayLog diagnostics */
+	uint8_t pendingFormat;                       /* [mu] format (0=singles, 1=doubles) for PlayLog */
+	uint8_t pendingPolicyTier;                   /* [mu] policyTier for PlayLog */
 	const struct PoketopiaAiBattleDatabase* pendingBdb; /* [mu] immutable DB pointer for queued job */
 	struct PoketopiaAiBattleSession pendingSession; /* [mu] value snapshot of belief session */
 	uint8_t pendingThinkRaw[400];                /* [mu] job copy of think payload */
@@ -5563,47 +5691,60 @@ static void ExecuteAiBattleThink(
 	outRes->outFallbackUsed = sr.fallbackUsed ? 1u : 0u;
 }
 
-#ifdef USE_PTHREADS
-static void* AiBattleWorkerMain(void* arg) {
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+AI_WORKER_THREAD_ENTRY AiBattleWorkerMain(void* arg) {
 	struct PoketopiaAiBattleWorker* w = (struct PoketopiaAiBattleWorker*) arg;
+	AiWorkerMutexLock(&w->mu);
 	for (;;) {
-		uint64_t gen;
-		uint32_t seq;
-		const struct PoketopiaAiBattleDatabase* bdb;
-		struct PoketopiaAiBattleSession sessSnap;
-		uint8_t thinkSnap[400];
-
-		pthread_mutex_lock(&w->mu);
 		while (!w->shutdown && !w->jobPending) {
-			pthread_cond_wait(&w->cv, &w->mu);
+			AiWorkerCondWait(&w->cv, &w->mu);
 		}
 		if (w->shutdown) {
-			pthread_mutex_unlock(&w->mu);
 			break;
 		}
-		gen = w->pendingGeneration;
-		seq = w->pendingSequence;
-		bdb = w->pendingBdb;
-		sessSnap = w->pendingSession;
+		uint64_t gen = w->pendingGeneration;
+		uint32_t seq = w->pendingSequence;
+		uint16_t turnNumber = w->pendingTurnNumber;
+		uint16_t timeBudgetMs = w->pendingTimeBudgetMs;
+		uint8_t promptType = w->pendingPromptType;
+		uint8_t format = w->pendingFormat;
+		uint8_t policyTier = w->pendingPolicyTier;
+		const struct PoketopiaAiBattleDatabase* bdb = w->pendingBdb;
+		struct PoketopiaAiBattleSession sessSnap = w->pendingSession;
+		uint8_t thinkSnap[400];
 		memcpy(thinkSnap, w->pendingThinkRaw, sizeof(thinkSnap));
 		w->jobPending = false;
+		/* Skip stale queued snapshots superseded before pickup. */
+		if (gen != w->activeGeneration) {
+			continue;
+		}
+		w->runningGeneration = gen;
+		w->runningCancel = false;
 		w->jobRunning = true;
-		pthread_mutex_unlock(&w->mu);
+		AiWorkerMutexUnlock(&w->mu);
 
 		struct PoketopiaAiBattleJobState res;
-		ExecuteAiBattleThink(gen, seq, bdb, &sessSnap, thinkSnap, &w->cancelRequested, &res);
+		ExecuteAiBattleThink(gen, seq, bdb, &sessSnap, thinkSnap, &w->runningCancel, &res);
+		res.turnNumber = turnNumber;
+		res.timeBudgetMs = timeBudgetMs;
+		res.promptType = promptType;
+		res.format = format;
+		res.policyTier = policyTier;
+		res.ranAsync = true;
 
-		pthread_mutex_lock(&w->mu);
+		AiWorkerMutexLock(&w->mu);
 		w->jobRunning = false;
+		w->runningGeneration = 0u;
+		w->runningCancel = false;
 		/* Discard completion if a newer job, state sync, or shutdown superseded gen. */
 		if (gen == w->activeGeneration && !w->shutdown) {
 			w->result = res;
 			w->jobDone = true;
 		}
-		pthread_cond_broadcast(&w->cvDone);
-		pthread_mutex_unlock(&w->mu);
+		AiWorkerCondBroadcast(&w->cvDone);
 	}
-	return NULL;
+	AiWorkerMutexUnlock(&w->mu);
+	AI_WORKER_THREAD_RETURN;
 }
 #endif
 
@@ -5615,19 +5756,19 @@ static struct PoketopiaAiBattleWorker* EnsureAiBattleWorker(struct GBAPoketopiaE
 	if (!w) {
 		return NULL;
 	}
-#ifdef USE_PTHREADS
-	if (pthread_mutex_init(&w->mu, NULL) != 0) {
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+	if (!AiWorkerMutexInit(&w->mu)) {
 		free(w);
 		return NULL;
 	}
-	if (pthread_cond_init(&w->cv, NULL) != 0) {
-		pthread_mutex_destroy(&w->mu);
+	if (!AiWorkerCondInit(&w->cv)) {
+		AiWorkerMutexDestroy(&w->mu);
 		free(w);
 		return NULL;
 	}
-	if (pthread_cond_init(&w->cvDone, NULL) != 0) {
-		pthread_cond_destroy(&w->cv);
-		pthread_mutex_destroy(&w->mu);
+	if (!AiWorkerCondInit(&w->cvDone)) {
+		AiWorkerCondDestroy(&w->cv);
+		AiWorkerMutexDestroy(&w->mu);
 		free(w);
 		return NULL;
 	}
@@ -5636,21 +5777,53 @@ static struct PoketopiaAiBattleWorker* EnsureAiBattleWorker(struct GBAPoketopiaE
 	return w;
 }
 
+/*
+ * Invalidates pending/completed results and signals any in-flight job to abort
+ * without blocking the emulation thread. Safe whenever the caller only mutates
+ * ext->aiBattleSession (the worker reads its own stack snapshot + immutable bdb).
+ */
+static void CancelAiBattleWorkerAsync(struct PoketopiaAiBattleWorker* w) {
+	if (!w) {
+		return;
+	}
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+	AiWorkerMutexLock(&w->mu);
+	w->activeGeneration++;
+	w->jobPending = false;
+	w->jobDone = false;
+	if (w->jobRunning) {
+		w->runningCancel = true;
+	}
+	AiWorkerMutexUnlock(&w->mu);
+#else
+	w->activeGeneration++;
+	w->jobPending = false;
+	w->jobDone = false;
+#endif
+}
+
+/*
+ * Cancels any pending/running job and waits until the worker is completely idle.
+ * Required before mutating/freeing bdb, destroying the worker, or running a
+ * blocking synchronous solve.
+ */
 static void CancelAndWaitAiBattleWorker(struct PoketopiaAiBattleWorker* w) {
 	if (!w) {
 		return;
 	}
-#ifdef USE_PTHREADS
-	pthread_mutex_lock(&w->mu);
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+	AiWorkerMutexLock(&w->mu);
 	w->activeGeneration++;
-	w->cancelRequested = true;
 	w->jobPending = false;
 	w->jobDone = false;
-	while (w->jobRunning) {
-		pthread_cond_wait(&w->cvDone, &w->mu);
+	if (w->jobRunning) {
+		w->runningCancel = true;
 	}
-	w->cancelRequested = false;
-	pthread_mutex_unlock(&w->mu);
+	while (w->jobRunning) {
+		AiWorkerCondWait(&w->cvDone, &w->mu);
+	}
+	w->runningCancel = false;
+	AiWorkerMutexUnlock(&w->mu);
 #else
 	w->activeGeneration++;
 	w->jobPending = false;
@@ -5663,23 +5836,25 @@ static void DestroyAiBattleWorker(struct GBAPoketopiaExt* ext) {
 		return;
 	}
 	struct PoketopiaAiBattleWorker* w = ext->aiBattleWorker;
-#ifdef USE_PTHREADS
-	pthread_mutex_lock(&w->mu);
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+	AiWorkerMutexLock(&w->mu);
 	w->activeGeneration++;
 	w->shutdown = true;
-	w->cancelRequested = true;
 	w->jobPending = false;
 	w->jobDone = false;
-	pthread_cond_broadcast(&w->cv);
-	pthread_mutex_unlock(&w->mu);
+	if (w->jobRunning) {
+		w->runningCancel = true;
+	}
+	AiWorkerCondBroadcast(&w->cv);
+	AiWorkerMutexUnlock(&w->mu);
 
 	if (w->threadStarted) {
-		pthread_join(w->thread, NULL);
+		AiWorkerThreadJoin(&w->thread);
 		w->threadStarted = false;
 	}
-	pthread_cond_destroy(&w->cvDone);
-	pthread_cond_destroy(&w->cv);
-	pthread_mutex_destroy(&w->mu);
+	AiWorkerCondDestroy(&w->cvDone);
+	AiWorkerCondDestroy(&w->cv);
+	AiWorkerMutexDestroy(&w->mu);
 #endif
 	free(w);
 	ext->aiBattleWorker = NULL;
@@ -5721,6 +5896,55 @@ static void RecordAiBattleThinkTelemetry(
 			ext->aiBattleTelemetry.switchDecisionCount++;
 		}
 	}
+}
+
+/*
+ * Appends a structured JSONL diagnostic record for each completed HPTL battle AI
+ * think RPC when POKE_PLAY_LOG_PATH is active.
+ *
+ * Preconditions:
+ *   ext != NULL, res != NULL (gba may be NULL; frame defaults to 0).
+ * Postconditions:
+ *   No-op when play logging is disabled; otherwise appends one JSON line and flushes.
+ */
+static void PlayLogAiBattleThink(
+	const struct GBA* gba,
+	struct GBAPoketopiaExt* ext,
+	const struct PoketopiaAiBattleJobState* res) {
+	FILE* f = PlayLogEnsureOpen(ext);
+	if (!f || !res) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	bool warn = (res->outStatus == POKE_AIB_STATUS_ERR_INVALID
+		|| res->outStatus == POKE_AIB_STATUS_ERR_NO_DB
+		|| res->outFallbackUsed != 0u);
+	fprintf(f,
+		"{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"ai_battle_think\","
+		"\"status\":%u,\"mode\":\"%s\",\"format\":\"%s\",\"turn\":%u,\"prompt\":%u,"
+		"\"policy\":%u,\"budgetMs\":%u,\"elapsedMs\":%u,\"nodes\":%u,\"depth\":%u,"
+		"\"fallback\":%u,\"score\":%d,\"act0\":%u,\"mv0\":%u,\"act1\":%u,\"mv1\":%u}\n",
+		ts,
+		(unsigned) PlayLogFrame(gba),
+		warn ? "warn" : "info",
+		(unsigned) res->outStatus,
+		res->ranAsync ? "async" : "sync",
+		res->format ? "doubles" : "singles",
+		(unsigned) res->turnNumber,
+		(unsigned) res->promptType,
+		(unsigned) res->policyTier,
+		(unsigned) res->timeBudgetMs,
+		(unsigned) res->outElapsedMs,
+		(unsigned) res->outNodesEvaluated,
+		(unsigned) res->outSearchDepth,
+		(unsigned) res->outFallbackUsed,
+		(int) res->outBestScore,
+		(unsigned) res->outDecisions[0].actionType,
+		(unsigned) res->outDecisions[0].moveSlot,
+		(unsigned) res->outDecisions[1].actionType,
+		(unsigned) res->outDecisions[1].moveSlot);
+	fflush(f);
 }
 
 /*
@@ -5775,7 +5999,7 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 
 	switch (opCode) {
 	case POKE_AIB_OP_INIT: {
-		CancelAndWaitAiBattleWorker(w);
+		CancelAiBattleWorkerAsync(w);
 		struct PoketopiaAiBattleInitReq initReq;
 		DecodeInitPayload(raw + 0x010u, &initReq);
 		w->hasInit = true;
@@ -5794,7 +6018,7 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 	}
 
 	case POKE_AIB_OP_SYNC_SELF: {
-		CancelAndWaitAiBattleWorker(w);
+		CancelAiBattleWorkerAsync(w);
 		struct PoketopiaAiBattleSession* sess = EnsureAiBattleSession(ext);
 		if (sess) {
 			DecodeAndApplySelfSync(raw + 0x010u, sess);
@@ -5808,7 +6032,7 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 	}
 
 	case POKE_AIB_OP_OBSERVE_EVENTS: {
-		CancelAndWaitAiBattleWorker(w);
+		CancelAiBattleWorkerAsync(w);
 		struct PoketopiaAiBattleSession* sess = EnsureAiBattleSession(ext);
 		if (sess) {
 			DecodeAndApplyObserve(raw + 0x010u, sess);
@@ -5830,10 +6054,10 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 			ext->invalidPacketsRejected++;
 			return false;
 		}
-		CancelAndWaitAiBattleWorker(w);
 
 		struct PoketopiaAiBattleDatabase* bdb = EnsureAiBattleDb(ext);
 		if (!bdb) {
+			CancelAiBattleWorkerAsync(w);
 			ZeroAiBattleResultInEwram(raw);
 			raw[0x00Eu] = POKE_AIB_STATUS_ERR_NO_DB;
 			ext->aiBattleTelemetry.errorCount++;
@@ -5843,6 +6067,7 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		}
 		struct PoketopiaAiBattleSession* sess = EnsureAiBattleSession(ext);
 		if (!w->hasInit || !sess) {
+			CancelAiBattleWorkerAsync(w);
 			ZeroAiBattleResultInEwram(raw);
 			raw[0x00Eu] = POKE_AIB_STATUS_ERR_INVALID;
 			ext->aiBattleTelemetry.errorCount++;
@@ -5851,61 +6076,90 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 			return false;
 		}
 		w->bdb = bdb;
-		ext->aiBattleTelemetry.lastTurnNumber = ReadLE16(raw + 0x010u);
+		uint16_t turnNumber = ReadLE16(raw + 0x010u);
+		uint16_t timeBudgetMs = ReadLE16(raw + 0x012u);
+		uint8_t promptType = raw[0x014u];
+		ext->aiBattleTelemetry.lastTurnNumber = turnNumber;
 
 		if (reqMode == POKE_AIB_REQ_SYNC_BLOCKING) {
+			CancelAndWaitAiBattleWorker(w);
 			uint64_t syncGen;
-#ifdef USE_PTHREADS
-			pthread_mutex_lock(&w->mu);
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+			AiWorkerMutexLock(&w->mu);
 			syncGen = ++w->activeGeneration;
-			pthread_mutex_unlock(&w->mu);
+			AiWorkerMutexUnlock(&w->mu);
 #else
 			syncGen = ++w->activeGeneration;
 #endif
+			volatile bool noCancel = false;
 			struct PoketopiaAiBattleJobState res;
-			ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+			ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &noCancel, &res);
+			res.turnNumber = turnNumber;
+			res.timeBudgetMs = timeBudgetMs;
+			res.promptType = promptType;
+			res.format = sess->format;
+			res.policyTier = sess->policyTier;
+			res.ranAsync = false;
 			struct PoketopiaAiBattlePacket recPkt;
 			memset(&recPkt, 0, sizeof(recPkt));
 			memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
 			PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 			WriteAiBattleResultToEwram(raw, &res);
 			RecordAiBattleThinkTelemetry(ext, &res);
+			PlayLogAiBattleThink(gba, ext, &res);
 			ext->validPacketsReceived++;
 			return true;
 		}
 
-#ifdef USE_PTHREADS
+#ifdef POKE_AIB_HAS_WORKER_THREAD
 		if (!w->threadStarted) {
-			if (pthread_create(&w->thread, NULL, AiBattleWorkerMain, w) != 0) {
+			if (!AiWorkerThreadStart(&w->thread, AiBattleWorkerMain, w)) {
 				/* Fall back synchronously rather than leaving the caller stuck polling forever. */
-				pthread_mutex_lock(&w->mu);
+				CancelAndWaitAiBattleWorker(w);
+				AiWorkerMutexLock(&w->mu);
 				uint64_t syncGen = ++w->activeGeneration;
-				pthread_mutex_unlock(&w->mu);
+				AiWorkerMutexUnlock(&w->mu);
+				volatile bool noCancel = false;
 				struct PoketopiaAiBattleJobState res;
-				ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+				ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &noCancel, &res);
+				res.turnNumber = turnNumber;
+				res.timeBudgetMs = timeBudgetMs;
+				res.promptType = promptType;
+				res.format = sess->format;
+				res.policyTier = sess->policyTier;
+				res.ranAsync = false;
 				struct PoketopiaAiBattlePacket recPkt;
 				memset(&recPkt, 0, sizeof(recPkt));
 				memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
 				PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 				WriteAiBattleResultToEwram(raw, &res);
 				RecordAiBattleThinkTelemetry(ext, &res);
+				PlayLogAiBattleThink(gba, ext, &res);
 				ext->validPacketsReceived++;
 				return true;
 			}
 			w->threadStarted = true;
 		}
 
-		pthread_mutex_lock(&w->mu);
+		/* Enqueue the new snapshot atomically; cancel any in-flight stale job without blocking. */
+		AiWorkerMutexLock(&w->mu);
 		w->pendingGeneration = ++w->activeGeneration;
 		w->pendingSequence = sequence;
+		w->pendingTurnNumber = turnNumber;
+		w->pendingTimeBudgetMs = timeBudgetMs;
+		w->pendingPromptType = promptType;
+		w->pendingFormat = sess->format;
+		w->pendingPolicyTier = sess->policyTier;
 		w->pendingBdb = bdb;
 		w->pendingSession = *sess;
 		memcpy(w->pendingThinkRaw, raw + 0x010u, sizeof(w->pendingThinkRaw));
-		w->cancelRequested = false;
 		w->jobDone = false;
 		w->jobPending = true;
-		pthread_cond_signal(&w->cv);
-		pthread_mutex_unlock(&w->mu);
+		if (w->jobRunning) {
+			w->runningCancel = true;
+		}
+		AiWorkerCondSignal(&w->cv);
+		AiWorkerMutexUnlock(&w->mu);
 
 		/* Record live turn/slot state after snapshotting pre-turn state for the worker. */
 		struct PoketopiaAiBattlePacket recPkt;
@@ -5921,14 +6175,22 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 #else
 		{
 			uint64_t syncGen = ++w->activeGeneration;
+			volatile bool noCancel = false;
 			struct PoketopiaAiBattleJobState res;
-			ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &w->cancelRequested, &res);
+			ExecuteAiBattleThink(syncGen, sequence, bdb, sess, raw + 0x010u, &noCancel, &res);
+			res.turnNumber = turnNumber;
+			res.timeBudgetMs = timeBudgetMs;
+			res.promptType = promptType;
+			res.format = sess->format;
+			res.policyTier = sess->policyTier;
+			res.ranAsync = false;
 			struct PoketopiaAiBattlePacket recPkt;
 			memset(&recPkt, 0, sizeof(recPkt));
 			memcpy(recPkt.payload.raw, raw + 0x010u, sizeof(recPkt.payload.raw));
 			PoketopiaAiBattleSessionRecordThinkState(sess, &recPkt);
 			WriteAiBattleResultToEwram(raw, &res);
 			RecordAiBattleThinkTelemetry(ext, &res);
+			PlayLogAiBattleThink(gba, ext, &res);
 			ext->validPacketsReceived++;
 			return true;
 		}
@@ -5941,20 +6203,22 @@ static bool HandlePokeExtAiBattle(struct GBA* gba, struct GBAPoketopiaExt* ext, 
 		struct PoketopiaAiBattleJobState res;
 		memset(&res, 0, sizeof(res));
 
-#ifdef USE_PTHREADS
-		pthread_mutex_lock(&w->mu);
+#ifdef POKE_AIB_HAS_WORKER_THREAD
+		AiWorkerMutexLock(&w->mu);
 		if (w->jobDone && w->result.generation == w->activeGeneration) {
 			res = w->result;
 			w->jobDone = false;
 			ready = true;
-		} else if (w->jobPending || w->jobRunning) {
+		} else if ((w->jobPending && w->pendingGeneration == w->activeGeneration)
+				|| (w->jobRunning && w->runningGeneration == w->activeGeneration)) {
 			busy = true;
 		}
-		pthread_mutex_unlock(&w->mu);
+		AiWorkerMutexUnlock(&w->mu);
 #endif
 		if (ready) {
 			WriteAiBattleResultToEwram(raw, &res);
 			RecordAiBattleThinkTelemetry(ext, &res);
+			PlayLogAiBattleThink(gba, ext, &res);
 		} else if (busy) {
 			ZeroAiBattleResultInEwram(raw);
 			raw[0x00Eu] = POKE_AIB_STATUS_PENDING;

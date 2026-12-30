@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -6479,6 +6480,100 @@ int main(int argc, char** argv) {{
         pkt.payload.think.active[p].hpPct = 100u;
     }}
     SendHptl(gba, addr, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_PENDING) {{
+        fprintf(stderr, "ASYNC doubles start expected PENDING got %u\\n", pkt.outStatus);
+        return 21;
+    }}
+    struct timespec sleep5 = {{0, 5000000L}};
+    nanosleep(&sleep5, NULL);
+
+    /* Non-blocking OBSERVE_EVENTS must supersede the in-flight job without stalling or leaking PENDING. */
+    uint64_t tobs0 = NowMs();
+    InitPkt(&pkt, POKE_AIB_OP_OBSERVE_EVENTS, POKE_AIB_REQ_SYNC_BLOCKING, seq++);
+    pkt.payload.observe.eventCount = 0u;
+    SendHptl(gba, addr, &pkt);
+    uint64_t obsMs = NowMs() - tobs0;
+    if (pkt.outStatus != POKE_AIB_STATUS_OK || obsMs > 250u) {{
+        fprintf(stderr, "OBSERVE_EVENTS non-blocking cancel failed status=%u ms=%llu\\n",
+                pkt.outStatus, (unsigned long long)obsMs);
+        return 22;
+    }}
+    InitPkt(&pkt, POKE_AIB_OP_THINK_POLL, POKE_AIB_REQ_ASYNC, seq++);
+    SendHptl(gba, addr, &pkt);
+    if (pkt.outStatus != POKE_AIB_STATUS_ERR_INVALID) {{
+        fprintf(stderr, "POLL after non-blocking OBSERVE_EVENTS expected ERR_INVALID got %u\\n", pkt.outStatus);
+        return 23;
+    }}
+
+    /* Superseding async THINK_START must cancel the prior job without cancelling itself. */
+    InitPkt(&pkt, POKE_AIB_OP_THINK_START, POKE_AIB_REQ_ASYNC, seq++);
+    pkt.payload.think.turnNumber = 2u;
+    pkt.payload.think.timeBudgetMs = 50000u;
+    pkt.payload.think.promptType = POKE_AIB_PROMPT_ACTION;
+    pkt.payload.think.activeMask = 0x0Fu;
+    pkt.payload.think.slotOrderNeeded = 0x03u;
+    pkt.payload.think.selfPartyAliveMask = 0x3Fu;
+    for (int p = 0; p < 4; ++p) {{
+        pkt.payload.think.active[p].species = {SP_GARCHOMP};
+        pkt.payload.think.active[p].partySlot = (uint8_t)(p >= 2 ? 1 : 0);
+        pkt.payload.think.active[p].curHp = 183u; pkt.payload.think.active[p].maxHp = 183u;
+        pkt.payload.think.active[p].hpPct = 100u;
+    }}
+    SendHptl(gba, addr, &pkt);
+    nanosleep(&sleep5, NULL);
+
+    uint64_t tsup0 = NowMs();
+    InitPkt(&pkt, POKE_AIB_OP_THINK_START, POKE_AIB_REQ_ASYNC, seq++);
+    pkt.payload.think.turnNumber = 3u;
+    pkt.payload.think.timeBudgetMs = 800u;
+    pkt.payload.think.promptType = POKE_AIB_PROMPT_ACTION;
+    pkt.payload.think.activeMask = 0x0Fu;
+    pkt.payload.think.slotOrderNeeded = 0x03u;
+    pkt.payload.think.selfPartyAliveMask = 0x3Fu;
+    for (int p = 0; p < 4; ++p) {{
+        pkt.payload.think.active[p].species = {SP_GARCHOMP};
+        pkt.payload.think.active[p].partySlot = (uint8_t)(p >= 2 ? 1 : 0);
+        pkt.payload.think.active[p].curHp = 183u; pkt.payload.think.active[p].maxHp = 183u;
+        pkt.payload.think.active[p].hpPct = 100u;
+    }}
+    SendHptl(gba, addr, &pkt);
+    uint64_t supMs = NowMs() - tsup0;
+    if (pkt.outStatus != POKE_AIB_STATUS_PENDING || supMs > 250u) {{
+        fprintf(stderr, "Superseding THINK_START failed status=%u ms=%llu\\n",
+                pkt.outStatus, (unsigned long long)supMs);
+        return 24;
+    }}
+    bool gotSuperseded = false;
+    for (int i = 0; i < 600; ++i) {{
+        nanosleep(&sleep5, NULL);
+        InitPkt(&pkt, POKE_AIB_OP_THINK_POLL, POKE_AIB_REQ_ASYNC, seq++);
+        SendHptl(gba, addr, &pkt);
+        if (pkt.outStatus == POKE_AIB_STATUS_OK || pkt.outStatus == POKE_AIB_STATUS_TIMEOUT_BEST) {{
+            gotSuperseded = (pkt.outNodesEvaluated > 0u);
+            break;
+        }}
+        if (pkt.outStatus != POKE_AIB_STATUS_PENDING) {{
+            fprintf(stderr, "Superseding POLL unexpected status=%u\\n", pkt.outStatus);
+            return 25;
+        }}
+    }}
+    if (!gotSuperseded) {{ fprintf(stderr, "Superseding THINK_START did not complete\\n"); return 26; }}
+
+    /* Start another 50s async Doubles think and verify prompt worker cancel on GBAPoketopiaReset. */
+    InitPkt(&pkt, POKE_AIB_OP_THINK_START, POKE_AIB_REQ_ASYNC, seq++);
+    pkt.payload.think.turnNumber = 4u;
+    pkt.payload.think.timeBudgetMs = 50000u;
+    pkt.payload.think.promptType = POKE_AIB_PROMPT_ACTION;
+    pkt.payload.think.activeMask = 0x0Fu;
+    pkt.payload.think.slotOrderNeeded = 0x03u;
+    pkt.payload.think.selfPartyAliveMask = 0x3Fu;
+    for (int p = 0; p < 4; ++p) {{
+        pkt.payload.think.active[p].species = {SP_GARCHOMP};
+        pkt.payload.think.active[p].partySlot = (uint8_t)(p >= 2 ? 1 : 0);
+        pkt.payload.think.active[p].curHp = 183u; pkt.payload.think.active[p].maxHp = 183u;
+        pkt.payload.think.active[p].hpPct = 100u;
+    }}
+    SendHptl(gba, addr, &pkt);
     struct timespec sleep20 = {{0, 20000000L}};
     nanosleep(&sleep20, NULL);
     uint64_t tr0 = NowMs();
@@ -6531,8 +6626,24 @@ int main(int argc, char** argv) {{
             if comp.returncode != 0:
                 check("host_hptl_libmgba_e2e", False, comp.stderr.strip())
             else:
-                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=15, check=False)
-                check("host_hptl_libmgba_e2e", run.returncode == 0, run.stderr.strip())
+                log_path = Path(td) / "play_hptl.jsonl"
+                env = dict(os.environ)
+                env["POKE_PLAY_LOG_PATH"] = str(log_path)
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=15, env=env, check=False)
+                log_ok = False
+                log_detail = run.stderr.strip()
+                if run.returncode == 0 and log_path.is_file():
+                    think_events = [
+                        json.loads(line)
+                        for line in log_path.read_text(encoding="utf-8").splitlines()
+                        if line.strip()
+                    ]
+                    ai_thinks = [e for e in think_events if e.get("event") == "ai_battle_think"]
+                    modes = {e.get("mode") for e in ai_thinks}
+                    log_ok = ("sync" in modes and "async" in modes and len(ai_thinks) >= 3)
+                    if not log_ok:
+                        log_detail = f"missing ai_battle_think modes={modes} count={len(ai_thinks)}"
+                check("host_hptl_libmgba_e2e", run.returncode == 0 and log_ok, log_detail)
     except Exception as exc:
         check("host_hptl_libmgba_e2e", False, str(exc))
 
