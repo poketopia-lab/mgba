@@ -7443,6 +7443,402 @@ int main(int argc, char** argv) {
         finally:
             ga.evaluate_population = orig_eval
 
+    # --- Phase 2 Task 7: Mode-Aware Self-Play, Greedy Policy & Regularized GA v2 ---
+
+    # 1. Mode-aware --self-play for Passive (0x60), Balance (0x5F), and Full (0x7F).
+    for mode_hex, mode_int, label in (("0x60", 0x60, "passive"), ("0x5F", 0x5F, "balance"), ("0x7F", 0x7F, "full")):
+        cmd_m = [
+            str(cli_bin),
+            "--self-play",
+            "--assets", str(assets_dir),
+            "--format", "1",
+            "--mode-mask", mode_hex,
+            "--weights-a", str(weights_doubles),
+            "--weights-b", str(weights_doubles),
+            "--matches", "4",
+            "--seed", "88",
+            "--time-budget-ms", "15",
+            "--max-turns", "40",
+        ]
+        rm = subprocess.run(cmd_m, text=True, capture_output=True, timeout=60, check=False)
+        if rm.returncode != 0:
+            check(f"p2_t7_self_play_mode_{label}", False, f"rc={rm.returncode} err={rm.stderr.strip()}")
+        else:
+            dm = json.loads(rm.stdout.strip().splitlines()[-1])
+            want_passive = (mode_int & 0x20) != 0
+            passive_cnt = int(dm.get("passiveMonAssignments", 0))
+            ok_m = (
+                dm.get("ok") is True
+                and dm.get("modeMask") == mode_int
+                and dm.get("opponentPolicy") == "search"
+                and (dm["winsA"] + dm["winsB"] + dm["draws"]) == 4
+                and float(dm.get("timeoutOrLoopRateA", 1.0)) == 0.0
+                and (passive_cnt > 0 if want_passive else passive_cnt == 0)
+            )
+            check(
+                f"p2_t7_self_play_mode_{label}",
+                ok_m,
+                f"mask={dm.get('modeMask')} policy={dm.get('opponentPolicy')} passives={passive_cnt} to={dm.get('timeoutOrLoopRateA')}",
+            )
+
+    # 2. Offensive greedy opponent policy determinism, schema, and clean play.
+    for fmt_int, fmt_name, wpath in ((0, "singles", weights_singles), (1, "doubles", weights_doubles)):
+        cmd_g = [
+            str(cli_bin),
+            "--self-play",
+            "--assets", str(assets_dir),
+            "--format", str(fmt_int),
+            "--mode-mask", "0x40",
+            "--opponent-policy", "greedy",
+            "--weights-a", str(wpath),
+            "--weights-b", str(wpath),
+            "--matches", "4",
+            "--seed", "77",
+            "--time-budget-ms", "15",
+            "--max-turns", "40",
+        ]
+        rg1 = subprocess.run(cmd_g, text=True, capture_output=True, timeout=60, check=False)
+        rg2 = subprocess.run(cmd_g, text=True, capture_output=True, timeout=60, check=False)
+        if rg1.returncode != 0 or rg2.returncode != 0:
+            check(f"p2_t7_greedy_{fmt_name}", False, f"rc={rg1.returncode}/{rg2.returncode} err={rg1.stderr.strip()}")
+        else:
+            dg1 = json.loads(rg1.stdout.strip().splitlines()[-1])
+            dg2 = json.loads(rg2.stdout.strip().splitlines()[-1])
+            ok_g = (
+                dg1.get("ok") is True
+                and dg1.get("opponentPolicy") == "greedy"
+                and dg1.get("modeMask") == 0x40
+                and (dg1["winsA"] + dg1["winsB"] + dg1["draws"]) == 4
+                and dg1["winsA"] == dg2["winsA"]
+                and dg1["winsB"] == dg2["winsB"]
+                and dg1["draws"] == dg2["draws"]
+                and dg1["avgKoDiffA"] == dg2["avgKoDiffA"]
+                and dg1["avgTurns"] == dg2["avgTurns"]
+                and float(dg1.get("timeoutOrLoopRateA", 1.0)) == 0.0
+                and float(dg1.get("excessSwitchRateA", 1.0)) <= 0.5
+            )
+            check(
+                f"p2_t7_greedy_{fmt_name}",
+                ok_g,
+                f"W/L/D={dg1['winsA']}/{dg1['winsB']}/{dg1['draws']} ko={dg1['avgKoDiffA']} ex_sw={dg1['excessSwitchRateA']}",
+            )
+
+    # 3. Direct C11 fair-play passive belief, switch-in passive reveal, and greedy targeting checks.
+    p2_t7_c_src = r"""
+#define _POSIX_C_SOURCE 200809L
+#define POKE_BATTLE_CLI_UNIT_TEST 1
+#include "poketopia_battle_cli.c"
+#include <stdio.h>
+#include <stdlib.h>
+
+static void InitMon(struct PoketopiaSimMon* m, uint16_t sp, uint16_t ab, uint16_t passive,
+    uint16_t item, uint16_t m0, uint16_t m1, uint16_t hp, uint16_t maxHp, uint16_t spe,
+    uint8_t t1, uint8_t t2) {
+    memset(m, 0, sizeof(*m));
+    m->species = sp; m->baseSpecies = sp; m->ability = ab; m->passiveAbility = passive; m->item = item;
+    m->moves[0] = m0; m->moves[1] = m1;
+    m->pp[0] = m0 ? 10u : 0u; m->pp[1] = m1 ? 10u : 0u;
+    m->level = 50u; m->curHp = hp; m->maxHp = maxHp; m->baseMaxHp = maxHp;
+    m->stats[0] = 120u; m->stats[1] = 100u; m->stats[2] = 120u; m->stats[3] = 100u; m->stats[4] = spe;
+    m->type1 = t1; m->type2 = t2; m->baseType1 = t1; m->baseType2 = t2;
+    m->teraType = t1; m->dynamaxLevel = 10u;
+    m->fainted = (hp == 0u) ? 1u : 0u;
+}
+
+static void InitSessPairMode(const struct PoketopiaAiBattleDatabase* bdb,
+    const struct PoketopiaSimState* sim, uint8_t format, uint8_t modeMask,
+    struct PoketopiaAiBattleSession* sessA, struct PoketopiaAiBattleSession* sessB) {
+    struct PoketopiaAiBattleInitReq ra, rb;
+    memset(&ra, 0, sizeof(ra)); memset(&rb, 0, sizeof(rb));
+    ra.format = format; ra.actingSide = 0u; ra.balanceModeMask = modeMask;
+    rb.format = format; rb.actingSide = 1u; rb.balanceModeMask = modeMask;
+    ra.allowedGimmickMask = POKE_AI_GIMMICK_ALL; ra.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    rb.allowedGimmickMask = POKE_AI_GIMMICK_ALL; rb.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    ra.oppCount = sim->partyCount[1]; ra.selfCount = sim->partyCount[0];
+    rb.oppCount = sim->partyCount[0]; rb.selfCount = sim->partyCount[1];
+    for (uint8_t i = 0; i < sim->partyCount[1]; ++i) {
+        ra.oppSpecies[i] = sim->party[1][i].species; ra.oppLevel[i] = 50u;
+        ra.oppType1[i] = sim->party[1][i].type1; ra.oppType2[i] = sim->party[1][i].type2;
+        ra.oppRevealPolicy[i] = POKE_AI_POLICY_PUBLIC;
+    }
+    for (uint8_t i = 0; i < sim->partyCount[0]; ++i) {
+        rb.oppSpecies[i] = sim->party[0][i].species; rb.oppLevel[i] = 50u;
+        rb.oppType1[i] = sim->party[0][i].type1; rb.oppType2[i] = sim->party[0][i].type2;
+        rb.oppRevealPolicy[i] = POKE_AI_POLICY_PUBLIC;
+    }
+    PoketopiaAiBattleSessionInit(sessA, bdb, &ra);
+    PoketopiaAiBattleSessionInit(sessB, bdb, &rb);
+}
+
+int main(int argc, char** argv) {
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 4;
+
+    int rc = 0;
+    /* A: Fair-play passive belief must NOT leak real->passiveAbility when unrevealed & prior==0. */
+    {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.balanceModeMask = POKE_AI_BALANCE_MASK_PASSIVE | POKE_AI_BALANCE_MASK_CHAMPIONS;
+        sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
+        InitMon(&sim.party[0][0], 485u, 18u, 0u, 0u, 53u, 430u, 200u, 200u, 100u, 11u, 9u);
+        InitMon(&sim.party[1][0], 727u, 66u, 22u, 0u, 394u, 282u, 200u, 200u, 90u, 11u, 18u);
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        struct PoketopiaAiBattleSession sA, sB;
+        InitSessPairMode(&bdb, &sim, POKE_AI_FORMAT_SINGLES, sim.balanceModeMask, &sA, &sB);
+        sA.opp[0].revealedPassiveAbility = 0u;
+        sA.opp[0].passivePriorPermille = 0u;
+        struct PoketopiaSimState view;
+        CliBuildPerspectiveState(&bdb, &sA, &sim, 0u, POKE_AI_GIMMICK_ALL, &view);
+        if (view.party[1][0].passiveAbility != 0u) {
+            fprintf(stderr, "passive leaked with prior=0: got=%u\n", view.party[1][0].passiveAbility);
+            rc = 11;
+        }
+        /* Revealed passive takes precedence (when distinct from ability) and dup-suppresses against dst->ability. */
+        sA.opp[0].revealedAbility = 66u;
+        sA.opp[0].revealedPassiveAbility = 22u;
+        CliBuildPerspectiveState(&bdb, &sA, &sim, 0u, POKE_AI_GIMMICK_ALL, &view);
+        if (view.party[1][0].passiveAbility != 22u) {
+            fprintf(stderr, "revealed passive missing: got=%u (ab=%u)\n", view.party[1][0].passiveAbility, view.party[1][0].ability);
+            rc = 12;
+        }
+        sA.opp[0].revealedAbility = 22u;
+        CliBuildPerspectiveState(&bdb, &sA, &sim, 0u, POKE_AI_GIMMICK_ALL, &view);
+        if (view.party[1][0].passiveAbility != 0u) {
+            fprintf(stderr, "dup passive not suppressed: got=%u\n", view.party[1][0].passiveAbility);
+            rc = 13;
+        }
+    }
+    /* B: Switch-in passive Intimidate emits POKE_AIB_EVT_ABILITY_REVEALED with POKE_AIB_EVT_FLAG_PASSIVE. */
+    if (rc == 0) {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.balanceModeMask = POKE_AI_BALANCE_MASK_PASSIVE | POKE_AI_BALANCE_MASK_CHAMPIONS;
+        sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
+        InitMon(&sim.party[0][0], 485u, 18u, 22u, 0u, 53u, 430u, 200u, 200u, 100u, 11u, 9u); /* passive Intimidate */
+        InitMon(&sim.party[1][0], 727u, 66u, 2u, 0u, 394u, 282u, 200u, 200u, 90u, 11u, 18u);  /* passive Drizzle */
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        struct PoketopiaAiBattleSession sA, sB;
+        InitSessPairMode(&bdb, &sim, POKE_AI_FORMAT_SINGLES, sim.balanceModeMask, &sA, &sB);
+        uint32_t seq = 1u;
+        CliApplyLeadSwitchIns(&bdb, &sim, &sA, &sB, &seq);
+        if (sB.opp[0].revealedPassiveAbility != 22u || sA.opp[0].revealedPassiveAbility != 2u
+                || sB.opp[0].revealedAbility != 0u || sA.opp[0].revealedAbility != 0u
+                || sim.weather != POKE_SIM_WEATHER_RAIN || sim.party[1][0].statStages[0] != -1) {
+            fprintf(stderr, "passive lead reveal failed revB=(%u,%u) revA=(%u,%u) wx=%u stg=%d\n",
+                sB.opp[0].revealedAbility, sB.opp[0].revealedPassiveAbility,
+                sA.opp[0].revealedAbility, sA.opp[0].revealedPassiveAbility,
+                sim.weather, (int)sim.party[1][0].statStages[0]);
+            rc = 14;
+        }
+    }
+    /* C: Greedy policy picks super-effective move, never targets own ally, respects Choice lock.
+     * Also verify passive Neutralizing Gas suppresses passive Intimidate reveal, and greedy post-KO switch. */
+    if (rc == 0 && bdb.simAbilities.neutralizingGas != 0u) {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.balanceModeMask = POKE_AI_BALANCE_MASK_PASSIVE | POKE_AI_BALANCE_MASK_CHAMPIONS;
+        sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
+        InitMon(&sim.party[0][0], 110u, bdb.simAbilities.neutralizingGas, 0u, 0u, 53u, 182u, 200u, 200u, 150u, 8u, 8u);
+        InitMon(&sim.party[1][0], 485u, 18u, 22u, 0u, 53u, 430u, 200u, 200u, 90u, 11u, 9u); /* passive Intimidate suppressed */
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        struct PoketopiaAiBattleSession sA, sB;
+        InitSessPairMode(&bdb, &sim, POKE_AI_FORMAT_SINGLES, sim.balanceModeMask, &sA, &sB);
+        uint32_t seq = 1u;
+        CliApplyLeadSwitchIns(&bdb, &sim, &sA, &sB, &seq);
+        if (sB.opp[0].revealedAbility != bdb.simAbilities.neutralizingGas
+                || sA.opp[0].revealedPassiveAbility != 0u
+                || sim.party[0][0].statStages[0] != 0) {
+            fprintf(stderr, "NG suppression failed revNG=%u revPass=%u stg=%d\n",
+                sB.opp[0].revealedAbility, sA.opp[0].revealedPassiveAbility, (int)sim.party[0][0].statStages[0]);
+            rc = 17;
+        }
+    }
+    if (rc == 0) {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_DOUBLES; sim.balanceModeMask = POKE_AI_BALANCE_MASK_CHAMPIONS;
+        sim.partyCount[0] = 2u; sim.partyCount[1] = 3u;
+        /* Side 1 Flank 0 has Tackle (33) and Flamethrower (53); Foe 0 is Grass/Steel (Ferrothorn 598) -> Flamethrower 4x! */
+        InitMon(&sim.party[0][0], 598u, 160u, 0u, 0u, 438u, 360u, 150u, 150u, 20u, 13u, 9u);
+        InitMon(&sim.party[0][1], 485u, 18u, 0u, 0u, 53u, 430u, 200u, 200u, 90u, 11u, 9u);
+        InitMon(&sim.party[1][0], 6u, 66u, 0u, 0u, 33u, 53u, 200u, 200u, 120u, 11u, 3u);
+        InitMon(&sim.party[1][1], 448u, 0u, 0u, 0u, 370u, 418u, 200u, 200u, 110u, 2u, 9u);
+        InitMon(&sim.party[1][2], 260u, 0u, 0u, 0u, 89u, 57u, 200u, 200u, 60u, 12u, 5u);
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[0][1] = 1u;
+        sim.activeIdx[1][0] = 0u; sim.activeIdx[1][1] = 1u;
+        struct PoketopiaAiBattleSession sA, sB;
+        InitSessPairMode(&bdb, &sim, POKE_AI_FORMAT_DOUBLES, sim.balanceModeMask, &sA, &sB);
+        struct PoketopiaSimSlotAction acts[POKE_SIM_MAX_FLANKS];
+        CliDecideGreedySideActions(&bdb, &sB, &sim, 1u, POKE_AI_GIMMICK_ALL, 0x3u, acts);
+        if (acts[0].actionType != POKE_SIM_ACT_MOVE || acts[0].moveSlot != 1u
+                || acts[0].targetSide != 0u || acts[0].targetFlank != 0u) {
+            fprintf(stderr, "greedy choice wrong: act=%u mv=%u tgt=(%u,%u)\n",
+                acts[0].actionType, acts[0].moveSlot, acts[0].targetSide, acts[0].targetFlank);
+            rc = 15;
+        }
+        /* Choice-locked into slot 0 (Tackle) must obey Choice lock. */
+        sim.party[1][0].choicedMove = 33u;
+        CliDecideGreedySideActions(&bdb, &sB, &sim, 1u, POKE_AI_GIMMICK_ALL, 0x3u, acts);
+        if (acts[0].moveSlot != 0u) {
+            fprintf(stderr, "greedy ignored Choice lock: mv=%u\n", acts[0].moveSlot);
+            rc = 16;
+        }
+        /* Greedy post-KO switch must pick the only healthy unoccupied bench slot (2). */
+        uint8_t sw = CliDecideGreedySwitch(&bdb, &sB, &sim, 1u, POKE_AI_GIMMICK_ALL, 0x3u);
+        if (sw != 2u) {
+            fprintf(stderr, "greedy switch wrong: sw=%u\n", sw);
+            rc = 18;
+        }
+    }
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return rc;
+}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "p2_t7_reg.c"
+            bpath = Path(td) / "p2_t7_reg"
+            cpath.write_text(p2_t7_c_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    f"-I{mgba_root / 'tools' / 'poketopia_assets'}",
+                    str(cpath),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("p2_t7_c_passive_and_greedy_unit", False, comp.stderr.splitlines()[0] if comp.stderr else str(comp.returncode))
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=15, check=False)
+                check("p2_t7_c_passive_and_greedy_unit", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("p2_t7_c_passive_and_greedy_unit", False, str(exc))
+
+    # 4. GA v2 L2 regularization, SINGLES_FROZEN_KEYS, and build_roster even-paired splits.
+    base_s = ga.load_weights_tsv(weights_singles)
+    base_d = ga.load_weights_tsv(weights_doubles)
+    same_stats = {"winRateA": 0.5, "avgKoDiffA": 0.0, "avgTurns": 10.0, "excessSwitchRateA": 0.0, "timeoutOrLoopRateA": 0.0}
+    drifted_s = dict(base_s)
+    drifted_s["ko_value"] = 1800
+    drifted_s["burn_physical_bonus"] = 350
+    try:
+        fit_base_l2 = ga.compute_fitness(same_stats, weights=base_s, baseline=base_s, l2_lambda=6.0)
+        fit_drift_l2 = ga.compute_fitness(same_stats, weights=drifted_s, baseline=base_s, l2_lambda=6.0)
+        check("p2_t7_ga_l2_penalizes_drift", fit_drift_l2 < fit_base_l2, f"base={fit_base_l2:.4f} drift={fit_drift_l2:.4f}")
+    except TypeError as exc:
+        check("p2_t7_ga_l2_penalizes_drift", False, str(exc))
+
+    import random
+    import os
+    frozen_keys = getattr(ga, "SINGLES_FROZEN_KEYS", ())
+    expected_frozen = {"fakeout_respect_weight", "redirect_support_bonus", "partner_combo_bonus"}
+    rng_f = random.Random(123)
+    try:
+        s_frozen_ok = set(frozen_keys) == expected_frozen
+        for _ in range(20):
+            p1 = ga.perturb_weights(base_s, rng_f, 0.25, frozen_keys=frozen_keys)
+            p2 = ga.perturb_weights(base_s, rng_f, 0.25, frozen_keys=frozen_keys)
+            ch = ga.crossover_and_mutate(p1, p2, rng_f, 0.25, frozen_keys=frozen_keys, baseline=base_s)
+            if any(p1[k] != base_s[k] or ch[k] != base_s[k] for k in expected_frozen):
+                s_frozen_ok = False
+                break
+        doubles_mutated = any(
+            ga.perturb_weights(base_d, rng_f, 0.25)[k] != base_d[k]
+            for _ in range(20)
+            for k in expected_frozen
+        )
+        check("p2_t7_ga_singles_frozen_keys", s_frozen_ok and doubles_mutated, f"frozen={frozen_keys} d_mut={doubles_mutated}")
+    except TypeError as exc:
+        check("p2_t7_ga_singles_frozen_keys", False, str(exc))
+
+    try:
+        roster_ok = True
+        detail_parts = []
+        for total in (4, 6, 12, 24):
+            r_no_e = ga.build_roster(base_s, None, total, greedy_fraction=0.35)
+            r_with_e = ga.build_roster(base_s, drifted_s, total, greedy_fraction=0.35)
+            for tag, r in ((f"noE{total}", r_no_e), (f"E{total}", r_with_e)):
+                counts = [slot[2] for slot in r]
+                policies = [slot[3] for slot in r]
+                if sum(counts) != total or any(c < 2 or (c % 2 != 0) for c in counts) or "greedy" not in policies or "search" not in policies:
+                    roster_ok = False
+                    detail_parts.append(f"{tag}={[(x[0], x[2], x[3]) for x in r]}")
+        check("p2_t7_ga_roster_even_paired_mixed", roster_ok, "; ".join(detail_parts) or "all even & paired")
+    except (TypeError, IndexError, ValueError) as exc:
+        check("p2_t7_ga_roster_even_paired_mixed", False, str(exc))
+
+    # 5. Small GA v2 smoke runs for passive (Singles & Doubles) and full (Doubles) + val seed check.
+    with tempfile.TemporaryDirectory() as td:
+        for fmt_name, profile in (("singles", "passive"), ("doubles", "passive"), ("doubles", "full")):
+            out_p2 = Path(td) / f"{fmt_name}_{profile}"
+            cmd_p2 = [
+                sys.executable, str(ga_script),
+                "--format", fmt_name,
+                "--profile", profile,
+                "--generations", "2",
+                "--population", "6",
+                "--matches-per-eval", "12",
+                "--greedy-fraction", "0.35",
+                "--l2-lambda", "6.0",
+                "--seed", "42",
+                "--time-budget-ms", "10",
+                "--max-turns", "30",
+                "--val-seed", "999",
+                "--val-matches", "4",
+                "--assets", str(assets_dir),
+                "--out-dir", str(out_p2),
+                "--cli", str(cli_bin),
+            ]
+            rp2 = subprocess.run(cmd_p2, text=True, capture_output=True, timeout=180, check=False)
+            best_tsv = out_p2 / f"best_weights_{fmt_name}_{profile}.tsv"
+            sum_json = out_p2 / f"{fmt_name}_{profile}_summary.json"
+            ok_files = rp2.returncode == 0 and best_tsv.is_file() and sum_json.is_file()
+            if not ok_files:
+                check(f"p2_t7_ga_smoke_{fmt_name}_{profile}", False, rp2.stderr.strip() or rp2.stdout.strip())
+                continue
+            dump = subprocess.run([str(cli_bin), "--weights-dump", str(best_tsv)], text=True, capture_output=True, timeout=10, check=False)
+            loaded = json.loads(dump.stdout) if dump.returncode == 0 else {}
+            sdata = json.loads(sum_json.read_text(encoding="utf-8"))
+            want_mask = {"passive": 0x60, "full": 0x7F}[profile]
+            frozen_ok = True
+            if fmt_name == "singles":
+                frozen_ok = all(loaded.get(k) == base_s[k] for k in expected_frozen)
+            ok_s = (
+                dump.returncode == 0
+                and len(loaded) == 38
+                and frozen_ok
+                and sdata.get("profile") == profile
+                and sdata.get("mode_mask") == want_mask
+                and sdata.get("generations_completed") == 2
+                and "best_greedy_win_rate" in sdata
+                and isinstance(sdata.get("validation"), dict)
+                and sdata["validation"].get("val_seed") == 999
+                and sdata["validation"].get("val_matches") == 4
+            )
+            check(
+                f"p2_t7_ga_smoke_{fmt_name}_{profile}",
+                ok_s,
+                f"mask={sdata.get('mode_mask')} greedy_wr={sdata.get('best_greedy_win_rate')} frozen_ok={frozen_ok}",
+            )
+
+    # 6. Stale CLI binary mtime rebuild check (M6).
+    with tempfile.TemporaryDirectory() as td:
+        stale_cli = Path(td) / "poketopia_battle_cli"
+        stale_cli.write_bytes(b"stale")
+        os.utime(stale_cli, (1_000_000, 1_000_000))
+        rebuilt = ga.ensure_battle_cli(mgba_root, stale_cli)
+        check(
+            "p2_t7_ga_stale_cli_rebuild",
+            rebuilt.is_file() and rebuilt.stat().st_size > 1024 and rebuilt.read_bytes() != b"stale",
+            f"size={rebuilt.stat().st_size if rebuilt.is_file() else 0}",
+        )
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 

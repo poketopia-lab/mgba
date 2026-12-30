@@ -160,6 +160,23 @@ TOURNAMENT_K = 3
 MUTATION_PROB = 0.35
 BLX_ALPHA = 0.25
 
+DEFAULT_GREEDY_FRACTION = 0.35
+DEFAULT_L2_LAMBDA = 6.0
+
+PROFILE_MODE_MASKS: dict[str, int] = {
+    "vanilla": 0x40,
+    "passive": 0x60,
+    "balance": 0x5F,
+    "full": 0x7F,
+}
+
+# Doubles-only weight keys present in WEIGHT_KEYS; frozen at baseline in Singles by default.
+SINGLES_FROZEN_KEYS: tuple[str, ...] = (
+    "fakeout_respect_weight",
+    "redirect_support_bonus",
+    "partner_combo_bonus",
+)
+
 
 def clamp_weight(key: str, value: float | int) -> int:
     """Round and clamp one weight value to its interpretable integer bounds."""
@@ -228,25 +245,64 @@ def write_weights_tsv(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def compute_fitness(stats: dict[str, Any]) -> float:
-    """Compute the multi-objective anti-loop fitness score from self-play metrics.
+def compute_l2_penalty(
+    weights: dict[str, int],
+    baseline: dict[str, int],
+    active_keys: tuple[str, ...] = WEIGHT_KEYS,
+) -> float:
+    """Compute normalized mean-squared L2 distance from ``baseline`` over ``active_keys``."""
+    if not active_keys:
+        return 0.0
+    acc = 0.0
+    for key in active_keys:
+        lo, hi = WEIGHT_BOUNDS[key]
+        scale = max(1.0, (hi - lo) * 0.5)
+        diff = (float(weights[key]) - float(baseline[key])) / scale
+        acc += diff * diff
+    return acc / len(active_keys)
 
-    Matches the Task 10 objective verbatim:
+
+def compute_fitness(
+    stats: dict[str, Any],
+    weights: dict[str, int] | None = None,
+    baseline: dict[str, int] | None = None,
+    l2_lambda: float = 0.0,
+    active_keys: tuple[str, ...] = WEIGHT_KEYS,
+) -> float:
+    """Compute the multi-objective anti-loop fitness score with optional L2 prior penalty.
+
+    Base objective:
       ``100.0 * win_rate + 12.0 * avg_ko_diff - 1.5 * avg_turns``
       ``- 3.0 * excess_switch_rate - 25.0 * timeout_or_loop_rate``
+    When ``l2_lambda > 0`` and both ``weights`` and ``baseline`` are given, subtracts
+    ``l2_lambda * compute_l2_penalty(weights, baseline, active_keys)``.
     """
-    return (
+    base_fit = (
         100.0 * float(stats["winRateA"])
         + 12.0 * float(stats["avgKoDiffA"])
         - 1.5 * float(stats["avgTurns"])
         - 3.0 * float(stats["excessSwitchRateA"])
         - 25.0 * float(stats["timeoutOrLoopRateA"])
     )
+    if l2_lambda > 0.0 and weights is not None and baseline is not None:
+        return base_fit - float(l2_lambda) * compute_l2_penalty(weights, baseline, active_keys)
+    return base_fit
 
 
 def ensure_battle_cli(repo_root: Path, cli_path: Path) -> Path:
-    """Return ``cli_path``, compiling it under strict C11 warnings if missing."""
-    if cli_path.is_file():
+    """Return ``cli_path``, compiling it under strict C11 warnings if missing or stale."""
+    watch_sources = (
+        repo_root / "tools" / "poketopia_assets" / "poketopia_battle_cli.c",
+        repo_root / "src" / "gba" / "poketopia_ai_battle.c",
+        repo_root / "src" / "gba" / "poketopia_ai_select.c",
+        repo_root / "include" / "mgba" / "internal" / "gba" / "poketopia_ai_battle.h",
+        repo_root / "include" / "mgba" / "internal" / "gba" / "poketopia_ai_select.h",
+    )
+    needs_build = not cli_path.is_file()
+    if not needs_build:
+        bin_mtime = cli_path.stat().st_mtime
+        needs_build = any(src.is_file() and src.stat().st_mtime > bin_mtime for src in watch_sources)
+    if not needs_build:
         return cli_path
     cli_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -279,6 +335,8 @@ def run_self_play_match(
     seed: int,
     time_budget_ms: int,
     max_turns: int,
+    mode_mask: int = 0x40,
+    opponent_policy: str = "search",
 ) -> dict[str, Any]:
     """Execute one ``poketopia_battle_cli --self-play`` job and parse its JSON line."""
     cmd = [
@@ -288,6 +346,10 @@ def run_self_play_match(
         str(assets_dir),
         "--format",
         str(fmt_int),
+        "--mode-mask",
+        f"0x{int(mode_mask) & 0x7F:02X}",
+        "--opponent-policy",
+        str(opponent_policy),
         "--weights-a",
         str(weights_a_path),
         "--weights-b",
@@ -350,10 +412,18 @@ def weights_equal(a: dict[str, int], b: dict[str, int]) -> bool:
     return all(a[k] == b[k] for k in WEIGHT_KEYS)
 
 
-def perturb_weights(base: dict[str, int], rng: random.Random, sigma_frac: float) -> dict[str, int]:
-    """Create a Gaussian-perturbed weight vector around ``base``, clamped to bounds."""
+def perturb_weights(
+    base: dict[str, int],
+    rng: random.Random,
+    sigma_frac: float,
+    frozen_keys: frozenset[str] | set[str] | tuple[str, ...] = (),
+) -> dict[str, int]:
+    """Create a Gaussian-perturbed weight vector around ``base``, honoring bounds and frozen keys."""
     out: dict[str, int] = {}
     for key in WEIGHT_KEYS:
+        if key in frozen_keys:
+            out[key] = base[key]
+            continue
         lo, hi = WEIGHT_BOUNDS[key]
         span = hi - lo
         val = base[key]
@@ -380,11 +450,16 @@ def crossover_and_mutate(
     parent_b: dict[str, int],
     rng: random.Random,
     sigma_frac: float,
+    frozen_keys: frozenset[str] | set[str] | tuple[str, ...] = (),
+    baseline: dict[str, int] | None = None,
 ) -> dict[str, int]:
     """Combine two parents via BLX-alpha / uniform crossover and Gaussian mutation."""
     use_blx = rng.random() < 0.5
     child: dict[str, int] = {}
     for key in WEIGHT_KEYS:
+        if key in frozen_keys:
+            child[key] = baseline[key] if baseline is not None else parent_a[key]
+            continue
         lo, hi = WEIGHT_BOUNDS[key]
         span = hi - lo
         va = parent_a[key]
@@ -407,22 +482,59 @@ def build_roster(
     baseline: dict[str, int],
     prev_elite: dict[str, int] | None,
     matches_per_eval: int,
-) -> list[tuple[str, dict[str, int], int]]:
-    """Build the fixed opponent roster ``(label, weights, matches)`` for one generation.
+    greedy_fraction: float = 0.0,
+) -> list[tuple[str, dict[str, int], int, str]]:
+    """Build the fixed opponent roster ``(label, weights, matches, policy)``.
 
-    Always includes ``baseline`` so ``best_win_rate_vs_baseline`` is directly
-    observable. When a distinct previous-generation elite exists and the match
-    budget allows paired splits (``>= 4``), splits matches evenly between
-    baseline and the previous elite.
+    Guarantees even paired match counts (``>= 2`` when non-zero) on every slot
+    whenever ``matches_per_eval`` is even and ``>= 4``, summing strictly to
+    ``matches_per_eval``. Supports mixing ``baseline`` (search), ``prev_elite``
+    (search, gen >= 1), and ``greedy`` (offensive greedy policy).
     """
-    if prev_elite is None or weights_equal(baseline, prev_elite) or matches_per_eval < 4:
-        return [("baseline", baseline, matches_per_eval)]
-    half = matches_per_eval // 2
-    if half >= 2 and (half % 2 == 1) and (matches_per_eval >= 6):
-        half += 1
-    m_base = matches_per_eval - half
-    m_elite = half
-    return [("baseline", baseline, m_base), ("prev_elite", prev_elite, m_elite)]
+    gf = max(0.0, min(1.0, float(greedy_fraction)))
+    total = int(matches_per_eval)
+    if gf >= 1.0:
+        return [("greedy", baseline, total, "greedy")]
+
+    has_distinct_elite = prev_elite is not None and not weights_equal(baseline, prev_elite)
+    if gf <= 0.0:
+        if not has_distinct_elite or total < 4:
+            return [("baseline", baseline, total, "search")]
+        pairs = total // 2
+        elite_pairs = pairs // 2
+        base_pairs = pairs - elite_pairs
+        rem = total - (2 * pairs)
+        return [
+            ("baseline", baseline, base_pairs * 2 + rem, "search"),
+            ("prev_elite", prev_elite, elite_pairs * 2, "search"),
+        ]
+
+    if total < 4:
+        if gf >= 0.5:
+            return [("greedy", baseline, total, "greedy")]
+        return [("baseline", baseline, total, "search")]
+
+    pairs = total // 2
+    rem = total - (2 * pairs)
+    use_elite = has_distinct_elite and pairs >= 3
+    min_search_pairs = 2 if use_elite else 1
+    greedy_pairs = int(round(pairs * gf))
+    greedy_pairs = max(1, min(pairs - min_search_pairs, greedy_pairs))
+    search_pairs = pairs - greedy_pairs
+    if use_elite:
+        elite_pairs = search_pairs // 2
+        base_pairs = search_pairs - elite_pairs
+    else:
+        base_pairs = search_pairs
+        elite_pairs = 0
+
+    roster: list[tuple[str, dict[str, int], int, str]] = [
+        ("baseline", baseline, base_pairs * 2 + rem, "search"),
+    ]
+    if elite_pairs > 0 and prev_elite is not None:
+        roster.append(("prev_elite", prev_elite, elite_pairs * 2, "search"))
+    roster.append(("greedy", baseline, greedy_pairs * 2, "greedy"))
+    return roster
 
 
 def evaluate_population(
@@ -432,12 +544,15 @@ def evaluate_population(
     fmt_name: str,
     population: list[dict[str, int]],
     baseline: dict[str, int],
-    roster: list[tuple[str, dict[str, int], int]],
+    roster: list[tuple[str, dict[str, int], int, str]],
     generation: int,
     seed: int,
     time_budget_ms: int,
     max_turns: int,
     workers: int,
+    mode_mask: int = 0x40,
+    l2_lambda: float = 0.0,
+    active_keys: tuple[str, ...] = WEIGHT_KEYS,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Evaluate every individual (plus baseline monitor if absent) in parallel.
 
@@ -446,6 +561,8 @@ def evaluate_population(
 
     Returns:
         ``(eval_records, vs_baseline_records, baseline_eval_record)``
+        (Each ``eval_records[i]`` also includes ``rawFitness``, ``l2Penalty``,
+        and ``greedyWinRateA`` when a ``greedy`` roster slot is present.)
     """
     baseline_idx: int | None = None
     for idx, ind in enumerate(population):
@@ -459,6 +576,14 @@ def evaluate_population(
         monitor_idx = len(all_candidates)
         all_candidates.append(baseline)
 
+    base_oidx: int | None = None
+    greedy_oidx: int | None = None
+    for oidx, (label, _, _, policy) in enumerate(roster):
+        if label == "baseline" and base_oidx is None:
+            base_oidx = oidx
+        if policy == "greedy" and greedy_oidx is None:
+            greedy_oidx = oidx
+
     results_by_pair: dict[tuple[int, int], dict[str, Any]] = {}
     with tempfile.TemporaryDirectory(prefix=f"poketopia_ga_{fmt_name}_g{generation:02d}_") as td:
         td_path = Path(td)
@@ -469,7 +594,7 @@ def evaluate_population(
             cand_paths.append(cp)
 
         opp_paths: list[Path] = []
-        for oidx, (label, ow, _) in enumerate(roster):
+        for oidx, (label, ow, _, _) in enumerate(roster):
             op = td_path / f"opp_{oidx}_{label}.tsv"
             write_weights_tsv(op, ow, fmt_name, generation, 0.0, seed)
             opp_paths.append(op)
@@ -477,7 +602,7 @@ def evaluate_population(
         futures = {}
         with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
             for idx in range(len(all_candidates)):
-                for oidx, (_, _, m_count) in enumerate(roster):
+                for oidx, (_, _, m_count, policy) in enumerate(roster):
                     eval_seed = (seed + generation * 10007 + oidx * 997) & 0xFFFFFFFF
                     if eval_seed == 0:
                         eval_seed = 1
@@ -492,6 +617,8 @@ def evaluate_population(
                         eval_seed,
                         time_budget_ms,
                         max_turns,
+                        mode_mask,
+                        policy,
                     )
                     futures[fut] = (idx, oidx)
             for fut in as_completed(futures):
@@ -503,19 +630,72 @@ def evaluate_population(
     for idx in range(len(all_candidates)):
         slice_results = [results_by_pair[(idx, oidx)] for oidx in range(len(roster))]
         agg = aggregate_stats(slice_results)
-        agg["fitness"] = round(compute_fitness(agg), 6)
+        raw_fit = compute_fitness(agg)
+        l2_pen = compute_l2_penalty(all_candidates[idx], baseline, active_keys)
+        reg_fit = compute_fitness(
+            agg,
+            weights=all_candidates[idx],
+            baseline=baseline,
+            l2_lambda=l2_lambda,
+            active_keys=active_keys,
+        )
+        agg["rawFitness"] = round(raw_fit, 6)
+        agg["l2Penalty"] = round(l2_pen, 6)
+        agg["fitness"] = round(reg_fit, 6)
+        agg["greedyWinRateA"] = (
+            round(float(results_by_pair[(idx, greedy_oidx)]["winRateA"]), 6)
+            if greedy_oidx is not None else None
+        )
         eval_records.append(agg)
-        vs_base_records.append(results_by_pair[(idx, 0)])
+        vs_base_records.append(
+            results_by_pair[(idx, base_oidx)] if base_oidx is not None else dict(agg)
+        )
 
     baseline_record = eval_records[monitor_idx]
     return eval_records[: len(population)], vs_base_records[: len(population)], baseline_record
 
 
+def _output_stem(fmt_name: str, profile: str) -> str:
+    """Preserve Phase 1 filenames for ``vanilla`` and suffix non-vanilla profiles."""
+    if profile == "vanilla":
+        return fmt_name
+    return f"{fmt_name}_{profile}"
+
+
+def _parse_mode_mask(raw: str) -> int:
+    """Parse a decimal or ``0x``-hex 7-bit balance mode mask."""
+    val = int(raw, 0)
+    if val < 0 or val > 0x7F:
+        raise argparse.ArgumentTypeError(f"mode mask must be in 0..0x7F, got {raw!r}")
+    return val
+
+
 def run_ga(args: argparse.Namespace) -> int:
-    """Run the full GA training loop and save logs + best candidate TSV."""
+    """Run the full GA v2 training loop and save logs + best candidate TSV."""
     repo_root = Path(__file__).resolve().parents[2]
     fmt_name: str = args.format
     fmt_int = 0 if fmt_name == "singles" else 1
+    profile: str = getattr(args, "profile", "vanilla")
+    mask_override = getattr(args, "mode_mask", None)
+    mode_mask: int = int(mask_override) if mask_override is not None else PROFILE_MODE_MASKS[profile]
+    if mode_mask < 0 or mode_mask > 0x7F:
+        raise ValueError(f"--mode-mask must be in 0..0x7F, got {mode_mask}")
+
+    greedy_fraction = float(getattr(args, "greedy_fraction", DEFAULT_GREEDY_FRACTION))
+    if greedy_fraction < 0.0 or greedy_fraction > 1.0:
+        raise ValueError("--greedy-fraction must be in [0.0, 1.0]")
+    l2_lambda = float(getattr(args, "l2_lambda", DEFAULT_L2_LAMBDA))
+    if l2_lambda < 0.0:
+        raise ValueError("--l2-lambda must be >= 0.0")
+    no_freeze_singles = bool(getattr(args, "no_freeze_singles", False))
+    stagnation_patience = int(getattr(args, "stagnation_patience", EARLY_STOP_PATIENCE))
+    if stagnation_patience < 1:
+        raise ValueError("--stagnation-patience must be >= 1")
+    val_matches = int(getattr(args, "val_matches", 0))
+    if val_matches < 0:
+        raise ValueError("--val-matches must be >= 0")
+    val_seed_arg = getattr(args, "val_seed", None)
+
     assets_dir = args.assets.resolve()
     out_dir = args.out_dir.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -525,6 +705,13 @@ def run_ga(args: argparse.Namespace) -> int:
     if not baseline_path.is_file():
         raise FileNotFoundError(f"Baseline weights TSV not found: {baseline_path}")
     baseline = load_weights_tsv(baseline_path)
+
+    frozen_keys: frozenset[str] = (
+        frozenset(SINGLES_FROZEN_KEYS)
+        if (fmt_name == "singles" and not no_freeze_singles)
+        else frozenset()
+    )
+    active_keys: tuple[str, ...] = tuple(k for k in WEIGHT_KEYS if k not in frozen_keys)
 
     generations = int(args.generations)
     population_size = int(args.population)
@@ -548,26 +735,28 @@ def run_ga(args: argparse.Namespace) -> int:
     if matches_per_eval < 1:
         raise ValueError("--matches-per-eval must be >= 1")
 
+    stem = _output_stem(fmt_name, profile)
     rng = random.Random(seed)
     population: list[dict[str, int]] = [dict(baseline)]
     while len(population) < population_size:
-        population.append(perturb_weights(baseline, rng, sigma_frac=0.14))
+        population.append(perturb_weights(baseline, rng, sigma_frac=0.14, frozen_keys=frozen_keys))
 
     best_ever_fitness = float("-inf")
     best_ever_margin = float("-inf")
     best_ever_weights = dict(baseline)
     best_generation = 0
     best_win_rate_vs_base = 0.0
+    best_greedy_win_rate: float | None = None
     stagnant_count = 0
     early_stopped = False
     prev_elite: dict[str, int] | None = None
     gen_history: list[dict[str, Any]] = []
-    best_tsv_path = out_dir / f"best_weights_{fmt_name}.tsv"
+    best_tsv_path = out_dir / f"best_weights_{stem}.tsv"
     final_baseline_fitness = 0.0
 
     for gen in range(generations):
         t0 = time.monotonic()
-        roster = build_roster(baseline, prev_elite, matches_per_eval)
+        roster = build_roster(baseline, prev_elite, matches_per_eval, greedy_fraction=greedy_fraction)
         eval_records, vs_base_records, baseline_record = evaluate_population(
             cli_bin=cli_bin,
             assets_dir=assets_dir,
@@ -581,6 +770,9 @@ def run_ga(args: argparse.Namespace) -> int:
             time_budget_ms=time_budget_ms,
             max_turns=max_turns,
             workers=workers,
+            mode_mask=mode_mask,
+            l2_lambda=l2_lambda,
+            active_keys=active_keys,
         )
 
         fitnesses = [float(r["fitness"]) for r in eval_records]
@@ -589,6 +781,7 @@ def run_ga(args: argparse.Namespace) -> int:
         gen_best_fit = fitnesses[best_idx]
         gen_best_stats = eval_records[best_idx]
         gen_best_vs_base = vs_base_records[best_idx]
+        gen_best_greedy_wr = gen_best_stats.get("greedyWinRateA")
         final_baseline_fitness = float(baseline_record["fitness"])
         # Compare baseline-relative CRN margin across generations so rotating seeds/rosters do not skew stagnation.
         gen_best_margin = gen_best_fit - final_baseline_fitness
@@ -600,6 +793,7 @@ def run_ga(args: argparse.Namespace) -> int:
             best_ever_weights = dict(population[best_idx])
             best_generation = gen
             best_win_rate_vs_base = float(gen_best_vs_base["winRateA"])
+            best_greedy_win_rate = float(gen_best_greedy_wr) if gen_best_greedy_wr is not None else None
             stagnant_count = 0
             improved = True
             write_weights_tsv(best_tsv_path, best_ever_weights, fmt_name, gen, best_ever_fitness, seed)
@@ -609,6 +803,7 @@ def run_ga(args: argparse.Namespace) -> int:
             best_ever_weights = dict(population[best_idx])
             best_generation = gen
             best_win_rate_vs_base = float(gen_best_vs_base["winRateA"])
+            best_greedy_win_rate = float(gen_best_greedy_wr) if gen_best_greedy_wr is not None else None
             stagnant_count = 0
             improved = True
             write_weights_tsv(best_tsv_path, best_ever_weights, fmt_name, gen, best_ever_fitness, seed)
@@ -621,20 +816,27 @@ def run_ga(args: argparse.Namespace) -> int:
                 best_ever_weights = dict(population[best_idx])
                 best_generation = gen
                 best_win_rate_vs_base = float(gen_best_vs_base["winRateA"])
+                best_greedy_win_rate = float(gen_best_greedy_wr) if gen_best_greedy_wr is not None else None
                 write_weights_tsv(best_tsv_path, best_ever_weights, fmt_name, gen, best_ever_fitness, seed)
 
         elapsed_gen_ms = int((time.monotonic() - t0) * 1000)
         gen_log = {
             "format": fmt_name,
+            "profile": profile,
+            "mode_mask": mode_mask,
+            "greedy_fraction": greedy_fraction,
+            "l2_lambda": l2_lambda,
+            "frozen_keys": sorted(frozen_keys),
             "generation": gen,
             "seed": seed,
-            "roster": [label for label, _, _ in roster],
+            "roster": [{"label": label, "matches": m_cnt, "policy": pol} for label, _, m_cnt, pol in roster],
             "matches_per_eval": matches_per_eval,
             "best_fitness": round(gen_best_fit, 4),
             "baseline_fitness": round(final_baseline_fitness, 4),
             "best_margin_vs_baseline": round(gen_best_margin, 4),
             "best_ever_margin": round(best_ever_margin, 4),
             "best_win_rate_vs_baseline": round(float(gen_best_vs_base["winRateA"]), 4),
+            "greedy_win_rate": round(float(gen_best_greedy_wr), 4) if gen_best_greedy_wr is not None else None,
             "avg_ko_diff": round(float(gen_best_stats["avgKoDiffA"]), 4),
             "avg_turns": round(float(gen_best_stats["avgTurns"]), 4),
             "avg_switches": round(float(gen_best_stats["avgSwitchesA"]), 4),
@@ -650,15 +852,18 @@ def run_ga(args: argparse.Namespace) -> int:
                     "rank": rpos,
                     "idx": idx,
                     "fitness": round(fitnesses[idx], 4),
+                    "rawFitness": eval_records[idx].get("rawFitness"),
+                    "l2Penalty": eval_records[idx].get("l2Penalty"),
                     "winRateA": round(float(eval_records[idx]["winRateA"]), 4),
                     "winRateVsBaseline": round(float(vs_base_records[idx]["winRateA"]), 4),
+                    "winRateVsGreedy": eval_records[idx].get("greedyWinRateA"),
                     "avgTurns": round(float(eval_records[idx]["avgTurns"]), 4),
                     "excessSwitchRateA": round(float(eval_records[idx]["excessSwitchRateA"]), 4),
                 }
                 for rpos, idx in enumerate(ranked)
             ],
         }
-        gen_path = out_dir / f"{fmt_name}_gen_{gen:02d}.json"
+        gen_path = out_dir / f"{stem}_gen_{gen:02d}.json"
         gen_path.write_text(json.dumps(gen_log, indent=2) + "\n", encoding="utf-8")
         gen_history.append(
             {
@@ -667,6 +872,7 @@ def run_ga(args: argparse.Namespace) -> int:
                 "baseline_fitness": gen_log["baseline_fitness"],
                 "best_margin_vs_baseline": gen_log["best_margin_vs_baseline"],
                 "best_win_rate_vs_baseline": gen_log["best_win_rate_vs_baseline"],
+                "greedy_win_rate": gen_log["greedy_win_rate"],
                 "avg_turns": gen_log["avg_turns"],
                 "excess_switch_rate": gen_log["excess_switch_rate"],
                 "timeout_or_loop_rate": gen_log["timeout_or_loop_rate"],
@@ -674,15 +880,19 @@ def run_ga(args: argparse.Namespace) -> int:
                 "elapsed_ms": elapsed_gen_ms,
             }
         )
+        greedy_str = (
+            f" wr_greedy={gen_log['greedy_win_rate']:.3f}"
+            if gen_log["greedy_win_rate"] is not None else ""
+        )
         print(
-            f"[{fmt_name}] gen={gen:02d} best={gen_log['best_fitness']:.2f} "
+            f"[{stem}] gen={gen:02d} best={gen_log['best_fitness']:.2f} "
             f"base={gen_log['baseline_fitness']:.2f} margin={gen_log['best_margin_vs_baseline']:+.2f} "
-            f"wr_vs_base={gen_log['best_win_rate_vs_baseline']:.3f} "
+            f"wr_vs_base={gen_log['best_win_rate_vs_baseline']:.3f}{greedy_str} "
             f"turns={gen_log['avg_turns']:.2f} ex_sw={gen_log['excess_switch_rate']:.3f} "
             f"max_ms={gen_log['max_turn_ms']} elapsed={elapsed_gen_ms}ms"
         )
 
-        if stagnant_count >= EARLY_STOP_PATIENCE:
+        if stagnant_count >= stagnation_patience:
             early_stopped = True
             break
 
@@ -696,11 +906,59 @@ def run_ga(args: argparse.Namespace) -> int:
             while len(next_pop) < population_size:
                 pa = population[tournament_select(ranked, fitnesses, rng)]
                 pb = population[tournament_select(ranked, fitnesses, rng)]
-                next_pop.append(crossover_and_mutate(pa, pb, rng, sigma_frac))
+                next_pop.append(
+                    crossover_and_mutate(
+                        pa, pb, rng, sigma_frac, frozen_keys=frozen_keys, baseline=baseline
+                    )
+                )
             population = next_pop
+
+    validation_block: dict[str, Any] | None = None
+    if val_matches > 0:
+        val_seed = int(val_seed_arg) if val_seed_arg is not None else ((seed + 99991) & 0xFFFFFFFF)
+        val_gf = greedy_fraction if (0.0 < greedy_fraction < 1.0) else (0.5 if val_matches >= 4 else greedy_fraction)
+        val_roster = build_roster(baseline, None, val_matches, greedy_fraction=val_gf)
+        val_eval, val_vs_base, val_base_rec = evaluate_population(
+            cli_bin=cli_bin,
+            assets_dir=assets_dir,
+            fmt_int=fmt_int,
+            fmt_name=fmt_name,
+            population=[best_ever_weights, baseline],
+            baseline=baseline,
+            roster=val_roster,
+            generation=0,
+            seed=val_seed,
+            time_budget_ms=time_budget_ms,
+            max_turns=max_turns,
+            workers=workers,
+            mode_mask=mode_mask,
+            l2_lambda=l2_lambda,
+            active_keys=active_keys,
+        )
+        cand_val = val_eval[0]
+        cand_raw = float(cand_val.get("rawFitness", cand_val["fitness"]))
+        base_raw = float(val_base_rec.get("rawFitness", val_base_rec["fitness"]))
+        validation_block = {
+            "val_seed": val_seed,
+            "val_matches": val_matches,
+            "roster": [{"label": label, "matches": m_cnt, "policy": pol} for label, _, m_cnt, pol in val_roster],
+            "candidate": cand_val,
+            "baseline": val_base_rec,
+            "margin_vs_baseline": round(float(cand_val["fitness"]) - float(val_base_rec["fitness"]), 4),
+            "raw_margin_vs_baseline": round(cand_raw - base_raw, 4),
+            "win_rate_vs_baseline": round(float(val_vs_base[0]["winRateA"]), 4),
+            "greedy_win_rate_candidate": cand_val.get("greedyWinRateA"),
+            "greedy_win_rate_baseline": val_base_rec.get("greedyWinRateA"),
+        }
 
     summary = {
         "format": fmt_name,
+        "profile": profile,
+        "mode_mask": mode_mask,
+        "greedy_fraction": greedy_fraction,
+        "l2_lambda": l2_lambda,
+        "frozen_keys": sorted(frozen_keys),
+        "stagnation_patience": stagnation_patience,
         "seed": seed,
         "dry_run_smoke": bool(args.dry_run_smoke),
         "generations_requested": generations,
@@ -713,23 +971,67 @@ def run_ga(args: argparse.Namespace) -> int:
         "best_margin_vs_baseline": round(best_ever_margin, 4),
         "best_ever_margin": round(best_ever_margin, 4),
         "best_win_rate_vs_baseline": round(best_win_rate_vs_base, 4),
+        "best_greedy_win_rate": round(best_greedy_win_rate, 4) if best_greedy_win_rate is not None else None,
         "best_weights_tsv": str(best_tsv_path),
+        "validation": validation_block,
         "gen_history": gen_history,
     }
-    summary_path = out_dir / f"{fmt_name}_summary.json"
+    summary_path = out_dir / f"{stem}_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return 0
 
 
 def parse_args() -> argparse.Namespace:
-    """Parse CLI arguments for the Poketopia Battle AI GA weight trainer."""
+    """Parse CLI arguments for the Poketopia Battle AI GA v2 weight trainer."""
     repo_root = Path(__file__).resolve().parents[2]
     default_workers = max(1, min(os.cpu_count() or 1, 8))
     parser = argparse.ArgumentParser(description="Evolve Poketopia battle AI weights via fair-play self-play GA.")
     parser.add_argument("--format", choices=("singles", "doubles"), required=True, help="Battle format to train.")
+    parser.add_argument(
+        "--profile",
+        choices=("vanilla", "passive", "balance", "full"),
+        default="vanilla",
+        help="Mode profile preset (vanilla=0x40, passive=0x60, balance=0x5F, full=0x7F).",
+    )
+    parser.add_argument(
+        "--mode-mask",
+        type=_parse_mode_mask,
+        default=None,
+        help="Optional explicit 7-bit balance mode mask (decimal or 0x-hex), overriding --profile.",
+    )
     parser.add_argument("--generations", type=int, required=True, help="Maximum number of GA generations.")
     parser.add_argument("--population", type=int, required=True, help="Population size per generation (>= 2).")
     parser.add_argument("--matches-per-eval", type=int, required=True, help="Total self-play matches per evaluation.")
+    parser.add_argument(
+        "--greedy-fraction",
+        type=float,
+        default=DEFAULT_GREEDY_FRACTION,
+        help="Fraction of roster matches assigned to the offensive greedy opponent (0.0..1.0).",
+    )
+    parser.add_argument(
+        "--l2-lambda",
+        type=float,
+        default=DEFAULT_L2_LAMBDA,
+        help="L2 baseline prior regularization coefficient (0.0 disables).",
+    )
+    parser.add_argument(
+        "--no-freeze-singles",
+        action="store_true",
+        help="Allow Doubles-only keys to mutate during Singles training.",
+    )
+    parser.add_argument(
+        "--stagnation-patience",
+        type=int,
+        default=EARLY_STOP_PATIENCE,
+        help="Consecutive sub-threshold generations before early stopping.",
+    )
+    parser.add_argument("--val-seed", type=int, default=None, help="Optional held-out validation seed.")
+    parser.add_argument(
+        "--val-matches",
+        type=int,
+        default=0,
+        help="Optional held-out validation matches comparing best candidate vs baseline (0 disables).",
+    )
     parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed.")
     parser.add_argument("--time-budget-ms", type=int, default=25, help="Per-turn AI search budget in ms.")
     parser.add_argument("--max-turns", type=int, default=60, help="Turn cap before declaring a timeout/loop draw.")
@@ -750,7 +1052,7 @@ def parse_args() -> argparse.Namespace:
         "--cli",
         type=Path,
         default=repo_root / "build" / "poketopia_battle_cli",
-        help="Path to poketopia_battle_cli binary (auto-built if missing).",
+        help="Path to poketopia_battle_cli binary (auto-built if missing or stale).",
     )
     parser.add_argument(
         "--dry-run-smoke",
