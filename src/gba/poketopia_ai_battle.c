@@ -535,14 +535,15 @@ static bool LoadNpcSetsTsv(struct PoketopiaAiBattleDatabase* bdb, const char* pa
 			sawHeader = true;
 			continue;
 		}
-		char* cols[15];
-		size_t ncols = SplitTabColumns(s, cols, 15u);
-		if (ncols != 14u) {
+		char* cols[18];
+		size_t ncols = SplitTabColumns(s, cols, 18u);
+		if (ncols != 14u && ncols != 17u) {
 			ok = false;
 			break;
 		}
-		uint32_t v[14];
-		for (size_t i = 0; i < 14u; ++i) {
+		uint32_t v[17];
+		memset(v, 0, sizeof(v));
+		for (size_t i = 0; i < ncols; ++i) {
 			if (!ParseUint32Strict(cols[i], &v[i])) {
 				ok = false;
 				break;
@@ -553,7 +554,8 @@ static bool LoadNpcSetsTsv(struct PoketopiaAiBattleDatabase* bdb, const char* pa
 		}
 		if (v[0] == 0u || v[0] >= POKE_AI_MAX_SPECIES_CAP || v[2] == 0u || v[2] > 3u
 				|| v[3] >= POKE_AI_MAX_ABILITIES_CAP || v[4] >= POKE_AI_MAX_ITEMS_CAP
-				|| v[5] > 24u || v[6] >= POKE_AI_NUM_TYPES || v[13] == 0u) {
+				|| v[5] > 24u || v[6] >= POKE_AI_NUM_TYPES || v[13] == 0u
+				|| v[14] > 0xFFu || v[15] > 0xFFu || v[16] > 0xFFu) {
 			ok = false;
 			break;
 		}
@@ -590,6 +592,9 @@ static bool LoadNpcSetsTsv(struct PoketopiaAiBattleDatabase* bdb, const char* pa
 		}
 		e->gimmickFlags = ConvertTsvGimmickFlags(v[12]);
 		e->weight = (uint16_t) (v[13] > 0xFFFFu ? 0xFFFFu : v[13]);
+		e->slotId = (uint8_t) v[14];
+		e->reqModeMask = (uint8_t) v[15];
+		e->overlayPriority = (uint8_t) v[16];
 	}
 
 	free(line);
@@ -659,9 +664,9 @@ static bool LoadArchetypesTsv(struct PoketopiaAiBattleDatabase* bdb, const char*
 			sawHeader = true;
 			continue;
 		}
-		char* cols[12];
-		size_t ncols = SplitTabColumns(s, cols, 12u);
-		if (ncols != 11u) {
+		char* cols[13];
+		size_t ncols = SplitTabColumns(s, cols, 13u);
+		if (ncols != 11u && ncols != 12u) {
 			ok = false;
 			break;
 		}
@@ -675,7 +680,7 @@ static bool LoadArchetypesTsv(struct PoketopiaAiBattleDatabase* bdb, const char*
 			ok = false;
 			break;
 		}
-		uint32_t sid = 0, psid = 0, fmt = 0, ab = 0, it = 0, tera = 0, pit = 0, wt = 0;
+		uint32_t sid = 0, psid = 0, fmt = 0, ab = 0, it = 0, tera = 0, pit = 0, wt = 0, reqMask = 0;
 		if (!ParseUint32Strict(cols[1], &sid)
 				|| !ParseUint32Strict(cols[2], &psid)
 				|| !ParseUint32Strict(cols[3], &fmt)
@@ -683,7 +688,8 @@ static bool LoadArchetypesTsv(struct PoketopiaAiBattleDatabase* bdb, const char*
 				|| !ParseUint32Strict(cols[5], &it)
 				|| !ParseUint32Strict(cols[6], &tera)
 				|| !ParseUint32Strict(cols[9], &pit)
-				|| !ParseUint32Strict(cols[10], &wt)) {
+				|| !ParseUint32Strict(cols[10], &wt)
+				|| (ncols == 12u && !ParseUint32Strict(cols[11], &reqMask))) {
 			ok = false;
 			break;
 		}
@@ -695,7 +701,8 @@ static bool LoadArchetypesTsv(struct PoketopiaAiBattleDatabase* bdb, const char*
 				|| it >= POKE_AI_MAX_ITEMS_CAP
 				|| pit >= POKE_AI_MAX_ITEMS_CAP
 				|| tera >= POKE_AI_NUM_TYPES
-				|| wt == 0u) {
+				|| wt == 0u
+				|| reqMask > 0xFFu) {
 			ok = false;
 			break;
 		}
@@ -734,6 +741,7 @@ static bool LoadArchetypesTsv(struct PoketopiaAiBattleDatabase* bdb, const char*
 		e->teraType = (uint8_t) tera;
 		e->partnerItem = (uint16_t) pit;
 		e->priorWeight = (uint16_t) (wt > 0xFFFFu ? 0xFFFFu : wt);
+		e->reqModeMask = (uint8_t) reqMask;
 		for (uint32_t i = 0; i < reqCnt && e->reqMoveCount < POKE_AIB_MAX_MOVES; ++i) {
 			e->reqMoves[e->reqMoveCount++] = reqArr[i];
 		}
@@ -1008,6 +1016,153 @@ static bool LoadSimAbilitySymbols(struct PoketopiaAiBattleDatabase* bdb, const c
 	return !oom;
 }
 
+/*
+ * Loads optional balance_items.tsv (item_id, item, holdEffect, holdEffectParam, flags)
+ * into a dense POKE_AI_MAX_ITEMS_CAP table indexed by numeric item ID.
+ */
+static bool LoadBalanceItemsTsv(struct PoketopiaAiBattleDatabase* bdb, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return false;
+	}
+	struct PoketopiaAiBattleBalanceItem* table = (struct PoketopiaAiBattleBalanceItem*)
+		calloc(POKE_AI_MAX_ITEMS_CAP, sizeof(*table));
+	if (!table) {
+		fclose(fp);
+		return false;
+	}
+	char* line = NULL;
+	size_t lineCap = 0u;
+	bool oom = false;
+	bool sawHeader = false;
+	bool ok = true;
+	uint16_t count = 0u;
+
+	while (ReadDynamicLine(fp, &line, &lineCap, &oom)) {
+		char* s = TrimWhitespaceInPlace(line);
+		if (*s == '\0' || *s == '#') {
+			continue;
+		}
+		if (!sawHeader) {
+			sawHeader = true;
+			continue;
+		}
+		char* cols[6];
+		size_t ncols = SplitTabColumns(s, cols, 6u);
+		if (ncols != 5u) {
+			ok = false;
+			break;
+		}
+		uint32_t itemId = 0u, param = 0u, flags = 0u;
+		if (!ParseUint32Strict(cols[0], &itemId)
+				|| !ParseUint32Strict(cols[3], &param)
+				|| !ParseUint32Strict(cols[4], &flags)
+				|| itemId == 0u || itemId >= POKE_AI_MAX_ITEMS_CAP
+				|| param > 0xFFFFu || flags > 0xFFu) {
+			ok = false;
+			break;
+		}
+		if (!table[itemId].valid) {
+			count++;
+		}
+		table[itemId].valid = true;
+		table[itemId].holdEffectParam = (uint16_t) param;
+		table[itemId].flags = (uint8_t) flags;
+	}
+
+	free(line);
+	fclose(fp);
+	if (oom || !ok || !sawHeader) {
+		free(table);
+		return false;
+	}
+	if (count == 0u) {
+		free(table);
+		return true;
+	}
+	bdb->balanceItems = table;
+	bdb->balanceItemCount = count;
+	return true;
+}
+
+/*
+ * Loads optional ai_battle_bonus_moves.tsv (species_id, count, move1..move4)
+ * into a dense POKE_AI_MAX_SPECIES_CAP table indexed by numeric species ID.
+ */
+static bool LoadBonusMovesTsv(struct PoketopiaAiBattleDatabase* bdb, const char* path) {
+	FILE* fp = fopen(path, "r");
+	if (!fp) {
+		return false;
+	}
+	struct PoketopiaAiBattleBonusMoves* table = (struct PoketopiaAiBattleBonusMoves*)
+		calloc(POKE_AI_MAX_SPECIES_CAP, sizeof(*table));
+	if (!table) {
+		fclose(fp);
+		return false;
+	}
+	char* line = NULL;
+	size_t lineCap = 0u;
+	bool oom = false;
+	bool sawHeader = false;
+	bool ok = true;
+	uint16_t count = 0u;
+
+	while (ReadDynamicLine(fp, &line, &lineCap, &oom)) {
+		char* s = TrimWhitespaceInPlace(line);
+		if (*s == '\0' || *s == '#') {
+			continue;
+		}
+		if (!sawHeader) {
+			sawHeader = true;
+			continue;
+		}
+		char* cols[7];
+		size_t ncols = SplitTabColumns(s, cols, 7u);
+		if (ncols != 6u) {
+			ok = false;
+			break;
+		}
+		uint32_t sid = 0u, mvCnt = 0u, mv[POKE_AIB_MAX_MOVES] = {0, 0, 0, 0};
+		if (!ParseUint32Strict(cols[0], &sid)
+				|| !ParseUint32Strict(cols[1], &mvCnt)
+				|| sid == 0u || sid >= POKE_AI_MAX_SPECIES_CAP
+				|| mvCnt > POKE_AIB_MAX_MOVES) {
+			ok = false;
+			break;
+		}
+		for (uint8_t m = 0; m < POKE_AIB_MAX_MOVES; ++m) {
+			if (!ParseUint32Strict(cols[2u + m], &mv[m]) || mv[m] >= POKE_AI_MAX_MOVES_CAP) {
+				ok = false;
+				break;
+			}
+		}
+		if (!ok) {
+			break;
+		}
+		if (table[sid].count == 0u && mvCnt > 0u) {
+			count++;
+		}
+		table[sid].count = (uint8_t) mvCnt;
+		for (uint8_t m = 0; m < POKE_AIB_MAX_MOVES; ++m) {
+			table[sid].moves[m] = (uint16_t) mv[m];
+		}
+	}
+
+	free(line);
+	fclose(fp);
+	if (oom || !ok || !sawHeader) {
+		free(table);
+		return false;
+	}
+	if (count == 0u) {
+		free(table);
+		return true;
+	}
+	bdb->bonusMoves = table;
+	bdb->bonusMoveSpeciesCount = count;
+	return true;
+}
+
 bool PoketopiaAiBattleDbInit(
 	struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiDatabase* baseDb,
@@ -1068,6 +1223,16 @@ bool PoketopiaAiBattleDbInit(
 		PoketopiaAiBattleDbDeinit(bdb);
 		return false;
 	}
+	if (JoinPath(path, sizeof(path), assetsDir, "balance_items.tsv")
+			&& FileExistsReadable(path) && !LoadBalanceItemsTsv(bdb, path)) {
+		PoketopiaAiBattleDbDeinit(bdb);
+		return false;
+	}
+	if (JoinPath(path, sizeof(path), assetsDir, "ai_battle_bonus_moves.tsv")
+			&& FileExistsReadable(path) && !LoadBonusMovesTsv(bdb, path)) {
+		PoketopiaAiBattleDbDeinit(bdb);
+		return false;
+	}
 
 	bdb->loaded = true;
 	return true;
@@ -1087,6 +1252,8 @@ void PoketopiaAiBattleDbDeinit(struct PoketopiaAiBattleDatabase* bdb) {
 	free(bdb->learnsetPool);
 	free(bdb->buildIdxSingles);
 	free(bdb->buildIdxDoubles);
+	free(bdb->balanceItems);
+	free(bdb->bonusMoves);
 	memset(bdb, 0, sizeof(*bdb));
 }
 
@@ -1608,6 +1775,9 @@ void PoketopiaAiBattleSessionInit(
 			if ((arch->formatMask & fmtBit) == 0u) {
 				continue;
 			}
+			if ((arch->reqModeMask & ~sess->balanceModeMask) != 0u) {
+				continue;
+			}
 			ExpandArchetypeCandidates(
 				bdb, arch, build,
 				(uint32_t) arch->priorWeight * 10u,
@@ -1620,6 +1790,9 @@ void PoketopiaAiBattleSessionInit(
 		for (uint16_t k = 0; k < nLen; ++k) {
 			const struct PoketopiaAiNpcSetEntry* ns = &bdb->npcSets[nStart + k];
 			if ((ns->formatMask & fmtBit) == 0u) {
+				continue;
+			}
+			if ((ns->reqModeMask & ~sess->balanceModeMask) != 0u) {
 				continue;
 			}
 			struct HypothesisCandidate c;
@@ -1671,6 +1844,9 @@ void PoketopiaAiBattleSessionInit(
 				continue;
 			}
 			if ((arch->formatMask & fmtBit) == 0u) {
+				continue;
+			}
+			if ((arch->reqModeMask & ~sess->balanceModeMask) != 0u) {
 				continue;
 			}
 			bool partnerFound = false;

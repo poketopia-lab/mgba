@@ -30,16 +30,19 @@ from ai_meta_gen import (
 
 NPC_SETS_HEADER = (
     "species_id\tpool_id\tformat_mask\tability_id\titem_id\tnature_id\t"
-    "tera_type\tev_preset\tmove1\tmove2\tmove3\tmove4\tgimmick_flags\tweight"
+    "tera_type\tev_preset\tmove1\tmove2\tmove3\tmove4\tgimmick_flags\tweight\t"
+    "slot_id\treq_mode_mask\tpriority"
 )
 ARCHETYPES_HEADER = (
     "kind\tspecies_id\tpartner_species_id\tformat_mask\tability_id\titem_id\t"
-    "tera_type\treq_moves_csv\tflex_moves_csv\tpartner_item_id\tprior_weight"
+    "tera_type\treq_moves_csv\tflex_moves_csv\tpartner_item_id\tprior_weight\t"
+    "req_mode_mask"
 )
 SPECIES_BUILDS_HEADER = (
     "species_id\tformat_mask\tability_id\titem_id\ttera_type\t"
     "move1\tmove2\tmove3\tmove4\tlearnset_csv"
 )
+BONUS_MOVES_HEADER = "species_id\tcount\tmove1\tmove2\tmove3\tmove4"
 
 EXPECTED_WEIGHT_KEYS = (
     # Material & KO
@@ -366,15 +369,46 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
         bad_vals = 0
         formats_seen: set[int] = set()
         pools_seen: set[int] = set()
+        req_masks_seen: set[int] = set()
+        articuno_stacked_ok = False
+        regice_stacked_ok = False
+        raticate_bal_bonus_ok = False
+        overlay_rows = 0
+
+        articuno_id = sp_ids["SPECIES_ARTICUNO"]
+        regice_id = sp_ids["SPECIES_REGICE"]
+        raticate_id = sp_ids["SPECIES_RATICATE"]
+        snow_warn_id = ab_ids["ABILITY_SNOW_WARNING"]
+        filter_id = ab_ids["ABILITY_FILTER"]
+        strong_jaw_id = ab_ids["ABILITY_STRONG_JAW"]
+        chilly_id = mv_ids["MOVE_CHILLY_RECEPTION"]
+        freeze_dry_id = mv_ids["MOVE_FREEZE_DRY"]
+        recover_id = mv_ids["MOVE_RECOVER"]
+        espeed_id = mv_ids["MOVE_EXTREME_SPEED"]
+
         for line in rows:
             parts = line.split("\t")
-            if len(parts) != 14:
+            if len(parts) != 17:
                 bad_cols += 1
                 continue
             vals = [int(p) for p in parts]
-            sid, pid, fmt, ab, it, nat, tera, evp, m1, m2, m3, m4, gflags, wt = vals
+            (
+                sid, pid, fmt, ab, it, nat, tera, evp,
+                m1, m2, m3, m4, gflags, wt,
+                slot_id, req_mask, prio,
+            ) = vals
             formats_seen.add(fmt)
             pools_seen.add(pid)
+            req_masks_seen.add(req_mask)
+            if req_mask != 0:
+                overlay_rows += 1
+            mset = {m1, m2, m3, m4}
+            if sid == articuno_id and req_mask == 0x12 and prio == 30 and ab == snow_warn_id and chilly_id in mset:
+                articuno_stacked_ok = True
+            if sid == regice_id and req_mask == 0x12 and prio == 30 and ab == filter_id and {freeze_dry_id, recover_id}.issubset(mset):
+                regice_stacked_ok = True
+            if sid == raticate_id and req_mask == 0x13 and ab == strong_jaw_id and espeed_id in mset:
+                raticate_bal_bonus_ok = True
             if not (
                 0 < sid <= max_sp
                 and pid > 0
@@ -388,19 +422,31 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
                 and any(m > 0 for m in (m1, m2, m3, m4))
                 and gflags >= 0
                 and wt > 0
+                and 0 <= slot_id <= 255
+                and 0 <= req_mask <= 0x7F
+                and 0 <= prio <= 255
             ):
                 bad_vals += 1
+        expected_masks = {0x00, 0x02, 0x03, 0x10, 0x12, 0x13, 0x20, 0x30, 0x40}
+        # Expect base sets + 140 source overlay rows + 60 stacked multi-overlay rows = 200 overlay rows.
         ok = (
             hdr == NPC_SETS_HEADER
-            and len(rows) >= 5000
+            and len(rows) >= 6000
+            and overlay_rows == 200
             and bad_cols == 0
             and bad_vals == 0
             and {1, 2}.issubset(formats_seen)
+            and expected_masks.issubset(req_masks_seen)
+            and articuno_stacked_ok
+            and regice_stacked_ok
+            and raticate_bal_bonus_ok
         )
         check(
             "1. ai_battle_npc_sets.tsv (Layer 1)",
             ok,
-            f"rows={len(rows)} pools={len(pools_seen)} formats={sorted(formats_seen)} "
+            f"rows={len(rows)} overlay_rows={overlay_rows} pools={len(pools_seen)} "
+            f"formats={sorted(formats_seen)} masks={[hex(m) for m in sorted(req_masks_seen)]} "
+            f"articuno={articuno_stacked_ok} regice={regice_stacked_ok} raticate={raticate_bal_bonus_ok} "
             f"bad_cols={bad_cols} bad_vals={bad_vals}",
         )
     except Exception as exc:
@@ -414,6 +460,9 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
         bad_vals = 0
         arch_species: set[int] = set()
         combo_count = 0
+        mode_gated_count = 0
+        passive_species_seen: set[int] = set()
+        bal_bonus_species_seen: set[int] = set()
         incin_ok = False
         hitmonchan_combo_ok = False
 
@@ -427,7 +476,7 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
 
         for line in rows:
             parts = line.split("\t")
-            if len(parts) != 11:
+            if len(parts) != 12:
                 bad_cols += 1
                 continue
             kind = parts[0]
@@ -441,6 +490,7 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
             flex_mvs = _parse_int_csv(parts[8], allow_empty=True)
             pit = int(parts[9])
             wt = int(parts[10])
+            req_mask = int(parts[11])
 
             valid_row = (
                 kind in ("ARCHETYPE", "PARTNER_COMBO")
@@ -453,26 +503,48 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
                 and all(0 < m <= max_mv for m in flex_mvs)
                 and 0 <= pit <= max_it
                 and wt > 0
+                and 0 <= req_mask <= 0x7F
                 and ((kind == "ARCHETYPE" and psid == 0) or (kind == "PARTNER_COMBO" and 0 < psid <= max_sp))
             )
             if not valid_row:
                 bad_vals += 1
                 continue
+            if req_mask != 0:
+                mode_gated_count += 1
+                if req_mask & 0x20:
+                    passive_species_seen.add(sid)
+                if req_mask & 0x13:
+                    bal_bonus_species_seen.add(sid)
             if kind == "ARCHETYPE":
                 arch_species.add(sid)
-                if sid == incin_id and req_incin.issubset(req_mvs) and flex_incin.issubset(flex_mvs):
+                if sid == incin_id and req_mask == 0 and req_incin.issubset(req_mvs) and flex_incin.issubset(flex_mvs):
                     incin_ok = True
             else:
                 combo_count += 1
                 if sid == hitmon_id and psid == terapagos_id and vac_wave_id in req_mvs and pit == wp_id:
                     hitmonchan_combo_ok = True
 
+        want_passive = {
+            sp_ids["SPECIES_SUNKERN"],
+            sp_ids["SPECIES_PIKACHU"],
+            sp_ids["SPECIES_ALTARIA"],
+            sp_ids["SPECIES_SWALOT"],
+            sp_ids["SPECIES_BELLOSSOM"],
+        }
+        want_bal_bonus = {
+            sp_ids["SPECIES_RATICATE"],
+            sp_ids["SPECIES_ARTICUNO"],
+            sp_ids["SPECIES_REGICE"],
+        }
         ok = (
             hdr == ARCHETYPES_HEADER
             and bad_cols == 0
             and bad_vals == 0
             and len(arch_species) >= 25
             and combo_count >= 10
+            and mode_gated_count >= 8
+            and want_passive.issubset(passive_species_seen)
+            and want_bal_bonus.issubset(bal_bonus_species_seen)
             and incin_ok
             and hitmonchan_combo_ok
         )
@@ -480,11 +552,67 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
             "2. ai_battle_archetypes.tsv (Layer 2)",
             ok,
             f"rows={len(rows)} arch_species={len(arch_species)} combos={combo_count} "
+            f"mode_gated={mode_gated_count} passive_ok={want_passive.issubset(passive_species_seen)} "
+            f"bal_bonus_ok={want_bal_bonus.issubset(bal_bonus_species_seen)} "
             f"incin_ok={incin_ok} hitmonchan_terapagos_ok={hitmonchan_combo_ok} "
             f"bad_cols={bad_cols} bad_vals={bad_vals}",
         )
     except Exception as exc:
         check("2. ai_battle_archetypes.tsv (Layer 2)", False, str(exc))
+
+    # 2b. Numeric bonus moves table: ai_battle_bonus_moves.tsv
+    bonus_by_sp: dict[int, set[int]] = {}
+    bonus_path = assets_dir / "ai_battle_bonus_moves.tsv"
+    try:
+        hdr, rows = _read_data_lines(bonus_path)
+        bad_cols = 0
+        bad_vals = 0
+        bulba_ok = False
+        bulba_id = sp_ids["SPECIES_BULBASAUR"]
+        for line in rows:
+            parts = line.split("\t")
+            if len(parts) != 6:
+                bad_cols += 1
+                continue
+            sid = int(parts[0])
+            cnt = int(parts[1])
+            mvs = [int(parts[i]) for i in range(2, 6)]
+            nonzero = [m for m in mvs if m > 0]
+            trailing_ok = all(m > 0 for m in mvs[:cnt]) and all(m == 0 for m in mvs[cnt:])
+            valid_row = (
+                0 < sid <= max_sp
+                and 0 <= cnt <= 4
+                and all(0 <= m <= max_mv for m in mvs)
+                and trailing_ok
+                and sid not in bonus_by_sp
+            )
+            if not valid_row:
+                bad_vals += 1
+                continue
+            bonus_by_sp[sid] = set(nonzero)
+            if sid == bulba_id and cnt == 4 and len(nonzero) == 4:
+                bulba_ok = True
+        art_bonus_ok = mv_ids["MOVE_CHILLY_RECEPTION"] in bonus_by_sp.get(sp_ids["SPECIES_ARTICUNO"], set())
+        reg_bonus_ok = {mv_ids["MOVE_FREEZE_DRY"], mv_ids["MOVE_RECOVER"]}.issubset(
+            bonus_by_sp.get(sp_ids["SPECIES_REGICE"], set())
+        )
+        ok = (
+            hdr == BONUS_MOVES_HEADER
+            and len(rows) >= 1300
+            and bad_cols == 0
+            and bad_vals == 0
+            and bulba_ok
+            and art_bonus_ok
+            and reg_bonus_ok
+        )
+        check(
+            "2b. ai_battle_bonus_moves.tsv",
+            ok,
+            f"rows={len(rows)} bulba={bulba_ok} articuno={art_bonus_ok} regice={reg_bonus_ok} "
+            f"bad_cols={bad_cols} bad_vals={bad_vals}",
+        )
+    except Exception as exc:
+        check("2b. ai_battle_bonus_moves.tsv", False, str(exc))
 
     # 3. Layer 3: ai_battle_species_builds.tsv
     builds_path = assets_dir / "ai_battle_species_builds.tsv"
@@ -539,7 +667,7 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
             f"bad_cols={bad_cols} bad_vals={bad_vals}",
         )
 
-        # Cross-check: every Layer 2 archetype/combo move is legal in Layer 3 learnset.
+        # Cross-check: every Layer 2 archetype/combo move is legal in Layer 3 learnset (or bonus_moves when BONUS bit set).
         learnset_by_sp: dict[int, set[int]] = {}
         for line in rows:
             parts = line.split("\t")
@@ -551,9 +679,13 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
         illegal_l2 = 0
         for line in arch_rows:
             parts = line.split("\t")
-            if len(parts) != 11:
+            if len(parts) != 12:
                 continue
-            ls = learnset_by_sp.get(int(parts[1]), set())
+            sid = int(parts[1])
+            req_mask = int(parts[11])
+            ls = set(learnset_by_sp.get(sid, set()))
+            if req_mask & 0x10:
+                ls |= bonus_by_sp.get(sid, set())
             mvs = _parse_int_csv(parts[7], allow_empty=False) + _parse_int_csv(parts[8], allow_empty=True)
             illegal_l2 += sum(1 for m in mvs if m not in ls)
         check(
@@ -658,7 +790,7 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
         wp_bad: list[str] = []
         for line in arch_rows:
             parts = line.split("\t")
-            if len(parts) != 11 or parts[0] != "PARTNER_COMBO":
+            if len(parts) != 12 or parts[0] != "PARTNER_COMBO":
                 continue
             if int(parts[9]) != wp_id:
                 continue
@@ -687,6 +819,190 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
         )
     except Exception as exc:
         check("5. Layer 2 WP partner combos have super-effective trigger move", False, str(exc))
+
+    # 6. C11 shared mode resolvers, balance/bonus loaders, legacy TSV fallback & 0x40 isolation
+    mgba_root = Path(__file__).resolve().parents[2]
+    try:
+        probe_c = f"""
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int Check(int cond, const char* msg) {{
+    if (!cond) {{
+        fprintf(stderr, "PROBE FAIL: %s\\n", msg);
+        return 1;
+    }}
+    return 0;
+}}
+
+int main(int argc, char** argv) {{
+    if (argc != 3) return 2;
+    const char* fullDir = argv[1];
+    const char* legacyDir = argv[2];
+    int fails = 0;
+
+    /* NULL-safety on exported shared helpers. */
+    fails += Check(PoketopiaAiGetSpeciesMetaForMask(NULL, 0xFFu, {sp_ids['SPECIES_RATICATE']}) == NULL, "sp NULL db");
+    fails += Check(PoketopiaAiGetMoveMetaForMask(NULL, 0xFFu, {mv_ids['MOVE_ROCK_SMASH']}) == NULL, "mv NULL db");
+    fails += Check(PoketopiaAiGetPassiveForMask(NULL, 0xFFu, {sp_ids['SPECIES_SUNKERN']}, 0u) == 0u, "pas NULL db");
+
+    struct PoketopiaAiDatabase db;
+    memset(&db, 0, sizeof(db));
+    fails += Check(PoketopiaAiDbInit(&db, fullDir, true), "PoketopiaAiDbInit fullDir");
+
+    const struct PoketopiaAiSpeciesMeta* ratVan =
+        PoketopiaAiGetSpeciesMetaForMask(&db, 0u, {sp_ids['SPECIES_RATICATE']});
+    const struct PoketopiaAiSpeciesMeta* ratBal =
+        PoketopiaAiGetSpeciesMetaForMask(&db, POKE_AI_BALANCE_MASK_STATS_TYPES | POKE_AI_BALANCE_MASK_ABILITIES, {sp_ids['SPECIES_RATICATE']});
+    fails += Check(ratVan && ratBal, "Raticate species meta non-NULL");
+    if (ratVan && ratBal) {{
+        fails += Check(ratVan->baseStats[5] != 122u && ratBal->baseStats[5] == 122u, "Raticate balanced Spe=122");
+        fails += Check(ratBal->abilities[0] == {ab_ids['ABILITY_STRONG_JAW']}u, "Raticate balanced Strong Jaw");
+    }}
+
+    const struct PoketopiaAiMoveMeta* rsVan =
+        PoketopiaAiGetMoveMetaForMask(&db, 0u, {mv_ids['MOVE_ROCK_SMASH']});
+    const struct PoketopiaAiMoveMeta* rsBal =
+        PoketopiaAiGetMoveMetaForMask(&db, POKE_AI_BALANCE_MASK_MOVES, {mv_ids['MOVE_ROCK_SMASH']});
+    const struct PoketopiaAiMoveMeta* abVan =
+        PoketopiaAiGetMoveMetaForMask(&db, 0u, {mv_ids['MOVE_ASTRAL_BARRAGE']});
+    const struct PoketopiaAiMoveMeta* abCh =
+        PoketopiaAiGetMoveMetaForMask(&db, POKE_AI_BALANCE_MASK_CHAMPIONS, {mv_ids['MOVE_ASTRAL_BARRAGE']});
+    fails += Check(rsVan && rsBal && rsBal->power == 60u && rsBal->priority == 1, "Rock Smash BAL_MOVES");
+    fails += Check(abVan && abCh && abCh->power == 110u, "Astral Barrage CHAMPIONS");
+
+    fails += Check(PoketopiaAiGetPassiveForMask(&db, 0u, {sp_ids['SPECIES_SUNKERN']}, 0u) == 0u, "passive off");
+    fails += Check(PoketopiaAiGetPassiveForMask(&db, POKE_AI_BALANCE_MASK_PASSIVE, {sp_ids['SPECIES_SUNKERN']}, 0u) == {ab_ids['ABILITY_DROUGHT']}u, "Sunkern Drought passive");
+    fails += Check(PoketopiaAiGetPassiveForMask(&db, POKE_AI_BALANCE_MASK_PASSIVE, {sp_ids['SPECIES_SUNKERN']}, {ab_ids['ABILITY_DROUGHT']}u) == 0u, "passive dup suppression");
+
+    struct PoketopiaAiBattleDatabase bdb;
+    memset(&bdb, 0, sizeof(bdb));
+    fails += Check(PoketopiaAiBattleDbInit(&bdb, &db, fullDir), "PoketopiaAiBattleDbInit fullDir");
+    fails += Check(bdb.balanceItems != NULL && bdb.balanceItemCount >= 30u, "balanceItems loaded");
+    if (bdb.balanceItems) {{
+        const struct PoketopiaAiBattleBalanceItem* mb = &bdb.balanceItems[{it_ids['ITEM_MUSCLE_BAND']}];
+        fails += Check(mb->valid && mb->holdEffectParam == 12u && mb->flags == 2u, "Muscle Band balanceItem");
+    }}
+    fails += Check(bdb.bonusMoves != NULL && bdb.bonusMoveSpeciesCount >= 1300u, "bonusMoves loaded");
+    if (bdb.bonusMoves) {{
+        const struct PoketopiaAiBattleBonusMoves* bb = &bdb.bonusMoves[{sp_ids['SPECIES_BULBASAUR']}];
+        fails += Check(bb->count == 4u && bb->moves[0] > 0u && bb->moves[3] > 0u, "Bulbasaur 4 bonus moves");
+    }}
+
+    int foundArtStacked = 0;
+    for (uint32_t i = 0; i < bdb.npcSetCount; ++i) {{
+        const struct PoketopiaAiNpcSetEntry* ns = &bdb.npcSets[i];
+        if (ns->species == {sp_ids['SPECIES_ARTICUNO']}u && ns->reqModeMask == 0x12u && ns->overlayPriority == 30u
+                && ns->ability == {ab_ids['ABILITY_SNOW_WARNING']}u) {{
+            for (int m = 0; m < 4; ++m) {{
+                if (ns->moves[m] == {mv_ids['MOVE_CHILLY_RECEPTION']}u) foundArtStacked = 1;
+            }}
+        }}
+    }}
+    fails += Check(foundArtStacked, "Layer1 stacked Articuno 0x12 p=30 loaded");
+
+    int foundArchPassive = 0, foundArchBalBonus = 0;
+    for (uint32_t i = 0; i < bdb.archetypeCount; ++i) {{
+        const struct PoketopiaAiArchetypeEntry* ae = &bdb.archetypes[i];
+        if (ae->reqModeMask == 0x20u && ae->species == {sp_ids['SPECIES_ALTARIA']}u) foundArchPassive = 1;
+        if (ae->reqModeMask == 0x12u && ae->species == {sp_ids['SPECIES_ARTICUNO']}u) foundArchBalBonus = 1;
+    }}
+    fails += Check(foundArchPassive && foundArchBalBonus, "Layer2 reqModeMask loaded");
+
+    /* Phase 1 Vanilla 0x40 isolation: mode-gated sets/archetypes must NOT leak in. */
+    struct PoketopiaAiBattleInitReq req;
+    struct PoketopiaAiBattleSession sess;
+    memset(&req, 0, sizeof(req));
+    req.battleSeed = 7u;
+    req.format = POKE_AI_FORMAT_DOUBLES;
+    req.oppCount = 3u;
+    req.balanceModeMask = POKE_AI_BALANCE_MASK_CHAMPIONS;
+    req.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    req.oppSpecies[0] = {sp_ids['SPECIES_ARTICUNO']}u;
+    req.oppSpecies[1] = {sp_ids['SPECIES_RATICATE']}u;
+    req.oppSpecies[2] = {sp_ids['SPECIES_REGICE']}u;
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &req);
+    for (uint8_t s = 0; s < 3u; ++s) {{
+        for (uint8_t h = 0; h < sess.opp[s].hypCount; ++h) {{
+            const struct PoketopiaAiSetHypothesis* hyp = &sess.opp[s].hyps[h];
+            if (s == 0u) {{
+                fails += Check(hyp->ability != {ab_ids['ABILITY_SNOW_WARNING']}u, "no Snow Warning Articuno in 0x40");
+                for (int m = 0; m < 4; ++m)
+                    fails += Check(hyp->moves[m] != {mv_ids['MOVE_CHILLY_RECEPTION']}u, "no Chilly Reception Articuno in 0x40");
+            }} else if (s == 1u) {{
+                fails += Check(hyp->ability != {ab_ids['ABILITY_STRONG_JAW']}u, "no Strong Jaw Raticate in 0x40");
+            }} else {{
+                fails += Check(hyp->ability != {ab_ids['ABILITY_FILTER']}u, "no Filter Regice in 0x40");
+            }}
+        }}
+    }}
+    PoketopiaAiBattleDbDeinit(&bdb);
+
+    /* Graceful degradation on legacy 14/11-col TSVs and absent optional mode TSVs. */
+    memset(&bdb, 0, sizeof(bdb));
+    fails += Check(PoketopiaAiBattleDbInit(&bdb, &db, legacyDir), "PoketopiaAiBattleDbInit legacyDir");
+    fails += Check(bdb.balanceItems == NULL && bdb.balanceItemCount == 0u, "absent balance_items NULL-safe");
+    fails += Check(bdb.bonusMoves == NULL && bdb.bonusMoveSpeciesCount == 0u, "absent bonus_moves NULL-safe");
+    fails += Check(bdb.npcSetCount == 1u && bdb.npcSets[0].slotId == 0u
+            && bdb.npcSets[0].reqModeMask == 0u && bdb.npcSets[0].overlayPriority == 0u, "legacy 14-col NPC defaults");
+    fails += Check(bdb.archetypeCount == 1u && bdb.archetypes[0].reqModeMask == 0u, "legacy 11-col arch default");
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&db);
+    return fails ? 1 : 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp_s:
+            tmp = Path(tmp_s)
+            probe_src = tmp / "probe_loader.c"
+            probe_bin = tmp / "probe_loader"
+            legacy_dir = tmp / "legacy_assets"
+            legacy_dir.mkdir()
+            (legacy_dir / "ai_battle_species_builds.tsv").write_text(
+                (assets_dir / "ai_battle_species_builds.tsv").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (legacy_dir / "ai_battle_npc_sets.tsv").write_text(
+                "species_id\tpool_id\tformat_mask\tability_id\titem_id\tnature_id\t"
+                "tera_type\tev_preset\tmove1\tmove2\tmove3\tmove4\tgimmick_flags\tweight\n"
+                f"{sp_ids['SPECIES_BULBASAUR']}\t1\t3\t{ab_ids['ABILITY_OVERGROW']}\t0\t0\t13\t0\t"
+                f"{mv_ids['MOVE_TACKLE']}\t0\t0\t0\t0\t100\n",
+                encoding="utf-8",
+            )
+            (legacy_dir / "ai_battle_archetypes.tsv").write_text(
+                "kind\tspecies_id\tpartner_species_id\tformat_mask\tability_id\titem_id\t"
+                "tera_type\treq_moves_csv\tflex_moves_csv\tpartner_item_id\tprior_weight\n"
+                f"ARCHETYPE\t{sp_ids['SPECIES_BULBASAUR']}\t0\t3\t{ab_ids['ABILITY_OVERGROW']}\t0\t13\t"
+                f"{mv_ids['MOVE_TACKLE']}\t-\t0\t100\n",
+                encoding="utf-8",
+            )
+            probe_src.write_text(probe_c, encoding="utf-8")
+            cc = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(probe_src),
+                    "-o", str(probe_bin),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if cc.returncode != 0:
+                check("6. C11 shared resolvers & mode-asset loader", False, f"compile failed: {cc.stderr.strip()[:400]}")
+            else:
+                run = subprocess.run(
+                    [str(probe_bin), str(assets_dir), str(legacy_dir)],
+                    text=True, capture_output=True, check=False,
+                )
+                check(
+                    "6. C11 shared resolvers & mode-asset loader",
+                    run.returncode == 0,
+                    "ok" if run.returncode == 0 else run.stderr.strip()[:400],
+                )
+    except Exception as exc:
+        check("6. C11 shared resolvers & mode-asset loader", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

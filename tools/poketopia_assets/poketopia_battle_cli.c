@@ -1715,14 +1715,18 @@ static int RunSelfPlayCli(
 	uint32_t* npcIdx = bdb->npcSetCount ? (uint32_t*) malloc(bdb->npcSetCount * sizeof(uint32_t)) : NULL;
 	uint32_t npcCount = 0u;
 	for (uint32_t i = 0; i < bdb->npcSetCount; ++i) {
-		if ((bdb->npcSets[i].formatMask & fmtBit) != 0u && CliSpeciesUsable(bdb, bdb->npcSets[i].species)) {
+		if ((bdb->npcSets[i].formatMask & fmtBit) != 0u
+				&& (bdb->npcSets[i].reqModeMask & ~POKE_AI_BALANCE_MASK_CHAMPIONS) == 0u
+				&& CliSpeciesUsable(bdb, bdb->npcSets[i].species)) {
 			npcIdx[npcCount++] = i;
 		}
 	}
 	uint32_t* archIdx = bdb->archetypeCount ? (uint32_t*) malloc(bdb->archetypeCount * sizeof(uint32_t)) : NULL;
 	uint32_t archCount = 0u;
 	for (uint32_t i = 0; i < bdb->archetypeCount; ++i) {
-		if ((bdb->archetypes[i].formatMask & fmtBit) != 0u && CliSpeciesUsable(bdb, bdb->archetypes[i].species)) {
+		if ((bdb->archetypes[i].formatMask & fmtBit) != 0u
+				&& (bdb->archetypes[i].reqModeMask & ~POKE_AI_BALANCE_MASK_CHAMPIONS) == 0u
+				&& CliSpeciesUsable(bdb, bdb->archetypes[i].species)) {
 			archIdx[archCount++] = i;
 		}
 	}

@@ -635,6 +635,54 @@ uint8_t PoketopiaAiTypeEffX4(uint8_t atkType, uint8_t defType1, uint8_t defType2
  */
 void PoketopiaAiFormatComboMask(uint32_t comboMask, char* buf, size_t bufSize);
 
+/*
+ * Returns species metadata matching balanceModeMask in O(1) without mutating db.
+ *
+ * Args:
+ *   db: Loaded AI database (read-only; NULL-safe).
+ *   balanceModeMask: POKE_AI_BALANCE_MASK_* bitmask (STATS_TYPES / ABILITIES select overlays).
+ *   species: Numeric species ID.
+ * Returns:
+ *   Pointer to valid species metadata, or NULL when db/db->species is NULL or species is invalid.
+ */
+const struct PoketopiaAiSpeciesMeta* PoketopiaAiGetSpeciesMetaForMask(
+	const struct PoketopiaAiDatabase* db,
+	uint8_t balanceModeMask,
+	uint16_t species);
+
+/*
+ * Returns move metadata matching balanceModeMask in O(1) without mutating db.
+ *
+ * Args:
+ *   db: Loaded AI database (read-only; NULL-safe).
+ *   balanceModeMask: POKE_AI_BALANCE_MASK_* bitmask (CHAMPIONS / MOVES select overlays).
+ *   move: Numeric move ID.
+ * Returns:
+ *   Pointer to valid move metadata, or NULL when db/db->moves is NULL or move is invalid.
+ */
+const struct PoketopiaAiMoveMeta* PoketopiaAiGetMoveMetaForMask(
+	const struct PoketopiaAiDatabase* db,
+	uint8_t balanceModeMask,
+	uint16_t move);
+
+/*
+ * Returns the active passive ability ID for species under balanceModeMask in O(1),
+ * suppressing duplicate stacking when passive equals normalAbility.
+ *
+ * Args:
+ *   db: Loaded AI database (read-only; NULL-safe).
+ *   balanceModeMask: POKE_AI_BALANCE_MASK_* bitmask (bit 5 PASSIVE enables lookup).
+ *   species: Numeric species ID.
+ *   normalAbility: Runtime normal ability ID (pass 0u for species-level lookup).
+ * Returns:
+ *   Active passive ability ID (> 0), or 0u when disabled, absent, invalid, or duplicate.
+ */
+uint16_t PoketopiaAiGetPassiveForMask(
+	const struct PoketopiaAiDatabase* db,
+	uint8_t balanceModeMask,
+	uint16_t species,
+	uint16_t normalAbility);
+
 #ifdef __cplusplus
 }
 #endif

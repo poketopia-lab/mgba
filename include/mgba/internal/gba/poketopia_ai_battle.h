@@ -152,6 +152,9 @@ struct PoketopiaAiNpcSetEntry {
 	uint16_t moves[POKE_AIB_MAX_MOVES];
 	uint8_t gimmickFlags;
 	uint16_t weight;
+	uint8_t slotId;
+	uint8_t reqModeMask;
+	uint8_t overlayPriority;
 };
 
 /* Layer 2 entry parsed from ai_battle_archetypes.tsv (ARCHETYPE / PARTNER_COMBO). */
@@ -169,6 +172,20 @@ struct PoketopiaAiArchetypeEntry {
 	uint16_t flexMoves[POKE_AIB_MAX_FLEX_MOVES];
 	uint16_t partnerItem;
 	uint16_t priorWeight;
+	uint8_t reqModeMask;
+};
+
+/* Optional held-item balance override parsed from balance_items.tsv. */
+struct PoketopiaAiBattleBalanceItem {
+	bool valid;
+	uint16_t holdEffectParam;
+	uint8_t flags;
+};
+
+/* Optional curated bonus moves per species parsed from ai_battle_bonus_moves.tsv. */
+struct PoketopiaAiBattleBonusMoves {
+	uint8_t count;
+	uint16_t moves[POKE_AIB_MAX_MOVES];
 };
 
 /* Layer 3 entry parsed from ai_battle_species_builds.tsv. */
@@ -261,6 +278,12 @@ struct PoketopiaAiBattleDatabase {
 	struct PoketopiaAiBattleWeights weightsSingles;
 	struct PoketopiaAiBattleWeights weightsDoubles;
 	struct PoketopiaAiSimAbilityIds simAbilities;
+
+	/* Optional mode-asset tables (NULL / count 0 when source TSVs are absent). */
+	struct PoketopiaAiBattleBalanceItem* balanceItems; /* [POKE_AI_MAX_ITEMS_CAP] */
+	uint16_t balanceItemCount;
+	struct PoketopiaAiBattleBonusMoves* bonusMoves;    /* [POKE_AI_MAX_SPECIES_CAP] */
+	uint16_t bonusMoveSpeciesCount;
 };
 
 /* One weighted candidate set hypothesis for an opponent party slot. */

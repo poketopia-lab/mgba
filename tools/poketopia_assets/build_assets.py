@@ -1229,9 +1229,12 @@ def main() -> int:
         f"  ai_battle: npc_sets={battle_ai_counts['npc_sets']} "
         f"pools={battle_ai_counts['npc_pools_active']}/{battle_ai_counts['npc_pools_active'] + battle_ai_counts['npc_pools_skipped']} "
         f"overlays={battle_ai_counts['npc_overlays_applied']} "
-        f"archetypes={battle_ai_counts['archetypes']} (species={battle_ai_counts['archetype_species']}) "
+        f"(stacked={battle_ai_counts['npc_overlays_stacked']}) "
+        f"archetypes={battle_ai_counts['archetypes']} (species={battle_ai_counts['archetype_species']}, "
+        f"mode_gated={battle_ai_counts['archetypes_mode_gated']}) "
         f"combos={battle_ai_counts['partner_combos']} "
         f"builds={battle_ai_counts['species_build_rows']} (species={battle_ai_counts['species_covered']}) "
+        f"bonus_moves={battle_ai_counts['bonus_moves_rows']} "
         f"weights={battle_ai_counts['battle_weights']}",
         flush=True,
     )

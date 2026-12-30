@@ -6,14 +6,21 @@ Produces deterministic integer-ID TSV tables consumed by the host-side battle AI
 
   ai_battle_npc_sets.tsv (Layer 1):
     species_id, pool_id, format_mask, ability_id, item_id, nature_id, tera_type,
-    ev_preset, move1, move2, move3, move4, gimmick_flags, weight
-    Derived from emerald-poketopia/tools/custom_colosseum/rosters_*.tsv for the
-    Phase 1 baseline (Champions Mode ON, Passive OFF, Balance 0..4 OFF).
+    ev_preset, move1, move2, move3, move4, gimmick_flags, weight,
+    slot_id, req_mode_mask, priority
+    Derived from emerald-poketopia/tools/custom_colosseum/rosters_*.tsv with
+    mode-tagged rows for all conditional overlays (PASSIVE, BAL_*, BONUS, CHAMPIONS)
+    and stacked multi-overlay combinations.
 
   ai_battle_archetypes.tsv (Layer 2):
     kind, species_id, partner_species_id, format_mask, ability_id, item_id,
-    tera_type, req_moves_csv, flex_moves_csv, partner_item_id, prior_weight
+    tera_type, req_moves_csv, flex_moves_csv, partner_item_id, prior_weight,
+    req_mode_mask
     Derived from #@ARCHETYPE and #@PARTNER_COMBO rows in meta_overrides_src.tsv.
+
+  ai_battle_bonus_moves.tsv:
+    species_id, count, move1, move2, move3, move4
+    Numeric MOVE_* IDs derived from bonus_moves.tsv.
 
   ai_battle_species_builds.tsv (Layer 3):
     species_id, format_mask, ability_id, item_id, tera_type,
@@ -68,18 +75,33 @@ EV_PRESET_MIXED_BULK = 7
 EV_PRESET_TR_ATK = 8
 EV_PRESET_TR_SPA = 9
 
+# Mode mask bits mirroring POKE_AI_BALANCE_MASK_* in poketopia_ai_select.h.
+_MODE_TOKEN_BITS: dict[str, int] = {
+    "BAL_STATS": 0x01,
+    "BAL_ABILITY": 0x02,
+    "BAL_ITEMS": 0x04,
+    "BAL_MOVES": 0x08,
+    "BONUS": 0x10,
+    "PASSIVE": 0x20,
+    "PASSIVE_SLOT_ACTIVE": 0x20,
+    "CHAMPIONS": 0x40,
+}
+
 NPC_SETS_HEADER = (
     "species_id\tpool_id\tformat_mask\tability_id\titem_id\tnature_id\t"
-    "tera_type\tev_preset\tmove1\tmove2\tmove3\tmove4\tgimmick_flags\tweight"
+    "tera_type\tev_preset\tmove1\tmove2\tmove3\tmove4\tgimmick_flags\tweight\t"
+    "slot_id\treq_mode_mask\tpriority"
 )
 ARCHETYPES_HEADER = (
     "kind\tspecies_id\tpartner_species_id\tformat_mask\tability_id\titem_id\t"
-    "tera_type\treq_moves_csv\tflex_moves_csv\tpartner_item_id\tprior_weight"
+    "tera_type\treq_moves_csv\tflex_moves_csv\tpartner_item_id\tprior_weight\t"
+    "req_mode_mask"
 )
 SPECIES_BUILDS_HEADER = (
     "species_id\tformat_mask\tability_id\titem_id\ttera_type\t"
     "move1\tmove2\tmove3\tmove4\tlearnset_csv"
 )
+BONUS_MOVES_HEADER = "species_id\tcount\tmove1\tmove2\tmove3\tmove4"
 
 # Move pools used when synthesizing concrete 4-move builds for Layer 3.
 _TRASH_MOVES = frozenset({
@@ -346,6 +368,139 @@ def _parse_item_gimmick_flags(
     return out
 
 
+def _parse_overlay_cond_expr(expr: str, ctx: str) -> int:
+    """Parse an ``&``-delimited ``rosters_overlays.tsv`` ``cond_expr`` into a mode mask.
+
+    Raises:
+        ValueError: If ``expr`` is empty or contains any unrecognized token.
+    """
+    raw = expr.strip()
+    if not raw:
+        raise ValueError(f"{ctx}: empty overlay cond_expr")
+    mask = 0
+    for tok in raw.split("&"):
+        key = tok.strip()
+        bit = _MODE_TOKEN_BITS.get(key)
+        if bit is None:
+            raise ValueError(f"{ctx}: unknown overlay cond_expr token {key!r} in {expr!r}")
+        mask |= bit
+    return mask
+
+
+def _parse_layer2_mode_mask(cell: str, ctx: str) -> int:
+    """Parse an optional Layer 2 ``req_mode_mask`` cell (symbols, hex, or decimal).
+
+    Raises:
+        ValueError: On unknown tokens or values outside ``0..0x7F``.
+    """
+    raw = cell.strip()
+    if raw in ("", "0", "-"):
+        return 0
+    if re.fullmatch(r"0[xX][0-9a-fA-F]+|\d+", raw):
+        val = int(raw, 0)
+        if not (0 <= val <= 0x7F):
+            raise ValueError(f"{ctx}: req_mode_mask {raw!r} out of range 0..0x7F")
+        return val
+    mask = 0
+    for tok in re.split(r"[|&]", raw):
+        key = tok.strip()
+        bit = _MODE_TOKEN_BITS.get(key)
+        if bit is None:
+            raise ValueError(f"{ctx}: unknown req_mode_mask token {key!r} in {raw!r}")
+        mask |= bit
+    return mask
+
+
+def _load_balance_species_abilities(
+    balance_species_path: Path,
+    ability_ids: dict[str, int],
+) -> dict[int, list[str]]:
+    """Load per-species overridden ability symbols from ``balance_species.tsv``.
+
+    Retains ``CUSTOM_BALANCE_ABILITY_KEEP`` sentinels so callers merge onto vanilla
+    slots cleanly. Returns an empty dict when ``balance_species.tsv`` is absent.
+    """
+    if not balance_species_path.is_file():
+        return {}
+    out: dict[int, list[str]] = {}
+    errors: list[str] = []
+    for lineno, raw in enumerate(balance_species_path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("species_id\t"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 13:
+            errors.append(f"{balance_species_path.name}:{lineno}: expected 13 columns, got {len(parts)}")
+            continue
+        sid = int(parts[0])
+        slots: list[str] = []
+        for ab_sym in parts[10:13]:
+            tok = ab_sym.strip()
+            if tok != "CUSTOM_BALANCE_ABILITY_KEEP" and tok not in ability_ids:
+                errors.append(f"{balance_species_path.name}:{lineno}: unknown ability {tok!r}")
+            slots.append(tok)
+        out[sid] = slots
+    if errors:
+        raise ValueError("balance_species.tsv validation failed:\n  " + "\n  ".join(errors[:25]))
+    return out
+
+
+def _generate_bonus_moves_numeric(
+    bonus_src_path: Path,
+    out_path: Path,
+    move_ids: dict[str, int],
+) -> tuple[dict[str, int], dict[int, set[int]]]:
+    """Convert symbolic ``bonus_moves.tsv`` into numeric ``ai_battle_bonus_moves.tsv``.
+
+    Returns ``(counts_dict, bonus_move_id_sets_by_species)``. Raises ``ValueError``
+    on any unknown move symbol or malformed row.
+    """
+    if not bonus_src_path.is_file():
+        return {"bonus_moves_rows": 0}, {}
+    lines = [
+        "# Poketopia Battle AI numeric bonus moves (compiled MOVE_* IDs).",
+        BONUS_MOVES_HEADER,
+    ]
+    bonus_by_sp: dict[int, set[int]] = {}
+    errors: list[str] = []
+    emitted = 0
+    for lineno, raw in enumerate(bonus_src_path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("species_id\t"):
+            continue
+        parts = line.split("\t")
+        if len(parts) != 7:
+            errors.append(f"{bonus_src_path.name}:{lineno}: expected 7 columns, got {len(parts)}")
+            continue
+        sid = int(parts[0])
+        cnt = int(parts[2])
+        if sid <= 0 or not (0 <= cnt <= 4):
+            errors.append(f"{bonus_src_path.name}:{lineno}: invalid species_id={sid} or count={cnt}")
+            continue
+        m_ids: list[int] = []
+        bad = False
+        for slot_i, ms in enumerate(parts[3:7]):
+            tok = ms.strip()
+            if tok in ("", "MOVE_NONE", "0"):
+                m_ids.append(0)
+                continue
+            mid = move_ids.get(tok, -1)
+            if mid <= 0:
+                errors.append(f"{bonus_src_path.name}:{lineno}: unknown bonus move {tok!r} (slot {slot_i})")
+                bad = True
+                break
+            m_ids.append(mid)
+        if bad:
+            continue
+        lines.append(f"{sid}\t{cnt}\t{m_ids[0]}\t{m_ids[1]}\t{m_ids[2]}\t{m_ids[3]}")
+        bonus_by_sp[sid] = {m for m in m_ids if m > 0}
+        emitted += 1
+    if errors:
+        raise ValueError("bonus_moves.tsv conversion failed:\n  " + "\n  ".join(errors[:25]))
+    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"bonus_moves_rows": emitted}, bonus_by_sp
+
+
 def _generate_layer1_npc_sets(
     emerald_root: Path,
     out_path: Path,
@@ -356,30 +511,20 @@ def _generate_layer1_npc_sets(
     type_ids: dict[str, int],
     nature_ids: dict[str, int],
     sp_abilities_by_id: dict[int, list[str]],
+    bal_abilities_by_id: dict[int, list[str]],
     item_gimmicks: dict[int, int],
 ) -> dict[str, int]:
-    """Generate ``ai_battle_npc_sets.tsv`` from Colosseum roster TSVs.
+    """Generate mode-tagged ``ai_battle_npc_sets.tsv`` from Colosseum roster TSVs.
 
-    Applies only Phase 1 baseline entries: pools with ``unlock_cond == "ALWAYS"``
-    and overlays with ``cond_expr == "CHAMPIONS"`` (sorted by ascending priority).
-
-    Args:
-        emerald_root: Root of emerald-poketopia repository.
-        out_path: Destination path for ``ai_battle_npc_sets.tsv``.
-        species_ids: Resolved ``SPECIES_*`` enum map.
-        item_ids: Resolved ``ITEM_*`` enum map.
-        ability_ids: Resolved ``ABILITY_*`` enum map.
-        move_ids: Resolved ``MOVE_*`` enum map.
-        type_ids: Resolved ``TYPE_*`` enum map.
-        nature_ids: Resolved ``NATURE_*`` define map.
-        sp_abilities_by_id: Species ID to 3 ability symbols ``[s0, s1, hidden]``.
-        item_gimmicks: Item ID to ``GIMMICK_MEGA`` / ``GIMMICK_ZMOVE`` bits.
-
-    Returns:
-        Summary counts for emitted rows, active/skipped pools, and overlays.
+    Emits a base row (``req_mode_mask=0, priority=0``) for every member of an
+    active pool (``unlock_cond == "ALWAYS"``), plus one row for every reachable
+    non-empty combination of conditional overlays on ``(pool_id, slot_id)``
+    (including stacked multi-overlay combinations such as ``BAL_ABILITY|BONUS``).
+    When ``req_mode_mask & 0x02`` is set, ``ability_slot`` resolves against
+    ``balance_species.tsv`` merged onto vanilla ability slots.
 
     Raises:
-        ValueError: If any roster symbol fails to resolve or is malformed.
+        ValueError: On unknown ``cond_expr`` tokens or unresolved symbols.
     """
     col_dir = emerald_root / "tools" / "custom_colosseum"
     pools_raw = _read_tsv_dicts(col_dir / "rosters_pools.tsv")
@@ -399,77 +544,77 @@ def _generate_layer1_npc_sets(
         fmt_mask = _parse_format_mask(r["format"], f"rosters_pools:{pkey}")
         active_pools[pkey] = (pool_num_map[pkey], fmt_mask)
 
-    # Collect Phase 1 CHAMPIONS overlays indexed by (pool_id, slot_id).
-    champions_overlays: dict[tuple[str, str], list[dict[str, str]]] = {}
+    # Parse ALL conditional overlay rows indexed by (pool_id, slot_id).
+    overlays_by_key: dict[tuple[str, str], list[tuple[int, int, int, dict[str, str]]]] = {}
     skipped_overlays = 0
-    applied_overlays = 0
-    for ov in overlays_raw:
-        if ov["cond_expr"].strip() != "CHAMPIONS":
+    for ov_idx, ov in enumerate(overlays_raw):
+        pkey = ov["pool_id"].strip()
+        slot_id = ov["slot_id"].strip()
+        ov_mask = _parse_overlay_cond_expr(ov["cond_expr"], f"rosters_overlays:{pkey}:{slot_id}#{ov_idx}")
+        if pkey not in active_pools:
             skipped_overlays += 1
             continue
-        key = (ov["pool_id"].strip(), ov["slot_id"].strip())
-        champions_overlays.setdefault(key, []).append(ov)
-    for ov_list in champions_overlays.values():
-        ov_list.sort(key=lambda r: int(r["priority"] or "0"))
+        ov_prio = int(ov["priority"].strip() or "0")
+        overlays_by_key.setdefault((pkey, slot_id), []).append((ov_prio, ov_idx, ov_mask, ov))
+    for ov_list in overlays_by_key.values():
+        ov_list.sort(key=lambda item: (item[0], item[1]))
 
     lines = [
-        "# Poketopia Battle AI Layer 1: Colosseum NPC constructed sets (Phase 1 baseline).",
-        "# Phase 1 filter: unlock_cond=ALWAYS, overlays cond_expr=CHAMPIONS only.",
+        "# Poketopia Battle AI Layer 1: Mode-tagged Colosseum NPC constructed sets.",
+        "# req_mode_mask: 0=base, 0x01=BAL_STATS, 0x02=BAL_ABILITY, 0x04=BAL_ITEMS, 0x08=BAL_MOVES, 0x10=BONUS, 0x20=PASSIVE, 0x40=CHAMPIONS",
         "# ev_preset: 0=BALANCED,1=FAST_ATK,2=FAST_SPA,3=BULKY_ATK,4=BULKY_SPA,5=PHYS_WALL,6=SPEC_WALL,7=MIXED_BULK,8=TR_ATK,9=TR_SPA",
         "# gimmick_flags: 1=MEGA,2=ZMOVE,4=DYNAMAX,8=GMAX,16=SPEED_ZERO,32=TERA",
         NPC_SETS_HEADER,
     ]
     errors: list[str] = []
     emitted = 0
+    applied_overlays = 0
+    stacked_overlays = 0
 
-    for idx, mem in enumerate(members_raw, 1):
-        pkey = mem["pool_id"].strip()
-        if pkey not in active_pools:
-            continue
-        pool_num, fmt_mask = active_pools[pkey]
-        slot_id = mem["slot_id"].strip()
-
-        # Apply matching Phase 1 CHAMPIONS overlays in ascending priority order.
-        row = dict(mem)
-        ov_applied_here = False
-        for ov in champions_overlays.get((pkey, slot_id), ()):
-            for field in (
-                "species", "item", "ability_slot", "nature", "tera_type",
-                "iv_speed_zero", "dmax_level", "gmax_factor", "points", "moves",
-                "battle_core", "decoy_flag",
-            ):
-                val = ov.get(field, "").strip()
-                if val:
-                    row[field] = val
-            ov_applied_here = True
-            applied_overlays += 1
-
+    def emit_row(
+        row: dict[str, str],
+        idx: int,
+        pkey: str,
+        slot_id: str,
+        pool_num: int,
+        fmt_mask: int,
+        req_mask: int,
+        prio: int,
+        ov_applied: bool,
+    ) -> None:
+        nonlocal emitted
         sp_sym = row["species"].strip()
         sid = species_ids.get(sp_sym, 0)
         if sid <= 0:
-            errors.append(f"member #{idx} ({pkey}:{slot_id}): unknown species {sp_sym!r}")
-            continue
+            errors.append(f"member #{idx} ({pkey}:{slot_id} mask={req_mask:#x}): unknown species {sp_sym!r}")
+            return
 
         it_sym = row["item"].strip()
         iid = item_ids.get(it_sym)
         if iid is None:
-            errors.append(f"member #{idx} ({pkey}:{slot_id}): unknown item {it_sym!r}")
-            continue
+            errors.append(f"member #{idx} ({pkey}:{slot_id} mask={req_mask:#x}): unknown item {it_sym!r}")
+            return
 
         nat_sym = row["nature"].strip()
         nid = nature_ids.get(nat_sym)
         if nid is None:
-            errors.append(f"member #{idx} ({pkey}:{slot_id}): unknown nature {nat_sym!r}")
-            continue
+            errors.append(f"member #{idx} ({pkey}:{slot_id} mask={req_mask:#x}): unknown nature {nat_sym!r}")
+            return
 
         tera_sym = row["tera_type"].strip()
         tid = type_ids.get(tera_sym) if tera_sym else 0
         if tid is None:
-            errors.append(f"member #{idx} ({pkey}:{slot_id}): unknown tera_type {tera_sym!r}")
-            continue
+            errors.append(f"member #{idx} ({pkey}:{slot_id} mask={req_mask:#x}): unknown tera_type {tera_sym!r}")
+            return
 
         ab_slot = int(row["ability_slot"].strip() or "0")
-        ab_choices = sp_abilities_by_id.get(sid, ["ABILITY_NONE", "ABILITY_NONE", "ABILITY_NONE"])
+        ab_choices = list(sp_abilities_by_id.get(sid, ["ABILITY_NONE", "ABILITY_NONE", "ABILITY_NONE"]))
+        # Resolve BAL_ABILITY overlays against balance_species.tsv merged onto vanilla slots.
+        if (req_mask & 0x02) and sid in bal_abilities_by_id:
+            bal_slots = bal_abilities_by_id[sid]
+            for s_idx in range(min(3, len(bal_slots))):
+                if bal_slots[s_idx] != "CUSTOM_BALANCE_ABILITY_KEEP":
+                    ab_choices[s_idx] = bal_slots[s_idx]
         ab_sym = ab_choices[ab_slot] if 0 <= ab_slot < len(ab_choices) else ab_choices[0]
         if ab_sym == "ABILITY_NONE":
             # Emerald falls back to slot 0 when an alternate ability slot is empty.
@@ -478,18 +623,15 @@ def _generate_layer1_npc_sets(
 
         move_syms = [m.strip() for m in row["moves"].split(",") if m.strip()]
         m_ids: list[int] = []
-        bad_move = False
         for ms in move_syms[:4]:
             mid = move_ids.get(ms, 0)
             if mid <= 0:
-                errors.append(f"member #{idx} ({pkey}:{slot_id}): unknown move {ms!r}")
-                bad_move = True
-                break
+                errors.append(f"member #{idx} ({pkey}:{slot_id} mask={req_mask:#x}): unknown move {ms!r}")
+                return
             m_ids.append(mid)
-        if bad_move or not m_ids:
-            if not bad_move:
-                errors.append(f"member #{idx} ({pkey}:{slot_id}): empty move list")
-            continue
+        if not m_ids:
+            errors.append(f"member #{idx} ({pkey}:{slot_id} mask={req_mask:#x}): empty move list")
+            return
         while len(m_ids) < 4:
             m_ids.append(0)
 
@@ -516,14 +658,69 @@ def _generate_layer1_npc_sets(
             weight = 100
         else:
             weight = 70
-        if ov_applied_here and weight < 120:
+        if ov_applied and weight < 120:
             weight = 120
 
+        slot_num = int(slot_id)
+        clamped_prio = max(0, min(255, prio))
         lines.append(
             f"{sid}\t{pool_num}\t{fmt_mask}\t{ab_id}\t{iid}\t{nid}\t{tid}\t{ev_preset}\t"
-            f"{m_ids[0]}\t{m_ids[1]}\t{m_ids[2]}\t{m_ids[3]}\t{gflags}\t{weight}"
+            f"{m_ids[0]}\t{m_ids[1]}\t{m_ids[2]}\t{m_ids[3]}\t{gflags}\t{weight}\t"
+            f"{slot_num}\t{req_mask}\t{clamped_prio}"
         )
         emitted += 1
+
+    ov_fields = (
+        "species", "item", "ability_slot", "nature", "tera_type",
+        "iv_speed_zero", "dmax_level", "gmax_factor", "points", "moves",
+        "battle_core", "decoy_flag",
+    )
+    for idx, mem in enumerate(members_raw, 1):
+        pkey = mem["pool_id"].strip()
+        if pkey not in active_pools:
+            continue
+        pool_num, fmt_mask = active_pools[pkey]
+        slot_id = mem["slot_id"].strip()
+
+        # Always emit the unmodified base row (req_mode_mask=0, priority=0).
+        emit_row(mem, idx, pkey, slot_id, pool_num, fmt_mask, 0, 0, False)
+
+        ov_list = overlays_by_key.get((pkey, slot_id))
+        if not ov_list:
+            continue
+        applied_overlays += len(ov_list)
+        single_masks = {item[2] for item in ov_list}
+
+        # Collect every distinct union mask reachable from non-empty overlay subsets.
+        union_masks: set[int] = set()
+        if len(ov_list) <= 6:
+            for bits in range(1, 1 << len(ov_list)):
+                umask = 0
+                for j, item in enumerate(ov_list):
+                    if bits & (1 << j):
+                        umask |= item[2]
+                union_masks.add(umask)
+        else:
+            cum = 0
+            for item in ov_list:
+                union_masks.add(item[2])
+                cum |= item[2]
+                union_masks.add(cum)
+
+        for umask in sorted(union_masks, key=lambda m: (m.bit_count(), m)):
+            # Apply every overlay satisfied when mode mask contains all bits of umask.
+            matching = [item for item in ov_list if (item[2] & umask) == item[2]]
+            row = dict(mem)
+            prio_sum = 0
+            for ov_prio, _, _, ov in matching:
+                for field in ov_fields:
+                    val = ov.get(field, "").strip()
+                    if val:
+                        row[field] = val
+                prio_sum += max(0, ov_prio)
+            if umask not in single_masks and len(matching) > 1:
+                stacked_overlays += 1
+            emit_row(row, idx, pkey, slot_id, pool_num, fmt_mask, umask, prio_sum, True)
 
     if errors:
         raise ValueError("Layer 1 NPC set generation failed:\n  " + "\n  ".join(errors[:25]))
@@ -534,6 +731,7 @@ def _generate_layer1_npc_sets(
         "npc_pools_active": len(active_pools),
         "npc_pools_skipped": skipped_pools,
         "npc_overlays_applied": applied_overlays,
+        "npc_overlays_stacked": stacked_overlays,
         "npc_overlays_skipped": skipped_overlays,
     }
 
@@ -611,41 +809,58 @@ def _generate_layer2_archetypes(
     ability_ids: dict[str, int],
     move_ids: dict[str, int],
     type_ids: dict[str, int],
+    sp_abilities_by_id: dict[int, list[str]],
+    bal_abilities_by_id: dict[int, list[str]],
+    base_learnsets_by_sp: dict[int, set[int]] | None = None,
+    bonus_moves_by_sp: dict[int, set[int]] | None = None,
 ) -> dict[str, int]:
-    """Generate ``ai_battle_archetypes.tsv`` from ``meta_overrides_src.tsv``.
+    """Generate mode-tagged ``ai_battle_archetypes.tsv`` from ``meta_overrides_src.tsv``.
 
-    Parses ``#@ARCHETYPE`` (9 TAB fields) and ``#@PARTNER_COMBO`` (11 TAB fields).
-    The ``#@`` prefix keeps ``ai_meta_gen.py`` and existing team-preview override
-    verification unaffected. Fails loudly on any unknown symbol or malformed row.
-
-    Args:
-        src_ov_path: Path to ``tools/poketopia_assets/meta_overrides_src.tsv``.
-        out_path: Destination path for ``ai_battle_archetypes.tsv``.
-        species_ids: Resolved ``SPECIES_*`` enum map.
-        item_ids: Resolved ``ITEM_*`` enum map.
-        ability_ids: Resolved ``ABILITY_*`` enum map.
-        move_ids: Resolved ``MOVE_*`` enum map.
-        type_ids: Resolved ``TYPE_*`` enum map.
-
-    Returns:
-        Summary counts for archetypes, distinct archetype species, and partner combos.
-
-    Raises:
-        FileNotFoundError: If ``src_ov_path`` is absent.
-        ValueError: On any malformed line, duplicate move, or unresolved symbol.
+    Parses ``#@ARCHETYPE`` (9 or 10 TAB fields) and ``#@PARTNER_COMBO`` (11 or 12 TAB
+    fields). Validates every move against base learnset (plus ``bonus_moves.tsv`` when
+    ``req_mode_mask & 0x10``) and every non-zero ability against vanilla abilities (plus
+    ``balance_species.tsv`` when ``req_mode_mask & 0x02``).
     """
     if not src_ov_path.is_file():
         raise FileNotFoundError(f"missing meta_overrides_src.tsv: {src_ov_path}")
 
     lines = [
-        "# Poketopia Battle AI Layer 2: Archetypes and partner-conditioned combos.",
+        "# Poketopia Battle AI Layer 2: Mode-tagged archetypes and partner-conditioned combos.",
         "# Source: #@ARCHETYPE / #@PARTNER_COMBO entries in meta_overrides_src.tsv.",
         ARCHETYPES_HEADER,
     ]
     errors: list[str] = []
     arch_rows = 0
     combo_rows = 0
+    mode_gated_rows = 0
     arch_species: set[int] = set()
+
+    def validate_legality(
+        ctx: str,
+        sid: int,
+        ab_id: int,
+        all_mids: list[int],
+        req_mode_mask: int,
+    ) -> None:
+        if ab_id > 0:
+            legal_abs = {
+                ability_ids.get(sym, 0)
+                for sym in sp_abilities_by_id.get(sid, ())
+                if sym != "ABILITY_NONE"
+            }
+            if req_mode_mask & 0x02:
+                for sym in bal_abilities_by_id.get(sid, ()):
+                    if sym not in ("CUSTOM_BALANCE_ABILITY_KEEP", "ABILITY_NONE"):
+                        legal_abs.add(ability_ids.get(sym, 0))
+            if ab_id not in legal_abs:
+                errors.append(f"{ctx}: ability_id={ab_id} illegal for species_id={sid} under mask={req_mode_mask:#x}")
+        if base_learnsets_by_sp is not None:
+            legal_mvs = set(base_learnsets_by_sp.get(sid, set()))
+            if req_mode_mask & 0x10 and bonus_moves_by_sp is not None:
+                legal_mvs |= bonus_moves_by_sp.get(sid, set())
+            bad_mvs = [m for m in all_mids if m not in legal_mvs]
+            if bad_mvs:
+                errors.append(f"{ctx}: moves {bad_mvs} illegal for species_id={sid} under mask={req_mode_mask:#x}")
 
     for lineno, raw in enumerate(src_ov_path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
@@ -656,16 +871,18 @@ def _generate_layer2_archetypes(
         tag = parts[0]
 
         if tag == "#@ARCHETYPE":
-            if len(parts) != 9:
-                errors.append(f"{ctx}: #@ARCHETYPE expects 9 columns, got {len(parts)}")
+            if len(parts) not in (9, 10):
+                errors.append(f"{ctx}: #@ARCHETYPE expects 9 or 10 columns, got {len(parts)}")
                 continue
             sp_sym, fmt_s, ab_s, it_s, ty_s, req_s, flex_s, wt_s = parts[1:9]
+            mode_s = parts[9] if len(parts) == 10 else "0"
             sid = species_ids.get(sp_sym.strip(), 0)
             if sid <= 0:
                 errors.append(f"{ctx}: unknown ARCHETYPE species {sp_sym!r}")
                 continue
             try:
                 fmt_mask = _parse_format_mask(fmt_s, ctx)
+                req_mode_mask = _parse_layer2_mode_mask(mode_s, ctx)
             except ValueError as exc:
                 errors.append(str(exc))
                 continue
@@ -684,17 +901,21 @@ def _generate_layer2_archetypes(
             except ValueError as exc:
                 errors.append(f"{ctx}: invalid prior_weight {wt_s!r} ({exc})")
                 continue
+            validate_legality(ctx, sid, ab_id, req_ids + flex_ids, req_mode_mask)
             lines.append(
                 f"ARCHETYPE\t{sid}\t0\t{fmt_mask}\t{ab_id}\t{it_id}\t{ty_id}\t"
-                f"{','.join(map(str, req_ids))}\t{','.join(map(str, flex_ids)) or '-'}\t0\t{wt}"
+                f"{','.join(map(str, req_ids))}\t{','.join(map(str, flex_ids)) or '-'}\t0\t{wt}\t{req_mode_mask}"
             )
             arch_rows += 1
+            if req_mode_mask != 0:
+                mode_gated_rows += 1
             arch_species.add(sid)
         else:
-            if len(parts) != 11:
-                errors.append(f"{ctx}: #@PARTNER_COMBO expects 11 columns, got {len(parts)}")
+            if len(parts) not in (11, 12):
+                errors.append(f"{ctx}: #@PARTNER_COMBO expects 11 or 12 columns, got {len(parts)}")
                 continue
             sp_sym, psp_sym, fmt_s, ab_s, it_s, ty_s, req_s, flex_s, pit_s, wt_s = parts[1:11]
+            mode_s = parts[11] if len(parts) == 12 else "0"
             sid = species_ids.get(sp_sym.strip(), 0)
             psid = species_ids.get(psp_sym.strip(), 0)
             if sid <= 0:
@@ -705,6 +926,7 @@ def _generate_layer2_archetypes(
                 continue
             try:
                 fmt_mask = _parse_format_mask(fmt_s, ctx)
+                req_mode_mask = _parse_layer2_mode_mask(mode_s, ctx)
             except ValueError as exc:
                 errors.append(str(exc))
                 continue
@@ -724,11 +946,14 @@ def _generate_layer2_archetypes(
             except ValueError as exc:
                 errors.append(f"{ctx}: invalid prior_weight {wt_s!r} ({exc})")
                 continue
+            validate_legality(ctx, sid, ab_id, req_ids + flex_ids, req_mode_mask)
             lines.append(
                 f"PARTNER_COMBO\t{sid}\t{psid}\t{fmt_mask}\t{ab_id}\t{it_id}\t{ty_id}\t"
-                f"{','.join(map(str, req_ids))}\t{','.join(map(str, flex_ids)) or '-'}\t{pit_id}\t{wt}"
+                f"{','.join(map(str, req_ids))}\t{','.join(map(str, flex_ids)) or '-'}\t{pit_id}\t{wt}\t{req_mode_mask}"
             )
             combo_rows += 1
+            if req_mode_mask != 0:
+                mode_gated_rows += 1
 
     if errors:
         raise ValueError("Layer 2 archetype validation failed:\n  " + "\n  ".join(errors))
@@ -738,6 +963,7 @@ def _generate_layer2_archetypes(
         "archetypes": arch_rows,
         "archetype_species": len(arch_species),
         "partner_combos": combo_rows,
+        "archetypes_mode_gated": mode_gated_rows,
     }
 
 
@@ -1351,9 +1577,39 @@ def generate_ai_battle_metadata(
             ab_names.append("ABILITY_NONE")
         sp_abilities_by_id[sid] = ab_names[:3]
 
+    bal_abilities_by_id = _load_balance_species_abilities(out_dir / "balance_species.tsv", ability_ids)
     item_gimmicks = _parse_item_gimmick_flags(cpp, emerald_root, item_ids, str_defs)
 
     counts: dict[str, int] = {}
+    bonus_counts, bonus_moves_by_sp = _generate_bonus_moves_numeric(
+        out_dir / "bonus_moves.tsv",
+        out_dir / "ai_battle_bonus_moves.tsv",
+        move_ids,
+    )
+    counts.update(bonus_counts)
+    l3_out = _generate_layer3_species_builds(
+        cpp,
+        emerald_root,
+        out_dir / "ai_battle_species_builds.tsv",
+        species_ids,
+        item_ids,
+        ability_ids,
+        move_ids,
+        type_ids,
+        str_defs,
+    )
+    counts.update(l3_out)
+    # Re-read Layer 3 learnset ID sets so Layer 2 validates moves against exact emitted tables.
+    base_learnsets_by_sp: dict[int, set[int]] = {}
+    for raw in (out_dir / "ai_battle_species_builds.tsv").read_text(encoding="utf-8").splitlines():
+        if not raw.strip() or raw.startswith("#") or raw.startswith("species_id\t"):
+            continue
+        cols = raw.split("\t")
+        if len(cols) == 10:
+            sid = int(cols[0])
+            if sid not in base_learnsets_by_sp:
+                base_learnsets_by_sp[sid] = {int(m) for m in cols[9].split(",") if m}
+
     counts.update(
         _generate_layer1_npc_sets(
             emerald_root,
@@ -1365,6 +1621,7 @@ def generate_ai_battle_metadata(
             type_ids,
             nature_ids,
             sp_abilities_by_id,
+            bal_abilities_by_id,
             item_gimmicks,
         )
     )
@@ -1377,19 +1634,10 @@ def generate_ai_battle_metadata(
             ability_ids,
             move_ids,
             type_ids,
-        )
-    )
-    counts.update(
-        _generate_layer3_species_builds(
-            cpp,
-            emerald_root,
-            out_dir / "ai_battle_species_builds.tsv",
-            species_ids,
-            item_ids,
-            ability_ids,
-            move_ids,
-            type_ids,
-            str_defs,
+            sp_abilities_by_id,
+            bal_abilities_by_id,
+            base_learnsets_by_sp,
+            bonus_moves_by_sp,
         )
     )
 
@@ -1418,10 +1666,12 @@ def main() -> int:
     print(
         f"ai_battle_meta: npc_sets={counts['npc_sets']} "
         f"(pools={counts['npc_pools_active']}/{counts['npc_pools_active'] + counts['npc_pools_skipped']}, "
-        f"overlays={counts['npc_overlays_applied']}) "
-        f"archetypes={counts['archetypes']} (species={counts['archetype_species']}) "
+        f"overlays={counts['npc_overlays_applied']}, stacked={counts['npc_overlays_stacked']}) "
+        f"archetypes={counts['archetypes']} (species={counts['archetype_species']}, "
+        f"mode_gated={counts['archetypes_mode_gated']}) "
         f"combos={counts['partner_combos']} "
         f"builds={counts['species_build_rows']} (species={counts['species_covered']}) "
+        f"bonus_moves={counts['bonus_moves_rows']} "
         f"weights={counts['battle_weights']}"
     )
     return 0
