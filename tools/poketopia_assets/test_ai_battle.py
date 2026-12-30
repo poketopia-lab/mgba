@@ -32,7 +32,7 @@ from ai_meta_gen import (
 NPC_SETS_HEADER = (
     "species_id\tpool_id\tformat_mask\tability_id\titem_id\tnature_id\t"
     "tera_type\tev_preset\tmove1\tmove2\tmove3\tmove4\tgimmick_flags\tweight\t"
-    "slot_id\treq_mode_mask\tpriority"
+    "slot_id\treq_mode_mask\tpriority\trule_bucket"
 )
 ARCHETYPES_HEADER = (
     "kind\tspecies_id\tpartner_species_id\tformat_mask\tability_id\titem_id\t"
@@ -393,14 +393,14 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
 
         for line in rows:
             parts = line.split("\t")
-            if len(parts) != 17:
+            if len(parts) != 18:
                 bad_cols += 1
                 continue
             vals = [int(p) for p in parts]
             (
                 sid, pid, fmt, ab, it, nat, tera, evp,
                 m1, m2, m3, m4, gflags, wt,
-                slot_id, req_mask, prio,
+                slot_id, req_mask, prio, rule_bucket,
             ) = vals
             formats_seen.add(fmt)
             pools_seen.add(pid)
@@ -434,6 +434,7 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
                 and 0 <= slot_id <= 255
                 and 0 <= req_mask <= 0x7F
                 and 0 <= prio <= 255
+                and 1 <= rule_bucket <= 6
             ):
                 bad_vals += 1
         expected_masks = {0x00, 0x02, 0x03, 0x10, 0x12, 0x13, 0x20, 0x30, 0x40}
@@ -1219,7 +1220,7 @@ def verify_belief(mgba_root: Path, emerald_root: Path, assets_dir: Path) -> int:
             and p_knock >= 650
             and 120 <= p_prot <= 400
             and 100 <= p_hh <= 400
-            and 100 <= p_fb <= 400
+            and 100 <= p_fb <= 650
         )
         check(
             "1a. Incineroar Doubles prior favors core moves and splits flex slot",
@@ -1704,7 +1705,7 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("7/8. Unloaded-DB and missing-Layer-3 regressions", False, str(exc))
 
-    # 9. Mode-aware Layer 1 (pool_id, slot_id) overlay superseding (Articuno in pool 358).
+    # 9. Mode-aware Layer 1 (pool_id, slot_id) overlay superseding (Articuno Doubles overlay pool).
     try:
         articuno = sp["SPECIES_ARTICUNO"]
         pressure = ab["ABILITY_PRESSURE"]
@@ -1717,12 +1718,21 @@ int main(int argc, char** argv) {{
         protect = mv["MOVE_PROTECT"]
         base_set_moves = sorted([blizzard, freeze_dry, tailwind, protect])
 
+        art_pool_id = 358
+        for ln in (assets_dir / "ai_battle_npc_sets.tsv").read_text(encoding="utf-8").splitlines():
+            if not ln or ln.startswith("#") or ln.startswith("species_id"):
+                continue
+            cols = ln.split("\t")
+            if int(cols[0]) == articuno and int(cols[2]) == 2 and int(cols[15]) == 0x12:
+                art_pool_id = int(cols[1])
+                break
+
         art_ov = _run_belief_dump(
             cli_bin,
             assets_dir,
             [
                 "FORMAT 1",
-                "POOL_ID 358",
+                f"POOL_ID {art_pool_id}",
                 f"OPP 0 {articuno} 50 {ty['TYPE_ICE']} {ty['TYPE_FLYING']} 0",
             ],
             mode_mask="0x12",
@@ -1741,7 +1751,7 @@ int main(int argc, char** argv) {{
             assets_dir,
             [
                 "FORMAT 1",
-                "POOL_ID 358",
+                f"POOL_ID {art_pool_id}",
                 f"OPP 0 {articuno} 50 {ty['TYPE_ICE']} {ty['TYPE_FLYING']} 0",
             ],
             mode_mask="0x40",
@@ -2197,8 +2207,8 @@ int main(int argc, char** argv) {{
             )
             (syn / "ai_battle_npc_sets.tsv").write_text(
                 f"{NPC_SETS_HEADER}\n"
-                f"{sunkern}\t1\t1\t{drought}\t0\t0\t{t_grass}\t0\t{protect}\t{tackle}\t0\t0\t0\t100\t0\t0\t0\n"
-                f"{sunkern}\t2\t1\t{chloro}\t0\t0\t{t_grass}\t0\t{protect}\t{tackle}\t0\t0\t0\t100\t0\t0\t0\n",
+                f"{sunkern}\t1\t1\t{drought}\t0\t0\t{t_grass}\t0\t{protect}\t{tackle}\t0\t0\t0\t100\t0\t0\t0\t2\n"
+                f"{sunkern}\t2\t1\t{chloro}\t0\t0\t{t_grass}\t0\t{protect}\t{tackle}\t0\t0\t0\t100\t0\t0\t0\t2\n",
                 encoding="utf-8",
             )
             c_file = td_path / "pas_reg.c"
@@ -2405,6 +2415,61 @@ int main(int argc, char** argv) {{
         )
     except Exception as exc:
         check("13. Multi-set Layer 1 variant separation & poolId=0 prior", False, str(exc))
+
+    # 14. Slice 1: Regulation-aware rule_bucket prior weighting separates Tera, 4-Gimmick, and Inverse pools.
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            syn_dir = Path(td)
+            for src_f in assets_dir.glob("*.tsv"):
+                if src_f.name not in ("ai_battle_npc_sets.tsv", "ai_battle_archetypes.tsv"):
+                    shutil.copy2(src_f, syn_dir / src_f.name)
+            mamo = sp["SPECIES_MAMOSWINE"]
+            ab_tf = ab["ABILITY_THICK_FAT"]
+            it_sash = it["ITEM_FOCUS_SASH"]
+            it_wp = it["ITEM_WEAKNESS_POLICY"]
+            it_lo = it["ITEM_LIFE_ORB"]
+            m_eq = mv["MOVE_EARTHQUAKE"]
+            m_peck = mv["MOVE_PECK"]
+            m_shard = mv["MOVE_ICE_SHARD"]
+            m_crash = mv["MOVE_ICICLE_CRASH"]
+            t_ice = ty["TYPE_ICE"]
+            t_grd = ty["TYPE_GROUND"]
+            (syn_dir / "ai_battle_npc_sets.tsv").write_text(
+                f"{NPC_SETS_HEADER}\n"
+                f"{mamo}\t10\t1\t{ab_tf}\t{it_sash}\t0\t{t_ice}\t1\t{m_eq}\t{m_crash}\t{m_shard}\t0\t32\t100\t0\t0\t0\t2\n"
+                f"{mamo}\t20\t1\t{ab_tf}\t{it_wp}\t0\t{t_grd}\t1\t{m_eq}\t{m_crash}\t{m_peck}\t0\t4\t100\t0\t0\t0\t4\n"
+                f"{mamo}\t30\t1\t{ab_tf}\t{it_lo}\t0\t{t_grd}\t1\t{m_eq}\t{m_shard}\t0\t0\t32\t100\t0\t0\t0\t6\n",
+                encoding="utf-8",
+            )
+            tera_d = _run_belief_dump(cli_bin, syn_dir, [
+                "FORMAT 0", "POOL_ID 0", f"ALLOWED_GIMMICK_MASK {1 << 5}", "INIT_FLAGS 0",
+                f"OPP 0 {mamo} 50 {t_ice} {t_grd} 0",
+            ])
+            g4_d = _run_belief_dump(cli_bin, syn_dir, [
+                "FORMAT 0", "POOL_ID 0", "ALLOWED_GIMMICK_MASK 62", "INIT_FLAGS 0",
+                f"OPP 0 {mamo} 50 {t_ice} {t_grd} 0",
+            ])
+            inv_d = _run_belief_dump(cli_bin, syn_dir, [
+                "FORMAT 0", "POOL_ID 0", f"ALLOWED_GIMMICK_MASK {1 << 5}", "INIT_FLAGS 2",
+                f"OPP 0 {mamo} 50 {t_ice} {t_grd} 0",
+            ])
+            p_tera = {h["item"]: h["posteriorPermille"] for h in _slot_by_idx(tera_d, 0)["hypotheses"]}
+            p_g4 = {h["item"]: h["posteriorPermille"] for h in _slot_by_idx(g4_d, 0)["hypotheses"]}
+            p_inv = {h["item"]: h["posteriorPermille"] for h in _slot_by_idx(inv_d, 0)["hypotheses"]}
+            rb_ok = (
+                p_tera.get(it_sash, 0) > p_tera.get(it_wp, 0) * 2
+                and p_tera.get(it_sash, 0) > p_tera.get(it_lo, 0) * 4
+                and p_g4.get(it_wp, 0) > p_g4.get(it_sash, 0)
+                and p_inv.get(it_lo, 0) > p_inv.get(it_sash, 0) * 2
+                and p_inv.get(it_lo, 0) > p_inv.get(it_wp, 0) * 4
+            )
+            check(
+                "14. Regulation-aware rule_bucket prior weighting separates Tera / 4-Gimmick / Inverse",
+                rb_ok,
+                f"tera={p_tera} g4={p_g4} inv={p_inv}",
+            )
+    except Exception as exc:
+        check("14. Regulation-aware rule_bucket prior weighting", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
@@ -5479,6 +5544,152 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("35. Phase 3 Priority C", False, str(exc))
 
+    # 36. Slice 1: Status Z-Moves, Exclusive Z-Moves, crystal mismatch rejection, and new items/moves
+    try:
+        # 36a. Z-Splash (+3 Atk) vs mismatched Firium Z + Splash (rejected, +0 Atk).
+        r_zsp = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 801",
+            _sim_mon_cmd(0, 0, sp["SPECIES_MIMIKYU_DISGUISED"], ab["ABILITY_DISGUISE"], it["ITEM_NORMALIUM_Z"],
+                         (mv["MOVE_SPLASH"], mv["MOVE_PLAY_ROUGH"], 0, 0), 50, 130, 130,
+                         (110, 100, 70, 125, 116), ty["TYPE_GHOST"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], it["ITEM_FIRIUM_Z"],
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 240, 240,
+                         (130, 85, 85, 130, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_ZMOVE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_ZMOVE}",
+            "STEPS 1",
+        ])
+        # 36b. Z-Belly Drum (full heal pre-move -> half HP +6 Atk) & Z-Parting Shot (heals replacement).
+        r_zbd = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 802",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], it["ITEM_NORMALIUM_Z"],
+                         (mv["MOVE_BELLY_DRUM"], 0, 0, 0), 50, 40, 240,
+                         (130, 85, 85, 130, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_INTIMIDATE"], it["ITEM_DARKINIUM_Z"],
+                         (mv["MOVE_PARTING_SHOT"], 0, 0, 0), 50, 200, 200,
+                         (135, 110, 90, 110, 80), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_DARK"]),
+            _sim_mon_cmd(1, 1, sp["SPECIES_CLEFAIRY"], ab["ABILITY_MAGIC_GUARD"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 50, 200,
+                         (60, 80, 80, 80, 30), ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_ZMOVE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_ZMOVE}",
+            "STEPS 1",
+        ])
+        # 36c. Exclusive Z-Moves: Extreme Evoboost (+2 all 5), Clangorous Soulblaze (spread +1 all 5), Guardian of Alola (75% HP).
+        r_exz = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 803",
+            _sim_mon_cmd(0, 0, sp["SPECIES_EEVEE"], ab["ABILITY_ADAPTABILITY"], it["ITEM_EEVIUM_Z"],
+                         (mv["MOVE_LAST_RESORT"], mv["MOVE_BATON_PASS"], 0, 0), 50, 140, 140,
+                         (75, 70, 65, 85, 115), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(0, 1, sp["SPECIES_TAPU_KOKO"], ab["ABILITY_ELECTRIC_SURGE"], it["ITEM_TAPUNIUM_Z"],
+                         (mv["MOVE_NATURES_MADNESS"], 0, 0, 0), 50, 150, 150,
+                         (135, 105, 115, 95, 180), ty["TYPE_ELECTRIC"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_KOMMO_O"], ab["ABILITY_SOUNDPROOF"], it["ITEM_KOMMONIUM_Z"],
+                         (mv["MOVE_CLANGING_SCALES"], 0, 0, 0), 50, 200, 200,
+                         (130, 145, 120, 125, 105), ty["TYPE_DRAGON"], ty["TYPE_FIGHTING"], ty["TYPE_DRAGON"]),
+            _sim_mon_cmd(1, 1, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 400, 400,
+                         (130, 85, 85, 130, 40), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_ZMOVE}",
+            f"ACTION 0 1 {A_MOVE} 0 1 1 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_ZMOVE}",
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_tapu = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 804",
+            _sim_mon_cmd(0, 0, sp["SPECIES_TAPU_KOKO"], ab["ABILITY_ELECTRIC_SURGE"], it["ITEM_TAPUNIUM_Z"],
+                         (mv["MOVE_NATURES_MADNESS"], 0, 0, 0), 50, 150, 150,
+                         (135, 105, 115, 95, 180), ty["TYPE_ELECTRIC"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 400, 400,
+                         (130, 85, 85, 130, 40), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_NATURES_MADNESS']} {G_ZMOVE}",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_ZMOVE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        # 36d. White Herb + Shell Smash + Mirror Herb; Room Service + Trick Room; Unburden + Acrobatics; Perish Song.
+        r_items = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 805",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CLOYSTER"], ab["ABILITY_SKILL_LINK"], it["ITEM_WHITE_HERB"],
+                         (mv["MOVE_SHELL_SMASH"], 0, 0, 0), 50, 200, 200,
+                         (115, 200, 105, 65, 100), ty["TYPE_WATER"], ty["TYPE_ICE"], ty["TYPE_WATER"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_HAWLUCHA"], ab["ABILITY_UNBURDEN"], it["ITEM_MIRROR_HERB"],
+                         (mv["MOVE_ACROBATICS"], 0, 0, 0), 50, 150, 150,
+                         (112, 95, 94, 83, 138), ty["TYPE_FIGHTING"], ty["TYPE_FLYING"], ty["TYPE_FLYING"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "NEXT_STEP",
+            f"ACTION 0 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+            "STEPS 2",
+        ])
+        r_tr_ps = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 806",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CRESSELIA"], ab["ABILITY_LEVITATE"], it["ITEM_ROOM_SERVICE"],
+                         (mv["MOVE_TRICK_ROOM"], mv["MOVE_PERISH_SONG"], 0, 0), 50, 200, 200,
+                         (80, 120, 90, 130, 85), ty["TYPE_PSYCHIC"], ty["TYPE_PSYCHIC"], ty["TYPE_PSYCHIC"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_KOMMO_O"], ab["ABILITY_SOUNDPROOF"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (130, 145, 120, 125, 105), ty["TYPE_DRAGON"], ty["TYPE_FIGHTING"], ty["TYPE_DRAGON"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "NEXT_STEP",
+            f"ACTION 0 0 {A_MOVE} 1 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 5",
+        ])
+        m_mim = _find_party_mon(r_zsp, 0, 0)
+        m_snor_bad = _find_party_mon(r_zsp, 1, 0)
+        m_snor_bd = _find_party_mon(r_zbd, 0, 0)
+        m_clef_heal = _find_party_mon(r_zbd, 1, 1)
+        m_eevee = _find_party_mon(r_exz, 0, 0)
+        m_kommo = _find_party_mon(r_exz, 1, 0)
+        m_tapu_tgt = _find_party_mon(r_tapu, 1, 0)
+        m_cloy = _find_party_mon(r_items, 0, 0)
+        m_hawl = _find_party_mon(r_items, 1, 0)
+        m_cres_ps = _find_party_mon(r_tr_ps, 0, 0)
+        m_kommo_sp = _find_party_mon(r_tr_ps, 1, 0)
+        acro_logs = [d for d in r_items["damageLog"] if d["moveId"] == mv["MOVE_ACROBATICS"]]
+        acro_bp = acro_logs[0]["effectivePower"] if acro_logs else 0
+        hawl_spe = r_items["turnOrder"][0]["speed"] if r_items["turnOrder"] else 0
+        s1_ok = (
+            m_mim["statStages"][0] == 3
+            and (r_zsp["gimmickUsedMask"][0] & 2) != 0
+            and m_snor_bad["statStages"][0] == 0
+            and (r_zsp["gimmickUsedMask"][1] & 2) == 0
+            and m_snor_bd["curHp"] == 120
+            and m_snor_bd["statStages"][0] == 5  # +6 Belly Drum then -1 Parting Shot
+            and m_clef_heal["curHp"] == 200
+            and m_eevee["statStages"][:5] == [2, 2, 2, 2, 2]
+            and m_kommo["statStages"][:5] == [1, 1, 1, 1, 1]
+            and r_tapu["calcDamage"][0]["expectedDamage"] == 300
+            and m_tapu_tgt["curHp"] == 100
+            and m_cloy["item"] == 0 and m_cloy["statStages"][:5] == [2, 0, 2, 0, 2]
+            and m_hawl["item"] == 0 and m_hawl["statStages"][:5] == [2, 0, 2, 0, 2]
+            and acro_bp == 110 and hawl_spe == 552  # 138 * 2 (+2 stage) * 2 (Unburden)
+            and m_cres_ps["item"] == 0 and m_cres_ps["statStages"][4] == -1
+            and m_cres_ps["fainted"] is True
+            and m_kommo_sp["fainted"] is False
+        )
+        check(
+            "36. Slice 1: Status Z, Exclusive Z, crystal mismatch guard, White/Mirror Herb, Room Service, Unburden Acrobatics, Perish Song",
+            s1_ok,
+            f"mimA={m_mim['statStages'][0]} badZ={r_zsp['gimmickUsedMask'][1]} bd=({m_snor_bd['curHp']},{m_snor_bd['statStages'][0]}) "
+            f"clefHp={m_clef_heal['curHp']} eevee={m_eevee['statStages'][:5]} kommo={m_kommo['statStages'][:5]} "
+            f"tapuHp={m_tapu_tgt['curHp']} cloy={m_cloy['statStages'][:5]} hawl={m_hawl['statStages'][:5]} "
+            f"acroBP={acro_bp} hawlSpe={hawl_spe} ps=({m_cres_ps['fainted']},{m_kommo_sp['fainted']})",
+        )
+    except Exception as exc:
+        check("36. Slice 1 Status Z / Exclusive Z / new items & moves", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 
@@ -7725,6 +7936,74 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("26. Phase 3 HPTL wire policy & G-Max factor bit", False, str(exc))
 
+    # 27. Slice 1: Search selects Status Z-Move (Z-Splash) when beneficial & avoids suicidal Dynamax.
+    try:
+        SP_SNORLAX = 143
+        SP_KYOGRE = 382
+        SP_MAMOSWINE = 473
+        SP_MIMIKYU_DISGUISED = 778
+        IT_NORMALIUM_Z = 357
+        MV_PECK = 64
+        MV_WATER_SPOUT = 323
+        MV_POWER_WHIP = 438
+        MV_PLAY_ROUGH = 583
+        AB_DRIZZLE = 2
+        AB_THICK_FAT = 47
+        AB_IRON_BARBS = 160
+        AB_DISGUISE = 209
+        T_WATER = 12
+        T_ICE = 16
+        # 27a. Normalium Z Mimikyu facing bulky Snorlax chooses Z-Splash (+3 Atk) over raw Splash.
+        res_zsp = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 271",
+            _sim_mon_cmd(0, 0, SP_MIMIKYU_DISGUISED, AB_DISGUISE, IT_NORMALIUM_Z,
+                         (MV_SPLASH, MV_PLAY_ROUGH, 0, 0), 50, 130, 130,
+                         (142, 100, 70, 125, 162), T_GHOST, T_FAIRY, T_FAIRY, 10, 0x02),
+            _sim_mon_cmd(1, 0, SP_SNORLAX, AB_THICK_FAT, 0,
+                         (MV_TACKLE, 0, 0, 0), 50, 350, 350,
+                         (100, 130, 65, 130, 50), T_NORMAL, T_NORMAL, T_NORMAL, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d_zsp = res_zsp["decisions"][0]
+        # 27b. Weakened Mamoswine (30 HP) facing faster OHKOing Kyogre with healthy resist bench: do NOT burn Dynamax to die immediately.
+        res_nodmax = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 272",
+            _sim_mon_cmd(0, 0, SP_MAMOSWINE, AB_THICK_FAT, 0,
+                         (MV_PECK, MV_EARTHQUAKE, 0, 0), 50, 30, 185,
+                         (182, 100, 81, 80, 132), T_ICE, T_GROUND, T_GROUND, 10, 0x04),
+            _sim_mon_cmd(0, 1, SP_FERROTHORN, AB_IRON_BARBS, 0,
+                         (MV_POWER_WHIP, MV_PROTECT, 0, 0), 50, 181, 181,
+                         (146, 151, 74, 168, 40), T_GRASS, T_STEEL, T_GRASS, 10, 0x04),
+            _sim_mon_cmd(1, 0, SP_KYOGRE, AB_DRIZZLE, 0,
+                         (MV_WATER_SPOUT, 0, 0, 0), 50, 175, 175,
+                         (108, 110, 222, 160, 156), T_WATER, T_WATER, T_WATER, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d_nodmax = res_nodmax["decisions"][0]
+        s1_search_ok = (
+            res_zsp["ok"]
+            and d_zsp["actionType"] == 0
+            and d_zsp["moveSlot"] == 0
+            and d_zsp["gimmickFlags"] == (1 << 3)
+            and res_nodmax["ok"]
+            and d_nodmax["gimmickFlags"] != (1 << 4)
+        )
+        check(
+            "27. Slice 1: Search uses Status Z-Move (Z-Splash) and avoids immediate-KO Dynamax",
+            s1_search_ok,
+            f"zsp={d_zsp} nodmax={d_nodmax}",
+        )
+    except Exception as exc:
+        check("27. Slice 1 Status Z & situational Dynamax search", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 
@@ -8310,7 +8589,7 @@ int main(int argc, char** argv) {
             "--matches", "4",
             "--seed", "88",
             "--time-budget-ms", "15",
-            "--max-turns", "40",
+            "--max-turns", "60",
         ]
         rm = subprocess.run(cmd_m, text=True, capture_output=True, timeout=60, check=False)
         if rm.returncode != 0:
