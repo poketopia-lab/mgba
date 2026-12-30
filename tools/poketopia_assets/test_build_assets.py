@@ -438,7 +438,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             self.assertEqual((ledian[8], ledian[9]), ("TYPE_BUG", "TYPE_FIGHTING"))
 
             flutter = parsed_tables["balance_species.tsv"]["SPECIES_FLUTTER_MANE"]
-            self.assertEqual((int(flutter[5]), int(flutter[6]), int(flutter[7])), (120, 120, 125))
+            self.assertEqual((int(flutter[5]), int(flutter[6]), int(flutter[7])), (125, 125, 130))
 
             # Newly buffed low-tier final evolutions in balance_species.tsv & bonus_moves.tsv.
             parasect = parsed_tables["balance_species.tsv"]["SPECIES_PARASECT"]
