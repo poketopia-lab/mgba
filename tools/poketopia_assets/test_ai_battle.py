@@ -7690,6 +7690,80 @@ int main(int argc, char** argv) {
             rc = 18;
         }
     }
+    /* D: Monotype foe defensive scoring in CliDecideGreedySwitch (Ghost 0x vs Poison 1x into monotype Normal). */
+    if (rc == 0) {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.balanceModeMask = POKE_AI_BALANCE_MASK_CHAMPIONS;
+        sim.partyCount[0] = 1u; sim.partyCount[1] = 3u;
+        InitMon(&sim.party[0][0], 143u, 0u, 0u, 0u, 33u, 34u, 300u, 300u, 30u, 1u, 0u); /* monotype Normal (t2=0) */
+        InitMon(&sim.party[1][0], 6u, 0u, 0u, 0u, 57u, 0u, 0u, 200u, 100u, 11u, 3u);    /* fainted active */
+        InitMon(&sim.party[1][1], 89u, 0u, 0u, 0u, 57u, 0u, 200u, 200u, 80u, 4u, 0u);   /* Poison: takes 1x Normal */
+        InitMon(&sim.party[1][2], 94u, 0u, 0u, 0u, 57u, 0u, 200u, 200u, 80u, 8u, 0u);   /* Ghost: immune (0x) Normal */
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        struct PoketopiaAiBattleSession sA, sB;
+        InitSessPairMode(&bdb, &sim, POKE_AI_FORMAT_SINGLES, sim.balanceModeMask, &sA, &sB);
+        uint8_t sw = CliDecideGreedySwitch(&bdb, &sB, &sim, 1u, POKE_AI_GIMMICK_ALL, 0x1u);
+        if (sw != 2u) {
+            fprintf(stderr, "monotype foe greedy switch wrong: sw=%u (expected 2 Ghost immune)\n", sw);
+            rc = 19;
+        }
+    }
+    /* E: Fake Out +150 bonus must NOT inflate Tera/Z/Dynamax activation gate. */
+    if (rc == 0) {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_SINGLES; sim.balanceModeMask = POKE_AI_BALANCE_MASK_CHAMPIONS;
+        sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
+        InitMon(&sim.party[0][0], 143u, 0u, 0u, 0u, 33u, 0u, 400u, 400u, 30u, 1u, 0u);
+        InitMon(&sim.party[1][0], 727u, 66u, 0u, 0u, 252u, 33u, 200u, 200u, 100u, 11u, 18u);
+        sim.party[1][0].teraType = 11u; /* Tera Fire does NOT boost Normal Fake Out */
+        sim.party[1][0].canGimmickMask = POKE_AIB_GIMMICK_TERA;
+        sim.party[1][0].turnsOnField = 0u;
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
+        struct PoketopiaAiBattleSession sA, sB;
+        InitSessPairMode(&bdb, &sim, POKE_AI_FORMAT_SINGLES, sim.balanceModeMask, &sA, &sB);
+        struct PoketopiaSimSlotAction acts[POKE_SIM_MAX_FLANKS];
+        CliDecideGreedySideActions(&bdb, &sB, &sim, 1u, POKE_AI_GIMMICK_ALL, 0x1u, acts);
+        if (acts[0].actionType != POKE_SIM_ACT_MOVE || acts[0].moveSlot != 0u
+                || acts[0].gimmickReq != POKE_AIB_ROM_GIMMICK_NONE) {
+            fprintf(stderr, "greedy burned gimmick on non-boosted Fake Out: mv=%u g=%u\n",
+                acts[0].moveSlot, acts[0].gimmickReq);
+            rc = 20;
+        }
+        /* Positive check: Tera Fire genuinely boosts physical STAB Flare Blitz (394u, 1.5x -> 2.0x = 133% >= 115%)
+         * against Snorlax's lower Def (base 65 Def vs 110 SpD), beating Fake Out's +150 bonus legitimately. */
+        sim.party[1][0].moves[1] = 394u; /* Flare Blitz */
+        sim.party[1][0].pp[1] = 10u;
+        CliDecideGreedySideActions(&bdb, &sB, &sim, 1u, POKE_AI_GIMMICK_ALL, 0x1u, acts);
+        if (acts[0].moveSlot != 1u || acts[0].gimmickReq != POKE_AIB_ROM_GIMMICK_TERA) {
+            fprintf(stderr, "greedy failed to Tera on genuine >=115%% gain: mv=%u g=%u\n",
+                acts[0].moveSlot, acts[0].gimmickReq);
+            rc = 21;
+        }
+    }
+    /* F: FOES_AND_ALLY penalty must match between pass 1 (baseNonGimmickBest) and pass 2. */
+    if (rc == 0) {
+        struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
+        sim.format = POKE_AI_FORMAT_DOUBLES; sim.balanceModeMask = POKE_AI_BALANCE_MASK_CHAMPIONS;
+        sim.partyCount[0] = 2u; sim.partyCount[1] = 2u;
+        /* Foes neutral to Fire and Ground; Ally 1 is fragile Fire/Steel (4x weak to EQ -> huge ally penalty). */
+        InitMon(&sim.party[0][0], 143u, 0u, 0u, 0u, 33u, 0u, 400u, 400u, 30u, 1u, 0u);
+        InitMon(&sim.party[0][1], 143u, 0u, 0u, 0u, 33u, 0u, 400u, 400u, 30u, 1u, 0u);
+        InitMon(&sim.party[1][0], 485u, 18u, 0u, 0u, 89u, 394u, 200u, 200u, 100u, 11u, 9u); /* EQ + Flare Blitz */
+        InitMon(&sim.party[1][1], 485u, 18u, 0u, 0u, 53u, 0u, 200u, 200u, 80u, 11u, 9u);   /* fragile ally 4x weak to EQ */
+        sim.party[1][0].teraType = 11u;
+        sim.party[1][0].canGimmickMask = POKE_AIB_GIMMICK_TERA;
+        sim.activeIdx[0][0] = 0u; sim.activeIdx[0][1] = 1u;
+        sim.activeIdx[1][0] = 0u; sim.activeIdx[1][1] = 1u;
+        struct PoketopiaAiBattleSession sA, sB;
+        InitSessPairMode(&bdb, &sim, POKE_AI_FORMAT_DOUBLES, sim.balanceModeMask, &sA, &sB);
+        struct PoketopiaSimSlotAction acts[POKE_SIM_MAX_FLANKS];
+        CliDecideGreedySideActions(&bdb, &sB, &sim, 1u, POKE_AI_GIMMICK_ALL, 0x3u, acts);
+        if (acts[0].moveSlot != 1u || acts[0].gimmickReq != POKE_AIB_ROM_GIMMICK_TERA) {
+            fprintf(stderr, "FOES_AND_ALLY pass mismatch blocked valid Tera: mv=%u g=%u\n",
+                acts[0].moveSlot, acts[0].gimmickReq);
+            rc = 22;
+        }
+    }
     PoketopiaAiBattleDbDeinit(&bdb);
     PoketopiaAiDbDeinit(&baseDb);
     return rc;

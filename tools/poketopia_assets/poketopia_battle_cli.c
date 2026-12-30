@@ -1897,7 +1897,7 @@ CLI_UNIT_STATIC uint8_t CliDecideGreedySwitch(
 				if (offVal > bestOff) bestOff = offVal;
 			}
 			uint8_t def1 = PoketopiaAiTypeEffX4(foe->type1, cand->type1, cand->type2);
-			uint8_t def2 = (foe->type2 != foe->type1)
+			uint8_t def2 = (foe->type2 != 0u && foe->type2 != foe->type1)
 				? PoketopiaAiTypeEffX4(foe->type2, cand->type1, cand->type2) : def1;
 			uint8_t worstDef = (def1 > def2) ? def1 : def2;
 			score += bestOff - (int64_t) worstDef * 15;
@@ -1908,6 +1908,63 @@ CLI_UNIT_STATIC uint8_t CliDecideGreedySwitch(
 		}
 	}
 	return bestSlot;
+}
+
+/*
+ * Computes the unbonused offensive greedy score for one legal damaging move
+ * (accuracy-weighted HP% damage + KO bonus, minus FOES_AND_ALLY ally damage).
+ * Shared by both passes of CliDecideGreedySideActions so gimmick gating
+ * compares apples-to-apples without Fake Out bonus inflation.
+ */
+static int64_t CliScoreGreedyDamageMove(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* view,
+	uint8_t atkFlank,
+	uint16_t mvId,
+	const struct PoketopiaAiMoveMeta* mm,
+	uint8_t chosenFlank,
+	uint8_t gReq,
+	bool isSpread,
+	bool* outAnyDmg,
+	bool* outScoresKo) {
+	uint8_t maxFlanks = (view->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
+	uint8_t tgtStart = isSpread ? 0u : chosenFlank;
+	uint8_t tgtEnd = isSpread ? maxFlanks : (uint8_t) (chosenFlank + 1u);
+	int64_t score = 0;
+	bool anyDmg = false;
+	bool scoresKo = false;
+
+	for (uint8_t tf = tgtStart; tf < tgtEnd; ++tf) {
+		uint8_t ti = view->activeIdx[1][tf];
+		if (ti == POKE_SIM_SLOT_NONE || ti >= POKE_AIB_MAX_PARTY) continue;
+		const struct PoketopiaSimMon* foe = &view->party[1][ti];
+		if (foe->species == 0u || foe->fainted || foe->curHp == 0u) continue;
+		struct PoketopiaSimDamageResult dr;
+		PoketopiaSimCalcDamage(bdb, view, 0u, atkFlank, 1u, tf, mvId, gReq, &dr);
+		uint16_t acc = PoketopiaSimCalcAccuracy(bdb, view, 0u, atkFlank, 1u, tf, mvId);
+		int64_t accPct = (acc == 0u) ? 100 : (int64_t) acc;
+		if (dr.expectedDamage > 0u) anyDmg = true;
+		if (dr.expectedDamage >= foe->curHp) scoresKo = true;
+		int64_t pct = ((int64_t) dr.expectedDamage * 1000) / (foe->maxHp ? foe->maxHp : 1u);
+		if (dr.expectedDamage >= foe->curHp) pct += 500;
+		score += (pct * accPct) / 100;
+	}
+	if (isSpread && mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY) {
+		uint8_t af = (uint8_t) (atkFlank ^ 1u);
+		uint8_t ai = view->activeIdx[0][af];
+		if (ai != POKE_SIM_SLOT_NONE && ai < POKE_AIB_MAX_PARTY
+				&& !view->party[0][ai].fainted && view->party[0][ai].curHp > 0u) {
+			struct PoketopiaSimDamageResult adr;
+			PoketopiaSimCalcDamage(bdb, view, 0u, atkFlank, 0u, af, mvId, gReq, &adr);
+			int64_t apct = ((int64_t) adr.expectedDamage * 500)
+				/ (view->party[0][ai].maxHp ? view->party[0][ai].maxHp : 1u);
+			if (adr.expectedDamage >= view->party[0][ai].curHp) apct += 400;
+			score -= apct;
+		}
+	}
+	if (outAnyDmg) *outAnyDmg = anyDmg;
+	if (outScoresKo) *outScoresKo = scoresKo;
+	return score;
 }
 
 /*
@@ -1984,27 +2041,15 @@ CLI_UNIT_STATIC void CliDecideGreedySideActions(
 					|| mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY));
 			for (uint8_t of = 0u; of < maxFlanks; ++of) {
 				if (isSpread && of > 0u) break;
-				uint8_t oi = view.activeIdx[1][of];
+				uint8_t chosenFlank = isSpread ? defaultOppFlank : of;
+				uint8_t oi = view.activeIdx[1][chosenFlank];
 				if (!isSpread && (oi == POKE_SIM_SLOT_NONE || oi >= POKE_AIB_MAX_PARTY
 						|| view.party[1][oi].fainted || view.party[1][oi].curHp == 0u)) {
 					continue;
 				}
-				int64_t dmgScore = 0;
-				uint8_t tgtStart = isSpread ? 0u : of;
-				uint8_t tgtEnd = isSpread ? maxFlanks : (uint8_t) (of + 1u);
-				for (uint8_t tf = tgtStart; tf < tgtEnd; ++tf) {
-					uint8_t ti = view.activeIdx[1][tf];
-					if (ti == POKE_SIM_SLOT_NONE || ti >= POKE_AIB_MAX_PARTY) continue;
-					const struct PoketopiaSimMon* foe = &view.party[1][ti];
-					if (foe->species == 0u || foe->fainted || foe->curHp == 0u) continue;
-					struct PoketopiaSimDamageResult dr;
-					PoketopiaSimCalcDamage(bdb, &view, 0u, f, 1u, tf, mvId, POKE_AIB_ROM_GIMMICK_NONE, &dr);
-					uint16_t acc = PoketopiaSimCalcAccuracy(bdb, &view, 0u, f, 1u, tf, mvId);
-					int64_t accPct = (acc == 0u) ? 100 : (int64_t) acc;
-					int64_t pct = ((int64_t) dr.expectedDamage * 1000) / (foe->maxHp ? foe->maxHp : 1u);
-					if (dr.expectedDamage >= foe->curHp) pct += 500;
-					dmgScore += (pct * accPct) / 100;
-				}
+				int64_t dmgScore = CliScoreGreedyDamageMove(
+					bdb, &view, f, mvId, mm, chosenFlank, POKE_AIB_ROM_GIMMICK_NONE,
+					isSpread, NULL, NULL);
 				if (dmgScore > baseNonGimmickBest) baseNonGimmickBest = dmgScore;
 			}
 		}
@@ -2051,48 +2096,23 @@ CLI_UNIT_STATIC void CliDecideGreedySideActions(
 							|| view.party[1][oi].fainted || view.party[1][oi].curHp == 0u)) {
 						continue;
 					}
-					int64_t score = 0;
 					bool anyDmg = false;
 					bool scoresKo = false;
-					uint8_t tgtStart = isSpread ? 0u : chosenFlank;
-					uint8_t tgtEnd = isSpread ? maxFlanks : (uint8_t) (chosenFlank + 1u);
-					for (uint8_t tf = tgtStart; tf < tgtEnd; ++tf) {
-						uint8_t ti = view.activeIdx[1][tf];
-						if (ti == POKE_SIM_SLOT_NONE || ti >= POKE_AIB_MAX_PARTY) continue;
-						const struct PoketopiaSimMon* foe = &view.party[1][ti];
-						if (foe->species == 0u || foe->fainted || foe->curHp == 0u) continue;
-						struct PoketopiaSimDamageResult dr;
-						PoketopiaSimCalcDamage(bdb, &view, 0u, f, 1u, tf, mvId, gReq, &dr);
-						uint16_t acc = PoketopiaSimCalcAccuracy(bdb, &view, 0u, f, 1u, tf, mvId);
-						int64_t accPct = (acc == 0u) ? 100 : (int64_t) acc;
-						if (dr.expectedDamage > 0u) anyDmg = true;
-						if (dr.expectedDamage >= foe->curHp) scoresKo = true;
-						int64_t pct = ((int64_t) dr.expectedDamage * 1000) / (foe->maxHp ? foe->maxHp : 1u);
-						if (dr.expectedDamage >= foe->curHp) pct += 500;
-						score += (pct * accPct) / 100;
-					}
-					if (isSpread && mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY) {
-						uint8_t af = (uint8_t) (f ^ 1u);
-						uint8_t ai = view.activeIdx[0][af];
-						if (ai != POKE_SIM_SLOT_NONE && ai < POKE_AIB_MAX_PARTY
-								&& !view.party[0][ai].fainted && view.party[0][ai].curHp > 0u) {
-							struct PoketopiaSimDamageResult adr;
-							PoketopiaSimCalcDamage(bdb, &view, 0u, f, 0u, af, mvId, gReq, &adr);
-							int64_t apct = ((int64_t) adr.expectedDamage * 500) / (view.party[0][ai].maxHp ? view.party[0][ai].maxHp : 1u);
-							if (adr.expectedDamage >= view.party[0][ai].curHp) apct += 400;
-							score -= apct;
-						}
-					}
-					if (isFakeOut && anyDmg) {
-						score += 150;
-					}
-					/* Eagerly Mega/Ultra Burst; save Tera/Z/Dynamax unless gaining >= 15% or securing a KO. */
+					int64_t score = CliScoreGreedyDamageMove(
+						bdb, &view, f, mvId, mm, chosenFlank, gReq,
+						isSpread, &anyDmg, &scoresKo);
+					/* Gate one-shot gimmicks on unbonused damage gain BEFORE applying Fake Out priority bonus. */
 					if (gReq == POKE_AIB_ROM_GIMMICK_MEGA || gReq == POKE_AIB_ROM_GIMMICK_ULTRA_BURST) {
 						if (anyDmg) score += 50;
 					} else if (gReq != POKE_AIB_ROM_GIMMICK_NONE) {
-						bool bigGain = (score >= (baseNonGimmickBest * 115) / 100) || (scoresKo && baseNonGimmickBest < 1400);
+						bool bigGain = anyDmg && (
+							(score >= (baseNonGimmickBest * 115) / 100)
+							|| (scoresKo && baseNonGimmickBest < 1400));
 						if (!bigGain) continue;
 						score += 20;
+					}
+					if (isFakeOut && anyDmg) {
+						score += 150;
 					}
 					if (anyDmg) foundDamaging = true;
 					if (!foundMove || score > bestScore) {
