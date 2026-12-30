@@ -214,6 +214,13 @@ struct PoketopiaPreviewMon {
 /* Special HPTF toast category indicating a newly unlocked species passive ability. */
 #define POKE_TOAST_CAT_PASSIVE_UNLOCK    0xFEu
 
+/* HPT1 preview metadata flags mirrored from ROM CUSTOM_MGBA_PREVIEW_*. */
+#define POKE_PREVIEW_GIMMICK_EXPLICIT      0x80u
+#define POKE_PREVIEW_TIMER_ENABLED         (1u << 0)
+#define POKE_PREVIEW_TIMER_PAUSED          (1u << 1)
+#define POKE_PREVIEW_TIMER_WARN            (1u << 2)
+#define POKE_PREVIEW_TIMER_PAUSE_ALLOWED   (1u << 3)
+
 struct PoketopiaExtPacket {
 	uint32_t magic;
 	uint16_t version;
@@ -223,7 +230,11 @@ struct PoketopiaExtPacket {
 	uint8_t focusSlot;
 	uint8_t detailTab;
 	uint8_t pickCount;
-	uint8_t titleUtf8[64];
+	uint8_t titleUtf8[56];
+	uint8_t allowedGimmickMask;
+	uint8_t previewTimerFlags;
+	uint16_t previewTimerTenths;
+	uint8_t reservedMeta[4];
 	struct PoketopiaPreviewMon playerParty[6];
 	struct PoketopiaPreviewMon opponentParty[6];
 };
