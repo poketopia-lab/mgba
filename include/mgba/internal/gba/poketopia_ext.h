@@ -56,6 +56,7 @@ struct PoketopiaAiBattleWorker;
 #define POKE_EXT_PARTY_PICKER_MAGIC  0x4A545048u /* "HPTJ" */
 #define POKE_EXT_POKEDEX_MAGIC       0x4B545048u /* "HPTK" */
 #define POKE_EXT_AI_BATTLE_MAGIC     0x4C545048u /* "HPTL" */
+#define POKE_EXT_ITEM_UI_MAGIC       0x4D545048u /* "HPTM" */
 #define POKE_EXT_ABI_VERSION         1u
 
 #define POKE_EXT_CMD_HIDE             0x0000u
@@ -81,6 +82,7 @@ struct PoketopiaAiBattleWorker;
 #define POKE_EXT_CMD_DIAG_EVENT_V1    0x0014u
 #define POKE_EXT_CMD_POKEDEX_V1       0x0015u
 #define POKE_EXT_CMD_AI_BATTLE_V1     0x0016u
+#define POKE_EXT_CMD_ITEM_UI_V1       0x0017u
 
 /* Diagnostic event IDs mirrored from emerald-poketopia enum CustomMgbaDiagEvent. */
 #define POKE_DIAG_EVENT_NONE                       0u
@@ -116,8 +118,9 @@ struct PoketopiaAiBattleWorker;
 #define POKE_COLOSSEUM_CUP_COUNT       5u
 #define POKE_COLOSSEUM_EXTRA_CUP_COUNT 4u
 #define POKE_COLOSSEUM_TOTAL_CUP_COUNT (POKE_COLOSSEUM_CUP_COUNT + POKE_COLOSSEUM_EXTRA_CUP_COUNT)
-#define POKE_COLOSSEUM_SHOP_COUNT      20u
+#define POKE_COLOSSEUM_SHOP_COUNT      4u
 #define POKE_COLOSSEUM_SHOP_VISIBLE    9u
+#define POKE_ITEM_UI_VISIBLE_ROWS      9u
 #define POKE_SCOUT_CANDIDATE_COUNT   9u
 #define POKE_SCOUT_DIRECT_VISIBLE    8u
 
@@ -2642,6 +2645,83 @@ static_assert(sizeof(struct PoketopiaAiBattlePacket) == 464, "PoketopiaAiBattleP
 static_assert(offsetof(struct PoketopiaAiBattlePacket, payload) == 0x010, "HPTL payload offset must match ROM (0x010)");
 static_assert(offsetof(struct PoketopiaAiBattlePacket, outDecisions) == 0x1A0, "HPTL outDecisions offset must match ROM (0x1A0)");
 
+/* =========================================================================
+ * HPTM v1 (0x0017) — 720x480 Unified Held-Item & Individual BP Shop UI (464 B)
+ * Mirrors emerald-poketopia include/custom/mgba_ext.h byte-for-byte.
+ * ========================================================================= */
+
+#define POKE_ITEM_UI_MODE_SHOP         0u
+#define POKE_ITEM_UI_MODE_EQUIP        1u
+#define POKE_ITEM_UI_MODE_TEAM_OVR     2u
+
+/* Row flags in PoketopiaItemUiRow.flags */
+#define POKE_ITEM_ROW_FLAG_NONE        (1u << 0)
+#define POKE_ITEM_ROW_FLAG_OWNED       (1u << 1)
+#define POKE_ITEM_ROW_FLAG_UNLOCKED    (1u << 2)
+#define POKE_ITEM_ROW_FLAG_EQUIPPED    (1u << 3)
+#define POKE_ITEM_ROW_FLAG_NON_ITEM    (1u << 4)
+#define POKE_ITEM_ROW_FLAG_FREE        (1u << 5)
+
+/* Header uiFlags bitmasks in PoketopiaItemUiPacket.uiFlags */
+#define POKE_ITEM_UI_FLAG_STANDALONE       (1u << 0)
+#define POKE_ITEM_UI_FLAG_RETURN_TO_PICKER (1u << 1)
+#define POKE_ITEM_UI_FLAG_SANDBOX          (1u << 2)
+#define POKE_ITEM_UI_FLAG_ITEM_FREE        (1u << 3)
+#define POKE_ITEM_UI_FLAG_DETAIL_OPEN      (1u << 4)
+#define POKE_ITEM_UI_FLAG_CONFIRM_OPEN     (1u << 5)
+#define POKE_ITEM_UI_FLAG_CONFIRM_YES      (1u << 6)
+#define POKE_ITEM_UI_FLAG_DRAFT_DIRTY      (1u << 7)
+
+struct PoketopiaItemUiRow {
+	uint16_t itemOrShopId;
+	uint16_t costBp;
+	uint8_t rankTier;
+	uint8_t gate;
+	uint8_t category;
+	uint8_t flags;
+};
+
+struct PoketopiaItemUiPacket {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t screenId;
+	uint32_t sequence;
+	uint8_t mode;
+	uint8_t category;
+	uint8_t filterMode;
+	uint8_t rowCount;
+	uint16_t cursor;
+	uint16_t scrollOffset;
+	uint16_t totalCount;
+	uint16_t battlePoints;
+	uint16_t ownedBattleCount;
+	uint16_t totalBattleCount;
+	uint16_t targetSpecies;
+	uint16_t currentHeldItem;
+	uint8_t targetLevel;
+	uint8_t targetType1;
+	uint8_t targetType2;
+	uint8_t balanceModeMask;
+	uint8_t uiFlags;
+	uint8_t clearedBaseCups;
+	uint8_t castleCleared;
+	uint8_t teamIndex;
+	uint16_t confirmItemId;
+	uint16_t confirmCostBp;
+	uint8_t confirmIsNonItem;
+	uint8_t confirmEquipAfter;
+	uint16_t editorPendingBp;
+	struct PoketopiaItemUiRow rows[POKE_ITEM_UI_VISIBLE_ROWS];
+	uint8_t statusUtf8[96];
+	uint8_t targetNickUtf8[24];
+	uint8_t reserved[224];
+};
+
+static_assert(sizeof(struct PoketopiaItemUiRow) == 8, "PoketopiaItemUiRow ABI size must be 8 B");
+static_assert(sizeof(struct PoketopiaItemUiPacket) == 464, "PoketopiaItemUiPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaItemUiPacket, rows) == 0x030, "HPTM rows offset must match ROM (0x030)");
+static_assert(offsetof(struct PoketopiaItemUiPacket, statusUtf8) == 0x078, "HPTM statusUtf8 offset must match ROM (0x078)");
+
 /*
  * Lightweight live telemetry aggregated from HPTL (0x0016) RPC traffic for
  * headless real-ROM validation and diagnostics.
@@ -2700,6 +2780,7 @@ struct GBAPoketopiaExt {
 	struct PoketopiaSummaryPacket summaryPacket;
 	struct PoketopiaPartyPickerPacket partyPickerPacket;
 	struct PoketopiaPokedexPacket pokedexPacket;
+	struct PoketopiaItemUiPacket itemUiPacket;
 	char battleMsgRenderedUtf8[256];
 	uint16_t battleMsgRevealChars;
 	uint8_t battleMsgFrameTick;
