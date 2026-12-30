@@ -3,10 +3,10 @@
  * Headless libmgba.so real-ROM validation harness for Poketopia Battle AI.
  *
  * Boots pokeemerald.gba through mCore, navigates real GBA keypad inputs via
- * HPTC -> HPTH (enforcing Phase 1 Vanilla baseline + Battle Timer ON + fast
- * headless battle options) -> HPT7 Colosseum Lobby, captures an in-memory
- * savestate, and executes N deterministic Colosseum matches per format with
- * live HPTL NPC execution and HPT8 timer verification.
+ * HPTC -> HPTH (enforcing the requested mode preset vanilla|passive|balance|full
+ * + Battle Timer ON + fast headless battle options) -> HPT7 Colosseum Lobby,
+ * captures an in-memory savestate, and executes N deterministic Colosseum
+ * matches per format with live HPTL NPC execution and HPT8 timer verification.
  *
  * Safety guarantees:
  *   - Never mutates the caller's --save file on disk (always copies to a temp
@@ -36,10 +36,12 @@
 #include <mgba/core/serialize.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/input.h>
+#include <mgba/internal/gba/poketopia_ai_battle.h>
 #include <mgba/internal/gba/poketopia_ext.h>
 #include <mgba-util/vfs.h>
 
 #include <errno.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,6 +65,7 @@
 #define OPT_ID_BALANCE_MOVES        26u
 #define OPT_ID_BONUS_MOVES          27u
 #define OPT_ID_PASSIVE_ABILITY      28u
+#define OPT_ID_PASSIVE_ALL_UNLOCKED 29u
 #define OPT_ID_BATTLE_TIMER         30u
 
 /* Colosseum setup rows mirrored from emerald-poketopia colosseum_ui.h. */
@@ -80,7 +83,10 @@ struct EvalConfig {
 	const char* assetsDir;
 	const char* weightsSingles;
 	const char* weightsDoubles;
-	uint8_t format; /* 0 = singles, 1 = doubles */
+	const char* modeName;
+	uint8_t profileId;        /* enum PoketopiaAiBattleWeightProfile */
+	uint8_t expectedModeMask; /* HPT8.balanceModeMask target for this mode */
+	uint8_t format;           /* 0 = singles, 1 = doubles */
 	uint32_t matches;
 	uint32_t seed;
 	uint32_t maxFramesPerMatch;
@@ -102,7 +108,9 @@ struct MatchResult {
 	uint8_t playerAliveEnd;
 	uint8_t oppAliveEnd;
 	int32_t npcKoDiff;
+	bool sawBalanceMask;
 	uint8_t balanceModeMask;
+	bool modeMaskOk;
 	bool vanillaMaskOk;
 	uint32_t hptlInitCount;
 	uint32_t hptlThinkCount;
@@ -529,8 +537,59 @@ static bool BootToHome(struct mCore* core, struct GBAPoketopiaExt* ext, bool deb
 	return false;
 }
 
-/* Navigate HPTC -> Other -> Options (HPTH), enforce Vanilla Phase 1 + Timer ON + fast battle settings, and save back to HPTC. */
-static bool EnforceVanillaOptions(struct mCore* core, struct GBAPoketopiaExt* ext, bool debug) {
+/* Map --mode string to weight profile ID and expected HPT8 balanceModeMask. */
+static bool ResolveModeSpec(const char* modeName, struct EvalConfig* cfg) {
+	if (!modeName || !cfg) {
+		return false;
+	}
+	if (strcmp(modeName, "vanilla") == 0) {
+		cfg->modeName = "vanilla";
+		cfg->profileId = POKE_AIB_PROFILE_VANILLA;
+		cfg->expectedModeMask = POKE_BALANCE_MASK_CHAMPIONS;
+		return true;
+	}
+	if (strcmp(modeName, "passive") == 0) {
+		cfg->modeName = "passive";
+		cfg->profileId = POKE_AIB_PROFILE_PASSIVE;
+		cfg->expectedModeMask = (uint8_t) (POKE_BALANCE_MASK_CHAMPIONS | POKE_BALANCE_MASK_PASSIVE);
+		return true;
+	}
+	if (strcmp(modeName, "balance") == 0) {
+		cfg->modeName = "balance";
+		cfg->profileId = POKE_AIB_PROFILE_BALANCE;
+		cfg->expectedModeMask = (uint8_t) (POKE_BALANCE_MASK_CHAMPIONS
+			| POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES);
+		return true;
+	}
+	if (strcmp(modeName, "full") == 0) {
+		cfg->modeName = "full";
+		cfg->profileId = POKE_AIB_PROFILE_FULL;
+		cfg->expectedModeMask = (uint8_t) (POKE_BALANCE_MASK_CHAMPIONS
+			| POKE_BALANCE_MASK_PASSIVE
+			| POKE_BALANCE_MASK_BALANCE_ALL | POKE_BALANCE_MASK_BONUS_MOVES);
+		return true;
+	}
+	return false;
+}
+
+/* Parse a strictly decimal unsigned 32-bit CLI argument with full error checking. */
+static bool ParseUint32Arg(const char* text, uint32_t* out) {
+	if (!text || text[0] == '\0' || text[0] == '-' || text[0] == '+' || !out) {
+		return false;
+	}
+	errno = 0;
+	char* end = NULL;
+	unsigned long v = strtoul(text, &end, 10);
+	if (errno != 0 || !end || *end != '\0' || v > (unsigned long) UINT32_MAX) {
+		return false;
+	}
+	*out = (uint32_t) v;
+	return true;
+}
+
+/* Navigate HPTC -> Other -> Options (HPTH), enforce target mode + Timer ON + fast battle settings, and save back to HPTC. */
+static bool EnforceModeOptions(struct mCore* core, struct GBAPoketopiaExt* ext, const struct EvalConfig* cfg) {
+	bool debug = cfg->debug;
 	uint32_t frames = 0u;
 	while (frames < EVAL_NAV_MAX_FRAMES && !(ext->overlayActive && ext->activeScreen == POKE_EXT_CMD_OPTION_MENU_V1)) {
 		if (ext->overlayActive && ext->activeScreen == POKE_EXT_CMD_HOME_V1) {
@@ -575,21 +634,31 @@ static bool EnforceVanillaOptions(struct mCore* core, struct GBAPoketopiaExt* ex
 		TapKey(core, KEY_MASK(GBA_KEY_R));
 	}
 
+	/* In emerald-poketopia custom_option_menu.c, boolean options encode 0 = ON, 1 = OFF. */
+	int championsChoice = (cfg->expectedModeMask & POKE_BALANCE_MASK_CHAMPIONS) ? 0 : 1;
+	int balStatsChoice = (cfg->expectedModeMask & POKE_BALANCE_MASK_STATS_TYPES) ? 0 : 1;
+	int balAbilChoice = (cfg->expectedModeMask & POKE_BALANCE_MASK_ABILITIES) ? 0 : 1;
+	int balItemsChoice = (cfg->expectedModeMask & POKE_BALANCE_MASK_ITEMS) ? 0 : 1;
+	int balMovesChoice = (cfg->expectedModeMask & POKE_BALANCE_MASK_MOVES) ? 0 : 1;
+	int bonusMovesChoice = (cfg->expectedModeMask & POKE_BALANCE_MASK_BONUS_MOVES) ? 0 : 1;
+	int passiveChoice = (cfg->expectedModeMask & POKE_BALANCE_MASK_PASSIVE) ? 0 : 1;
+
 	struct OptTarget {
 		uint8_t entryId;
 		int wantChoice; /* -1 means highest valid choice (choiceCount - 1) */
 	};
 	const struct OptTarget targets[] = {
-		{ OPT_ID_TEXT_SPEED,          -1 }, /* INSTANT (3) or FAST (2) */
-		{ OPT_ID_BATTLE_SCENE,         1 }, /* OFF */
-		{ OPT_ID_CHAMPIONS_MODE,       0 }, /* ON */
-		{ OPT_ID_BALANCE_STATS_TYPES,  1 }, /* OFF */
-		{ OPT_ID_BALANCE_ABILITIES,    1 }, /* OFF */
-		{ OPT_ID_BALANCE_ITEMS,        1 }, /* OFF */
-		{ OPT_ID_BALANCE_MOVES,        1 }, /* OFF */
-		{ OPT_ID_BONUS_MOVES,          1 }, /* OFF */
-		{ OPT_ID_PASSIVE_ABILITY,      1 }, /* OFF */
-		{ OPT_ID_BATTLE_TIMER,         0 }, /* ON */
+		{ OPT_ID_TEXT_SPEED,           -1 }, /* INSTANT (3) or FAST (2) */
+		{ OPT_ID_BATTLE_SCENE,          1 }, /* OFF */
+		{ OPT_ID_CHAMPIONS_MODE,        championsChoice },
+		{ OPT_ID_BALANCE_STATS_TYPES,   balStatsChoice },
+		{ OPT_ID_BALANCE_ABILITIES,     balAbilChoice },
+		{ OPT_ID_BALANCE_ITEMS,         balItemsChoice },
+		{ OPT_ID_BALANCE_MOVES,         balMovesChoice },
+		{ OPT_ID_BONUS_MOVES,           bonusMovesChoice },
+		{ OPT_ID_PASSIVE_ABILITY,       passiveChoice },
+		{ OPT_ID_PASSIVE_ALL_UNLOCKED,  passiveChoice },
+		{ OPT_ID_BATTLE_TIMER,          0 }, /* ON */
 	};
 
 	const size_t nTargets = sizeof(targets) / sizeof(targets[0]);
@@ -820,6 +889,7 @@ static void RunSingleMatch(
 	struct MatchResult* out) {
 	memset(out, 0, sizeof(*out));
 	out->index = matchIdx;
+	out->modeMaskOk = true;
 	out->vanillaMaskOk = true;
 
 	stateVf->seek(stateVf, 0, SEEK_SET);
@@ -933,7 +1003,11 @@ static void RunSingleMatch(
 			}
 			if (bui->phase == POKE_BATTLE_UI_PHASE_ACTION || bui->phase == POKE_BATTLE_UI_PHASE_MOVE) {
 				sawBalanceMask = true;
+				out->sawBalanceMask = true;
 				out->balanceModeMask = bui->balanceModeMask;
+				if (bui->balanceModeMask != cfg->expectedModeMask) {
+					out->modeMaskOk = false;
+				}
 				if (bui->balanceModeMask != POKE_BALANCE_MASK_CHAMPIONS) {
 					out->vanillaMaskOk = false;
 				}
@@ -1057,6 +1131,7 @@ static void RunSingleMatch(
 
 	out->frames = frames;
 	if (!sawBalanceMask) {
+		out->modeMaskOk = false;
 		out->vanillaMaskOk = false;
 	}
 
@@ -1101,6 +1176,7 @@ static void RunSingleMatch(
 static void PrintUsage(const char* argv0) {
 	fprintf(stderr,
 		"Usage: %s --rom <pokeemerald.gba> --format <singles|doubles> "
+		"[--mode <vanilla|passive|balance|full>] "
 		"[--save <path>] [--assets <dir>] [--weights-singles <tsv>] [--weights-doubles <tsv>] "
 		"[--matches <N>] [--seed <S>] [--max-frames-per-match <F>] [--verify-timer] [--debug]\n",
 		argv0);
@@ -1112,6 +1188,7 @@ static bool ParseArgs(int argc, char** argv, struct EvalConfig* cfg) {
 	cfg->matches = 4u;
 	cfg->seed = 42u;
 	cfg->maxFramesPerMatch = EVAL_DEFAULT_MATCH_FRAMES;
+	(void) ResolveModeSpec("vanilla", cfg);
 	bool hasFormat = false;
 
 	for (int i = 1; i < argc; ++i) {
@@ -1125,6 +1202,12 @@ static bool ParseArgs(int argc, char** argv, struct EvalConfig* cfg) {
 			cfg->weightsSingles = argv[++i];
 		} else if (strcmp(argv[i], "--weights-doubles") == 0 && i + 1 < argc) {
 			cfg->weightsDoubles = argv[++i];
+		} else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
+			const char* m = argv[++i];
+			if (!ResolveModeSpec(m, cfg)) {
+				fprintf(stderr, "rom_eval: invalid --mode '%s' (expected vanilla|passive|balance|full)\n", m);
+				return false;
+			}
 		} else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
 			const char* f = argv[++i];
 			if (strcmp(f, "singles") == 0) {
@@ -1138,21 +1221,26 @@ static bool ParseArgs(int argc, char** argv, struct EvalConfig* cfg) {
 				return false;
 			}
 		} else if (strcmp(argv[i], "--matches") == 0 && i + 1 < argc) {
-			long v = strtol(argv[++i], NULL, 10);
-			if (v < 1 || v > (long) EVAL_MAX_MATCHES) {
-				fprintf(stderr, "rom_eval: --matches must be in [1..%u]\n", EVAL_MAX_MATCHES);
+			uint32_t v = 0u;
+			if (!ParseUint32Arg(argv[++i], &v) || v < 1u || v > EVAL_MAX_MATCHES) {
+				fprintf(stderr, "rom_eval: --matches must be an integer in [1..%u]\n", EVAL_MAX_MATCHES);
 				return false;
 			}
-			cfg->matches = (uint32_t) v;
+			cfg->matches = v;
 		} else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
-			cfg->seed = (uint32_t) strtoul(argv[++i], NULL, 10);
-		} else if (strcmp(argv[i], "--max-frames-per-match") == 0 && i + 1 < argc) {
-			unsigned long v = strtoul(argv[++i], NULL, 10);
-			if (v < 1000ul) {
-				fprintf(stderr, "rom_eval: --max-frames-per-match must be >= 1000\n");
+			uint32_t v = 0u;
+			if (!ParseUint32Arg(argv[++i], &v)) {
+				fprintf(stderr, "rom_eval: --seed must be an unsigned 32-bit integer\n");
 				return false;
 			}
-			cfg->maxFramesPerMatch = (uint32_t) v;
+			cfg->seed = v;
+		} else if (strcmp(argv[i], "--max-frames-per-match") == 0 && i + 1 < argc) {
+			uint32_t v = 0u;
+			if (!ParseUint32Arg(argv[++i], &v) || v < 1000u) {
+				fprintf(stderr, "rom_eval: --max-frames-per-match must be an integer >= 1000\n");
+				return false;
+			}
+			cfg->maxFramesPerMatch = v;
 		} else if (strcmp(argv[i], "--verify-timer") == 0) {
 			cfg->verifyTimer = true;
 		} else if (strcmp(argv[i], "--debug") == 0) {
@@ -1189,6 +1277,7 @@ int main(int argc, char** argv) {
 	}
 	if (!core->init(core)) {
 		fprintf(stderr, "rom_eval: core->init failed\n");
+		core->deinit(core);
 		return 1;
 	}
 	mCoreInitConfig(core, NULL);
@@ -1199,12 +1288,10 @@ int main(int argc, char** argv) {
 
 	/* Headless evaluation skips 1440x960 software compositing for maximum throughput. */
 	core->setVideoBuffer(core, NULL, 0u);
-	mColor* vbuf = NULL;
 
 	struct GBA* gba = (struct GBA*) core->board;
 	if (core->platform(core) != mPLATFORM_GBA || !gba) {
 		fprintf(stderr, "rom_eval: ROM is not a GBA core\n");
-		free(vbuf);
 		mCoreConfigDeinit(&core->config);
 		core->deinit(core);
 		return 1;
@@ -1213,7 +1300,6 @@ int main(int argc, char** argv) {
 
 	if (!mCoreLoadFile(core, cfg.romPath)) {
 		fprintf(stderr, "rom_eval: mCoreLoadFile failed for '%s'\n", cfg.romPath);
-		free(vbuf);
 		mCoreConfigDeinit(&core->config);
 		core->deinit(core);
 		return 1;
@@ -1223,7 +1309,6 @@ int main(int argc, char** argv) {
 	tmpSavPath[0] = '\0';
 	if (cfg.savePath && cfg.savePath[0] != '\0') {
 		if (!CopySaveToTemp(cfg.savePath, tmpSavPath)) {
-			free(vbuf);
 			mCoreConfigDeinit(&core->config);
 			core->deinit(core);
 			return 1;
@@ -1231,7 +1316,6 @@ int main(int argc, char** argv) {
 		if (!mCoreLoadSaveFile(core, tmpSavPath, true)) {
 			fprintf(stderr, "rom_eval: mCoreLoadSaveFile failed for '%s'\n", tmpSavPath);
 			unlink(tmpSavPath);
-			free(vbuf);
 			mCoreConfigDeinit(&core->config);
 			core->deinit(core);
 			return 1;
@@ -1249,13 +1333,13 @@ int main(int argc, char** argv) {
 		|| (cfg.weightsDoubles && cfg.weightsDoubles[0] != '\0')) {
 		const char* ws = (cfg.weightsSingles && cfg.weightsSingles[0] != '\0') ? cfg.weightsSingles : NULL;
 		const char* wd = (cfg.weightsDoubles && cfg.weightsDoubles[0] != '\0') ? cfg.weightsDoubles : NULL;
-		if (!GBAPoketopiaExtReloadBattleWeights(ext, ws, wd)) {
-			fprintf(stderr, "rom_eval: GBAPoketopiaExtReloadBattleWeights failed (singles='%s', doubles='%s')\n",
-				ws ? ws : "", wd ? wd : "");
+		if (!GBAPoketopiaExtReloadBattleWeightsProfile(ext, cfg.profileId, ws, wd)) {
+			fprintf(stderr,
+				"rom_eval: GBAPoketopiaExtReloadBattleWeightsProfile failed (mode='%s', profile=%u, singles='%s', doubles='%s')\n",
+				cfg.modeName, (unsigned) cfg.profileId, ws ? ws : "", wd ? wd : "");
 			if (tmpSavPath[0] != '\0') {
 				unlink(tmpSavPath);
 			}
-			free(vbuf);
 			mCoreConfigDeinit(&core->config);
 			core->deinit(core);
 			return 1;
@@ -1273,7 +1357,7 @@ int main(int argc, char** argv) {
 	if (!BootToHome(core, ext, cfg.debug)) {
 		goto cleanup;
 	}
-	if (!EnforceVanillaOptions(core, ext, cfg.debug)) {
+	if (!EnforceModeOptions(core, ext, &cfg)) {
 		goto cleanup;
 	}
 	if (!EnterColosseumLobby(core, ext, cfg.debug)) {
@@ -1305,7 +1389,11 @@ int main(int argc, char** argv) {
 	uint16_t maxHptlElapsedMs = 0u;
 	int64_t sumKoDiff = 0;
 	uint64_t sumTurns = 0u;
+	bool modeMaskOk = true;
 	bool vanillaMaskOk = true;
+	bool sawAnyMask = false;
+	bool recordedMismatchMask = false;
+	uint8_t observedModeMask = 0u;
 	bool timerVerified = false;
 
 	for (uint32_t m = 0u; m < cfg.matches; ++m) {
@@ -1324,6 +1412,19 @@ int main(int argc, char** argv) {
 		if (results[m].crashedOrHung) {
 			crashesOrHangs++;
 		}
+		if (results[m].sawBalanceMask) {
+			if (!sawAnyMask) {
+				sawAnyMask = true;
+				observedModeMask = results[m].balanceModeMask;
+			}
+			if (!results[m].modeMaskOk && !recordedMismatchMask) {
+				observedModeMask = results[m].balanceModeMask;
+				recordedMismatchMask = true;
+			}
+		}
+		if (!results[m].modeMaskOk) {
+			modeMaskOk = false;
+		}
 		if (!results[m].vanillaMaskOk) {
 			vanillaMaskOk = false;
 		}
@@ -1338,19 +1439,27 @@ int main(int argc, char** argv) {
 			maxHptlElapsedMs = results[m].hptlMaxElapsedMs;
 		}
 	}
+	if (!sawAnyMask) {
+		modeMaskOk = false;
+		vanillaMaskOk = false;
+	}
 
 	uint64_t elapsedWallMs = NowMs() - wallStart;
 	double denom = (completedMatches > 0u) ? (double) completedMatches : 1.0;
 	double matchDenom = (double) cfg.matches;
 
-	printf("{\"format\":\"%s\",\"matchCount\":%u,\"completedMatches\":%u,"
+	printf("{\"format\":\"%s\",\"mode\":\"%s\",\"expectedModeMask\":%u,\"observedModeMask\":%u,"
+		"\"matchCount\":%u,\"completedMatches\":%u,"
 		"\"npcWins\":%u,\"npcWinRate\":%.6f,\"avgNpcKoDiff\":%.6f,"
 		"\"avgTurns\":%.6f,\"excessSwitchRate\":%.6f,"
 		"\"maxHptlElapsedMs\":%u,\"totalHptlThinks\":%u,"
 		"\"totalHptlTimeouts\":%u,\"totalHptlErrors\":%u,\"totalHptlFallbacks\":%u,"
-		"\"crashesOrHangs\":%u,\"vanillaMaskOk\":%s,\"timerVerified\":%s,"
+		"\"crashesOrHangs\":%u,\"modeMaskOk\":%s,\"vanillaMaskOk\":%s,\"timerVerified\":%s,"
 		"\"elapsedWallMs\":%llu,\"matches\":[",
 		(cfg.format == 0u) ? "singles" : "doubles",
+		cfg.modeName,
+		(unsigned) cfg.expectedModeMask,
+		(unsigned) observedModeMask,
 		(unsigned) cfg.matches,
 		(unsigned) completedMatches,
 		(unsigned) npcWins,
@@ -1364,6 +1473,7 @@ int main(int argc, char** argv) {
 		(unsigned) totalHptlErrors,
 		(unsigned) totalHptlFallbacks,
 		(unsigned) crashesOrHangs,
+		modeMaskOk ? "true" : "false",
 		vanillaMaskOk ? "true" : "false",
 		timerVerified ? "true" : "false",
 		(unsigned long long) elapsedWallMs);
@@ -1374,7 +1484,7 @@ int main(int argc, char** argv) {
 			"\"completed\":%s,\"npcWon\":%s,\"crashedOrHung\":%s,"
 			"\"turns\":%u,\"playerTotal\":%u,\"oppTotal\":%u,"
 			"\"playerAliveEnd\":%u,\"oppAliveEnd\":%u,\"npcKoDiff\":%d,"
-			"\"balanceModeMask\":%u,\"vanillaMaskOk\":%s,"
+			"\"balanceModeMask\":%u,\"modeMaskOk\":%s,\"vanillaMaskOk\":%s,"
 			"\"hptlInitCount\":%u,\"hptlThinkCount\":%u,\"hptlMaxElapsedMs\":%u,"
 			"\"hptlTimeoutCount\":%u,\"hptlFallbackCount\":%u,\"hptlErrorCount\":%u,"
 			"\"hptlSwitchDecisions\":%u,\"hptlTotalDecisions\":%u,\"excessSwitch\":%s,"
@@ -1395,6 +1505,7 @@ int main(int argc, char** argv) {
 			(unsigned) r->oppAliveEnd,
 			r->npcKoDiff,
 			(unsigned) r->balanceModeMask,
+			r->modeMaskOk ? "true" : "false",
 			r->vanillaMaskOk ? "true" : "false",
 			(unsigned) r->hptlInitCount,
 			(unsigned) r->hptlThinkCount,
@@ -1424,7 +1535,6 @@ cleanup:
 	if (tmpSavPath[0] != '\0') {
 		unlink(tmpSavPath);
 	}
-	free(vbuf);
 	mCoreConfigDeinit(&core->config);
 	core->deinit(core);
 	return rc;

@@ -6268,10 +6268,20 @@ int main(int argc, char** argv) {{
                 out_lines.append(raw)
         dst_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
 
+    optional_override_names = {
+        "battle_weights_singles_passive.tsv",
+        "battle_weights_doubles_passive.tsv",
+        "battle_weights_singles_balance.tsv",
+        "battle_weights_doubles_balance.tsv",
+        "battle_weights_singles_full.tsv",
+        "battle_weights_doubles_full.tsv",
+    }
+
     def _copy_minimal_assets(dst: Path) -> None:
+        """Copy baseline assets without promoted optional profile overrides for hermetic fallback tests."""
         dst.mkdir(parents=True, exist_ok=True)
         for item in assets_dir.iterdir():
-            if item.is_file():
+            if item.is_file() and item.name not in optional_override_names:
                 shutil.copy2(item, dst / item.name)
 
     profiles_src = f"""
@@ -7990,6 +8000,7 @@ def verify_rom_eval(repo_root: Path, emerald_root: Path, assets_dir: Path) -> in
         ("timer_unverified", _base_summary(timerVerified=False), "gate1_runtime_ok"),
         ("elapsed_over_55s", _base_summary(maxHptlElapsedMs=55001), "gate2_time_budget_ok"),
         ("elapsed_60s", _base_summary(maxHptlElapsedMs=60000), "gate2_time_budget_ok"),
+        ("elapsed_negative", _base_summary(maxHptlElapsedMs=-1), "gate2_time_budget_ok"),
         ("timeout_nonzero", _base_summary(totalHptlTimeouts=1), "gate2_time_budget_ok"),
         ("lower_win_rate", _base_summary(npcWinRate=0.55), "gate3_perf_ok"),
         ("tied_wr_worse_ko", _base_summary(npcWinRate=0.60, avgNpcKoDiff=0.40), "gate3_perf_ok"),
@@ -8157,7 +8168,264 @@ def verify_rom_eval(repo_root: Path, emerald_root: Path, assets_dir: Path) -> in
         except ValueError:
             pass
 
-    # Live 2-match real-ROM smoke test (Singles & Doubles) when pokeemerald.gba is present.
+        # Dual-seed 4-mode pure unit matrix.
+        def _mode_summary(mode: str, expected_mask: int, **overrides: object) -> dict[str, object]:
+            d = _base_summary(
+                mode=mode,
+                expectedModeMask=expected_mask,
+                observedModeMask=expected_mask,
+                modeMaskOk=True,
+                vanillaMaskOk=(mode == "vanilla"),
+            )
+            d.update(overrides)
+            return d
+
+        # Beat on both seeds (passive 0x60).
+        ok_ds, rs_ds, g_ds, pooled_ds = rom_eval.evaluate_dual_seed_promotion(
+            [
+                (42, _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.50),
+                 _mode_summary("passive", 0x60, npcWins=13, npcWinRate=0.65, avgNpcKoDiff=0.70)),
+                (123, _mode_summary("passive", 0x60, npcWins=10, npcWinRate=0.50, avgNpcKoDiff=0.10),
+                 _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.40)),
+            ],
+            verify_timer=True,
+            mode="passive",
+        )
+        if not ok_ds or rs_ds or not all(g_ds.values()) or abs(pooled_ds["candNpcWinRate"] - 0.625) > 1e-9:
+            print(f"FAIL: dual-seed both-win passive should pass, got ok={ok_ds} rs={rs_ds} g={g_ds} pooled={pooled_ds}")
+            return 1
+
+        # Pooled beats baseline with seed 2 at exactly -0.05 (no severe collapse).
+        ok_pool, rs_pool, _, _ = rom_eval.evaluate_dual_seed_promotion(
+            [
+                (42, _mode_summary("balance", 0x5F, npcWins=12, npcWinRate=0.60),
+                 _mode_summary("balance", 0x5F, npcWins=14, npcWinRate=0.70)),
+                (123, _mode_summary("balance", 0x5F, npcWins=12, npcWinRate=0.60),
+                 _mode_summary("balance", 0x5F, npcWins=11, npcWinRate=0.55)),
+            ],
+            verify_timer=True,
+            mode="balance",
+        )
+        if not ok_pool:
+            print(f"FAIL: dual-seed pooled win with -0.05 seed should pass, got rs={rs_pool}")
+            return 1
+
+        # Tied WR with +0.05 KO diff on pooled passes for non-vanilla; exact tie rejects for non-vanilla.
+        ok_tie_ko, rs_tie_ko, _, _ = rom_eval.evaluate_dual_seed_promotion(
+            [
+                (42, _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.50),
+                 _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.55)),
+                (123, _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.50),
+                 _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.55)),
+            ],
+            verify_timer=True,
+            mode="passive",
+        )
+        if not ok_tie_ko:
+            print(f"FAIL: passive tied WR with +0.05 KO diff should pass, got rs={rs_tie_ko}")
+            return 1
+
+        ds_reject_cases = [
+            (
+                "seed2_crash",
+                "passive",
+                [
+                    (42, _mode_summary("passive", 0x60), _mode_summary("passive", 0x60, npcWins=14, npcWinRate=0.70)),
+                    (123, _mode_summary("passive", 0x60), _mode_summary("passive", 0x60, crashesOrHangs=1)),
+                ],
+                "gate1_runtime_ok",
+            ),
+            (
+                "seed2_collapse",
+                "full",
+                [
+                    (42, _mode_summary("full", 0x7F), _mode_summary("full", 0x7F, npcWins=18, npcWinRate=0.90)),
+                    (123, _mode_summary("full", 0x7F), _mode_summary("full", 0x7F, npcWins=10, npcWinRate=0.50)),
+                ],
+                "gate3_perf_ok",
+            ),
+            (
+                "bad_mode_mask",
+                "passive",
+                [
+                    (42, _mode_summary("passive", 0x60), _mode_summary("passive", 0x60, modeMaskOk=False, observedModeMask=0x40)),
+                    (123, _mode_summary("passive", 0x60), _mode_summary("passive", 0x60, npcWins=14, npcWinRate=0.70)),
+                ],
+                "gate1_runtime_ok",
+            ),
+            (
+                "missing_mode_mask_non_vanilla",
+                "balance",
+                [
+                    (42, _mode_summary("balance", 0x5F), _drop_key(_mode_summary("balance", 0x5F), "modeMaskOk")),
+                    (123, _mode_summary("balance", 0x5F), _mode_summary("balance", 0x5F)),
+                ],
+                "gate1_runtime_ok",
+            ),
+            (
+                "negative_elapsed_ms",
+                "vanilla",
+                [
+                    (42, _mode_summary("vanilla", 0x40), _mode_summary("vanilla", 0x40, maxHptlElapsedMs=-5)),
+                    (123, _mode_summary("vanilla", 0x40), _mode_summary("vanilla", 0x40)),
+                ],
+                "gate2_time_budget_ok",
+            ),
+            (
+                "passive_exact_tie_rejected",
+                "passive",
+                [
+                    (42, _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.50),
+                     _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.50)),
+                    (123, _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.50),
+                     _mode_summary("passive", 0x60, npcWins=12, npcWinRate=0.60, avgNpcKoDiff=0.50)),
+                ],
+                "gate3_perf_ok",
+            ),
+            (
+                "empty_seeds",
+                "vanilla",
+                [],
+                "gate1_runtime_ok",
+            ),
+        ]
+        for ds_name, ds_mode, ds_pairs, exp_gate in ds_reject_cases:
+            ok_x, rs_x, g_x, _ = rom_eval.evaluate_dual_seed_promotion(ds_pairs, verify_timer=True, mode=ds_mode)
+            if ok_x or g_x[exp_gate] or not rs_x:
+                print(f"FAIL: dual-seed case {ds_name!r} should reject via {exp_gate}, got ok={ok_x} g={g_x} rs={rs_x}")
+                return 1
+
+        # Dual-seed --mode passive --promote writes ONLY *_passive.tsv when passing both seeds and never touches vanilla.
+        stub_ds = td_path / "stub_dual_seed.py"
+        stub_ds.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "fmt = args[args.index('--format') + 1]\n"
+            "mode = args[args.index('--mode') + 1] if '--mode' in args else 'vanilla'\n"
+            "seed = int(args[args.index('--seed') + 1])\n"
+            "ws = args[args.index('--weights-singles') + 1] if '--weights-singles' in args else ''\n"
+            "st = os.environ.get('STUB_DS_MODE', 'pass')\n"
+            "if st == 'malformed':\n"
+            "    print(json.dumps({'format': fmt, 'matchCount': 2}))\n"
+            "    sys.exit(0)\n"
+            "is_cand = 'best_singles' in ws\n"
+            "if not is_cand:\n"
+            "    wr = 0.50\n"
+            "elif st == 'fail_seed2' and seed == 123:\n"
+            "    wr = 0.40\n"
+            "elif st == 'pass':\n"
+            "    wr = 0.70\n"
+            "else:\n"
+            "    wr = 0.50\n"
+            "mask_map = {'vanilla': 0x40, 'passive': 0x60, 'balance': 0x5F, 'full': 0x7F}\n"
+            "mask = mask_map[mode]\n"
+            "print(json.dumps({\n"
+            "  'format': fmt, 'mode': mode, 'expectedModeMask': mask, 'observedModeMask': mask,\n"
+            "  'modeMaskOk': True, 'vanillaMaskOk': (mode == 'vanilla'),\n"
+            "  'matchCount': 2, 'completedMatches': 2,\n"
+            "  'npcWins': int(round(wr * 2)), 'npcWinRate': wr, 'avgNpcKoDiff': 0.5,\n"
+            "  'avgTurns': 8.0, 'excessSwitchRate': 0.0, 'maxHptlElapsedMs': 1500,\n"
+            "  'totalHptlThinks': 16, 'totalHptlTimeouts': 0, 'totalHptlErrors': 0,\n"
+            "  'totalHptlFallbacks': 0, 'crashesOrHangs': 0, 'timerVerified': True, 'matches': []\n"
+            "}))\n",
+            encoding="utf-8",
+        )
+        stub_ds.chmod(stub_ds.stat().st_mode | stat.S_IEXEC)
+
+        passive_src = src_assets / "battle_weights_singles_passive.tsv"
+        passive_bld = bld_assets / "battle_weights_singles_passive.tsv"
+        # Reset vanilla TSVs to baseline text.
+        (src_assets / "battle_weights_singles.tsv").write_text(base_s_text, encoding="utf-8")
+        (bld_assets / "battle_weights_singles.tsv").write_text(base_s_text, encoding="utf-8")
+
+        # Seed 2 failure must refuse promotion and NOT create *_passive.tsv.
+        proc_ds_fail = subprocess.run(
+            [
+                sys.executable,
+                str(repo_root / "tools" / "poketopia_assets" / "eval_battle_ai_rom.py"),
+                "--rom", str(fake_rom),
+                "--assets", str(bld_assets),
+                "--source-assets", str(src_assets),
+                "--candidate-singles", str(cand_s_path),
+                "--mode", "passive",
+                "--format", "singles",
+                "--matches", "2",
+                "--seeds", "42,123",
+                "--eval-bin", str(stub_ds),
+                "--report-out", str(td_path / "ds_fail_report.json"),
+                "--promote",
+            ],
+            env=dict(os.environ, STUB_DS_MODE="fail_seed2"),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_ds_fail.returncode == 0 or passive_src.exists() or passive_bld.exists():
+            print(f"FAIL: passive seed-2 collapse promoted or returned 0 (rc={proc_ds_fail.returncode})")
+            return 1
+
+        # Malformed JSON must exit 1 and still write --report-out cleanly (no KeyError traceback).
+        mal_report = td_path / "ds_malformed_report.json"
+        proc_mal = subprocess.run(
+            [
+                sys.executable,
+                str(repo_root / "tools" / "poketopia_assets" / "eval_battle_ai_rom.py"),
+                "--rom", str(fake_rom),
+                "--assets", str(bld_assets),
+                "--source-assets", str(src_assets),
+                "--mode", "passive",
+                "--format", "singles",
+                "--matches", "2",
+                "--seeds", "42",
+                "--eval-bin", str(stub_ds),
+                "--report-out", str(mal_report),
+            ],
+            env=dict(os.environ, STUB_DS_MODE="malformed"),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_mal.returncode != 1 or not mal_report.is_file() or "Traceback" in proc_mal.stderr:
+            print(f"FAIL: malformed JSON handling broken (rc={proc_mal.returncode}, exists={mal_report.is_file()}, stderr={proc_mal.stderr})")
+            return 1
+
+        # Passing both seeds creates *_passive.tsv and leaves vanilla battle_weights_singles.tsv untouched.
+        proc_ds_pass = subprocess.run(
+            [
+                sys.executable,
+                str(repo_root / "tools" / "poketopia_assets" / "eval_battle_ai_rom.py"),
+                "--rom", str(fake_rom),
+                "--assets", str(bld_assets),
+                "--source-assets", str(src_assets),
+                "--candidate-singles", str(cand_s_path),
+                "--mode", "passive",
+                "--format", "singles",
+                "--matches", "2",
+                "--seeds", "42,123",
+                "--eval-bin", str(stub_ds),
+                "--report-out", str(td_path / "ds_pass_report.json"),
+                "--promote",
+            ],
+            env=dict(os.environ, STUB_DS_MODE="pass"),
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if proc_ds_pass.returncode != 0:
+            print(f"FAIL: passive dual-seed pass failed (rc={proc_ds_pass.returncode}):\n{proc_ds_pass.stdout}\n{proc_ds_pass.stderr}")
+            return 1
+        if not passive_src.is_file() or passive_src.read_text(encoding="utf-8") != cand_s_text:
+            print("FAIL: passive dual-seed pass did not write source *_passive.tsv")
+            return 1
+        if not passive_bld.is_file() or passive_bld.read_text(encoding="utf-8") != cand_s_text:
+            print("FAIL: passive dual-seed pass did not write build *_passive.tsv")
+            return 1
+        if (src_assets / "battle_weights_singles.tsv").read_text(encoding="utf-8") != base_s_text:
+            print("FAIL: passive dual-seed promote modified vanilla source TSV")
+            return 1
+
+    # Live 1-match real-ROM smoke test across ALL 4 modes (vanilla=0x40, passive=0x60, balance=0x5F, full=0x7F).
     rom_path = emerald_root / "pokeemerald.gba"
     if not rom_path.is_file():
         print(f"SKIP: real-ROM smoke skipped (ROM not found at {rom_path})")
@@ -8165,46 +8433,58 @@ def verify_rom_eval(repo_root: Path, emerald_root: Path, assets_dir: Path) -> in
         return 0
 
     eval_bin = rom_eval.ensure_rom_eval_bin(repo_root, repo_root / "build" / "poketopia_rom_eval")
-    for fmt in ("singles", "doubles"):
-        proc = subprocess.run(
-            [
-                str(eval_bin),
-                "--rom", str(rom_path),
-                "--assets", str(assets_dir),
-                "--format", fmt,
-                "--matches", "2",
-                "--seed", "42",
-                "--verify-timer",
-            ],
-            text=True,
-            capture_output=True,
-            timeout=240,
-            check=False,
-        )
-        if proc.returncode != 0:
-            print(f"FAIL: real-ROM smoke ({fmt}) exited {proc.returncode}:\n{proc.stderr}\n{proc.stdout}")
-            return 1
-        data = json.loads(proc.stdout.strip().splitlines()[-1])
-        if (
-            data.get("crashesOrHangs") != 0
-            or data.get("completedMatches") != 2
-            or data.get("totalHptlThinks", 0) <= 0
-            or data.get("totalHptlErrors") != 0
-            or data.get("totalHptlTimeouts") != 0
-            or data.get("maxHptlElapsedMs", 999999) >= 55000
-            or data.get("vanillaMaskOk") is not True
-            or data.get("timerVerified") is not True
-        ):
-            print(f"FAIL: real-ROM smoke ({fmt}) assertions failed: {json.dumps(data, indent=2)}")
-            return 1
-        print(
-            f"  [rom-smoke:{fmt}] completed={data['completedMatches']}/{data['matchCount']} "
-            f"npcWins={data['npcWins']} thinks={data['totalHptlThinks']} "
-            f"maxMs={data['maxHptlElapsedMs']} vanilla={data['vanillaMaskOk']} "
-            f"timer={data['timerVerified']}"
-        )
+    mode_expectations = (
+        ("vanilla", 0x40),
+        ("passive", 0x60),
+        ("balance", 0x5F),
+        ("full", 0x7F),
+    )
+    for mode, expected_mask in mode_expectations:
+        for fmt in ("singles", "doubles"):
+            proc = subprocess.run(
+                [
+                    str(eval_bin),
+                    "--rom", str(rom_path),
+                    "--assets", str(assets_dir),
+                    "--mode", mode,
+                    "--format", fmt,
+                    "--matches", "1",
+                    "--seed", "42",
+                    "--verify-timer",
+                ],
+                text=True,
+                capture_output=True,
+                timeout=240,
+                check=False,
+            )
+            if proc.returncode != 0:
+                print(f"FAIL: real-ROM smoke ({mode}/{fmt}) exited {proc.returncode}:\n{proc.stderr}\n{proc.stdout}")
+                return 1
+            data = json.loads(proc.stdout.strip().splitlines()[-1])
+            if (
+                data.get("crashesOrHangs") != 0
+                or data.get("completedMatches") != 1
+                or data.get("totalHptlThinks", 0) <= 0
+                or data.get("totalHptlErrors") != 0
+                or data.get("totalHptlTimeouts") != 0
+                or data.get("maxHptlElapsedMs", 999999) < 0
+                or data.get("maxHptlElapsedMs", 999999) >= 55000
+                or data.get("mode") != mode
+                or data.get("expectedModeMask") != expected_mask
+                or data.get("observedModeMask") != expected_mask
+                or data.get("modeMaskOk") is not True
+                or data.get("vanillaMaskOk") is not (mode == "vanilla")
+                or data.get("timerVerified") is not True
+            ):
+                print(f"FAIL: real-ROM smoke ({mode}/{fmt}) assertions failed: {json.dumps(data, indent=2)}")
+                return 1
+            print(
+                f"  [rom-smoke:{mode}:{fmt}] completed={data['completedMatches']}/{data['matchCount']} "
+                f"mask=0x{data['observedModeMask']:02X} thinks={data['totalHptlThinks']} "
+                f"maxMs={data['maxHptlElapsedMs']} timer={data['timerVerified']}"
+            )
 
-    print("OK: rom-eval unit checks + real-ROM smoke passed")
+    print("OK: rom-eval unit checks + 4-mode real-ROM smoke passed")
     return 0
 
 
