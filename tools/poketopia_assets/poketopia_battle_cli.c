@@ -75,13 +75,97 @@ static void PrintWeightsJson(const struct PoketopiaAiBattleWeights* w) {
 	printf("}\n");
 }
 
+static uint8_t CliPopcountU8(uint8_t x) {
+	uint8_t count = 0u;
+	while (x != 0u) {
+		count = (uint8_t) (count + (x & 1u));
+		x >>= 1;
+	}
+	return count;
+}
+
+struct CliNpcOverlaySortItem {
+	uint32_t origPos;
+	uint32_t npcIdx;
+	uint16_t poolId;
+	uint8_t slotId;
+	uint8_t prio;
+	uint8_t pop;
+};
+
+static int CliCompareNpcOverlayItem(const void* a, const void* b) {
+	const struct CliNpcOverlaySortItem* ia = (const struct CliNpcOverlaySortItem*) a;
+	const struct CliNpcOverlaySortItem* ib = (const struct CliNpcOverlaySortItem*) b;
+	if (ia->poolId != ib->poolId) return (ia->poolId < ib->poolId) ? -1 : 1;
+	if (ia->slotId != ib->slotId) return (ia->slotId < ib->slotId) ? -1 : 1;
+	if (ia->prio != ib->prio) return (ia->prio > ib->prio) ? -1 : 1;
+	if (ia->pop != ib->pop) return (ia->pop > ib->pop) ? -1 : 1;
+	return (ia->origPos < ib->origPos) ? -1 : ((ia->origPos > ib->origPos) ? 1 : 0);
+}
+
+/*
+ * Keeps only the highest-ranked matching overlay row(s) per (poolId, slotId)
+ * by (overlayPriority, popcount(reqModeMask)), preserving original index order.
+ */
+static uint32_t CliFilterNpcOverlayWinners(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint32_t* npcIdx,
+	uint32_t npcCount) {
+	if (!bdb || !npcIdx || npcCount <= 1u) {
+		return npcCount;
+	}
+	struct CliNpcOverlaySortItem* items = (struct CliNpcOverlaySortItem*)
+		malloc((size_t) npcCount * sizeof(*items));
+	uint8_t* keep = (uint8_t*) calloc((size_t) npcCount, sizeof(uint8_t));
+	if (!items || !keep) {
+		free(items);
+		free(keep);
+		return npcCount;
+	}
+	for (uint32_t i = 0; i < npcCount; ++i) {
+		const struct PoketopiaAiNpcSetEntry* ns = &bdb->npcSets[npcIdx[i]];
+		items[i].origPos = i;
+		items[i].npcIdx = npcIdx[i];
+		items[i].poolId = ns->poolId;
+		items[i].slotId = ns->slotId;
+		items[i].prio = ns->overlayPriority;
+		items[i].pop = CliPopcountU8(ns->reqModeMask);
+	}
+	qsort(items, (size_t) npcCount, sizeof(*items), CliCompareNpcOverlayItem);
+	uint32_t r = 0u;
+	while (r < npcCount) {
+		uint16_t curPool = items[r].poolId;
+		uint8_t curSlot = items[r].slotId;
+		uint8_t bestPrio = items[r].prio;
+		uint8_t bestPop = items[r].pop;
+		while (r < npcCount && items[r].poolId == curPool && items[r].slotId == curSlot) {
+			if (items[r].prio == bestPrio && items[r].pop == bestPop) {
+				keep[items[r].origPos] = 1u;
+			}
+			r++;
+		}
+	}
+	uint32_t w = 0u;
+	for (uint32_t i = 0; i < npcCount; ++i) {
+		if (keep[i]) {
+			npcIdx[w++] = npcIdx[i];
+		}
+	}
+	free(items);
+	free(keep);
+	return w;
+}
+
 static void PrintBeliefDumpJson(
+	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiBattleSession* sess,
 	const uint32_t* sampleSeeds,
 	const struct PoketopiaSimOppMon sampleResults[][POKE_AIB_MAX_PARTY],
 	size_t sampleCount) {
+	const struct PoketopiaAiDatabase* baseDb = bdb ? bdb->baseDb : NULL;
 	printf("{\n");
 	printf("  \"ok\": true,\n");
+	printf("  \"balanceModeMask\": %u,\n", sess->balanceModeMask);
 	printf("  \"lastEventSeq\": %u,\n", sess->lastEventSeq);
 	printf("  \"oppGimmickUsedMask\": %u,\n", sess->oppGimmickUsedMask);
 	printf("  \"selfGimmickUsedMask\": %u,\n", sess->selfGimmickUsedMask);
@@ -111,15 +195,25 @@ static void PrintBeliefDumpJson(
 		for (uint8_t h = 0; h < s->hypCount; ++h) {
 			postSum += s->hyps[h].posteriorPermille;
 		}
+		const struct PoketopiaAiSpeciesMeta* effSp = PoketopiaAiGetSpeciesMetaForMask(
+			baseDb, sess->balanceModeMask, s->species);
+		uint8_t effT1 = effSp ? effSp->type1 : 0u;
+		uint8_t effT2 = effSp ? effSp->type2 : 0u;
+		uint8_t effBs[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+		if (effSp) {
+			memcpy(effBs, effSp->baseStats, sizeof(effBs));
+		}
 		printf("    {\n");
 		printf("      \"slot\": %u, \"species\": %u, \"level\": %u, \"seen\": %s, \"fainted\": %s,\n",
 			i, s->species, s->level, s->seen ? "true" : "false", s->fainted ? "true" : "false");
+		printf("      \"effTypes\": [%u, %u], \"effStats\": [%u, %u, %u, %u, %u, %u],\n",
+			effT1, effT2, effBs[0], effBs[1], effBs[2], effBs[3], effBs[4], effBs[5]);
 		printf("      \"illusionBroken\": %s, \"itemKnockedOrLost\": %s, \"fallbackTriggered\": %s,\n",
 			s->illusionBroken ? "true" : "false",
 			s->itemKnockedOrLost ? "true" : "false",
 			s->fallbackTriggered ? "true" : "false");
-		printf("      \"revealedAbility\": %u, \"revealedPassiveAbility\": %u, \"revealedItem\": %u,\n",
-			s->revealedAbility, s->revealedPassiveAbility, s->revealedItem);
+		printf("      \"revealedAbility\": %u, \"revealedPassiveAbility\": %u, \"passivePriorPermille\": %u, \"revealedItem\": %u,\n",
+			s->revealedAbility, s->revealedPassiveAbility, s->passivePriorPermille, s->revealedItem);
 		printf("      \"revealedTeraType\": %u, \"revealedGimmickMask\": %u, \"posteriorSum\": %u,\n",
 			s->revealedTeraType, s->revealedGimmickMask, postSum);
 		printf("      \"revealedMoves\": [");
@@ -146,8 +240,8 @@ static void PrintBeliefDumpJson(
 		printf("    {\"seed\": %u, \"opp\": [\n", sampleSeeds[k]);
 		for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
 			const struct PoketopiaSimOppMon* m = &sampleResults[k][i];
-			printf("      {\"slot\": %u, \"species\": %u, \"level\": %u, \"type1\": %u, \"type2\": %u, \"ability\": %u, \"item\": %u, \"teraType\": %u, \"nature\": %u, \"evPreset\": %u, \"gimmickFlags\": %u, \"fainted\": %s, \"moves\": [%u, %u, %u, %u], \"stats\": [%u, %u, %u, %u, %u, %u]}%s\n",
-				i, m->species, m->level, m->type1, m->type2, m->ability, m->item,
+			printf("      {\"slot\": %u, \"species\": %u, \"level\": %u, \"type1\": %u, \"type2\": %u, \"ability\": %u, \"sampledPassive\": %u, \"item\": %u, \"teraType\": %u, \"nature\": %u, \"evPreset\": %u, \"gimmickFlags\": %u, \"fainted\": %s, \"moves\": [%u, %u, %u, %u], \"stats\": [%u, %u, %u, %u, %u, %u]}%s\n",
+				i, m->species, m->level, m->type1, m->type2, m->ability, m->passiveAbility, m->item,
 				m->teraType, m->nature, m->evPreset, m->gimmickFlags,
 				m->fainted ? "true" : "false",
 				m->moves[0], m->moves[1], m->moves[2], m->moves[3],
@@ -1721,6 +1815,7 @@ static int RunSelfPlayCli(
 			npcIdx[npcCount++] = i;
 		}
 	}
+	npcCount = CliFilterNpcOverlayWinners(bdb, npcIdx, npcCount);
 	uint32_t* archIdx = bdb->archetypeCount ? (uint32_t*) malloc(bdb->archetypeCount * sizeof(uint32_t)) : NULL;
 	uint32_t archCount = 0u;
 	for (uint32_t i = 0; i < bdb->archetypeCount; ++i) {
@@ -1988,6 +2083,7 @@ int main(int argc, char** argv) {
 	bool thinkMode = false;
 	bool selfPlayMode = false;
 	uint8_t spFormat = POKE_AI_FORMAT_SINGLES;
+	uint8_t balanceModeMask = 0u;
 	uint32_t spMatches = 12u;
 	uint32_t spSeed = 42u;
 	uint16_t spTimeBudgetMs = 25u;
@@ -2012,6 +2108,8 @@ int main(int argc, char** argv) {
 			weightsPathB = argv[++i];
 		} else if (strcmp(argv[i], "--format") == 0 && i + 1 < argc) {
 			spFormat = (uint8_t) strtoul(argv[++i], NULL, 10);
+		} else if (strcmp(argv[i], "--mode-mask") == 0 && i + 1 < argc) {
+			balanceModeMask = (uint8_t) (strtoul(argv[++i], NULL, 0) & 0xFFu);
 		} else if (strcmp(argv[i], "--matches") == 0 && i + 1 < argc) {
 			spMatches = (uint32_t) strtoul(argv[++i], NULL, 10);
 		} else if (strcmp(argv[i], "--seed") == 0 && i + 1 < argc) {
@@ -2079,6 +2177,7 @@ int main(int argc, char** argv) {
 	memset(&req, 0, sizeof(req));
 	req.format = POKE_AI_FORMAT_DOUBLES;
 	req.actingSide = 1u;
+	req.balanceModeMask = balanceModeMask;
 	req.poolId = POKE_AIB_POOL_ID_UNKNOWN;
 
 	struct PoketopiaAiBattleSession sess;
@@ -2216,7 +2315,7 @@ int main(int argc, char** argv) {
 		PoketopiaAiBattleSessionSyncSelf(&sess, pendingSelfOffset, pendingSelfFilled, pendingSelf);
 	}
 
-	PrintBeliefDumpJson(&sess, sampleSeeds, sampleResults, sampleCount);
+	PrintBeliefDumpJson(&bdb, &sess, sampleSeeds, sampleResults, sampleCount);
 
 	free(sampleSeeds);
 	free(sampleResults);

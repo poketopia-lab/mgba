@@ -309,6 +309,7 @@ struct PoketopiaAiOppBeliefSlot {
 	uint8_t revealPolicy;
 	uint16_t revealedAbility;
 	uint16_t revealedPassiveAbility;
+	uint16_t passivePriorPermille; /* 0..1000 passive prior: 0 off/none, 750 unrevealed, 1000 locked. */
 	uint16_t revealedItem;     /* Active currently revealed item (0 when lost/unknown). */
 	uint16_t everRevealedItem; /* Pre-loss revealed item retained for hypothesis consistency. */
 	uint16_t revealedMoves[POKE_AIB_MAX_MOVES];
@@ -588,6 +589,7 @@ struct PoketopiaSimMon {
 	uint16_t species;
 	uint16_t baseSpecies;
 	uint16_t ability;
+	uint16_t passiveAbility; /* Active passive ability ID (0 when OFF, inactive, or duplicate). */
 	uint16_t item;
 	uint16_t moves[POKE_AIB_MAX_MOVES];
 	uint8_t pp[POKE_AIB_MAX_MOVES];

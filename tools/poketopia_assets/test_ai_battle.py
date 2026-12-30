@@ -1042,13 +1042,19 @@ def _build_battle_cli(mgba_root: Path) -> Path:
     return out_bin
 
 
-def _run_belief_dump(cli_bin: Path, assets_dir: Path, lines: list[str]) -> dict:
+def _run_belief_dump(
+    cli_bin: Path,
+    assets_dir: Path,
+    lines: list[str],
+    mode_mask: int | str | None = None,
+) -> dict:
     """Execute one belief-state scenario against ``poketopia_battle_cli``.
 
     Args:
         cli_bin: Compiled ``poketopia_battle_cli`` binary path.
         assets_dir: Directory containing generated TSV assets.
         lines: Scenario commands written to stdin.
+        mode_mask: Optional ``--mode-mask`` integer or hex string (e.g. ``"0x12"``).
 
     Returns:
         Parsed JSON response emitted by ``--belief-dump``.
@@ -1057,6 +1063,8 @@ def _run_belief_dump(cli_bin: Path, assets_dir: Path, lines: list[str]) -> dict:
         RuntimeError: If the CLI returns a non-zero exit code.
     """
     cmd = [str(cli_bin), "--assets", str(assets_dir), "--belief-dump"]
+    if mode_mask is not None:
+        cmd.extend(["--mode-mask", str(mode_mask)])
     proc = subprocess.run(
         cmd,
         input="\n".join(lines) + "\n",
@@ -1067,6 +1075,15 @@ def _run_belief_dump(cli_bin: Path, assets_dir: Path, lines: list[str]) -> dict:
     if proc.returncode != 0:
         raise RuntimeError(f"battle CLI failed ({proc.returncode}):\n{proc.stderr}")
     return json.loads(proc.stdout)
+
+
+def _ability_prob(slot_obj: dict, ability_id: int) -> int:
+    """Sum posterior permille across hypotheses using ``ability_id``."""
+    return sum(
+        h["posteriorPermille"]
+        for h in slot_obj["hypotheses"]
+        if h["ability"] == ability_id
+    )
 
 
 def _move_prob(slot_obj: dict, move_id: int) -> int:
@@ -1674,6 +1691,521 @@ int main(int argc, char** argv) {{
                     )
     except Exception as exc:
         check("7/8. Unloaded-DB and missing-Layer-3 regressions", False, str(exc))
+
+    # 9. Mode-aware Layer 1 (pool_id, slot_id) overlay superseding (Articuno in pool 358).
+    try:
+        articuno = sp["SPECIES_ARTICUNO"]
+        pressure = ab["ABILITY_PRESSURE"]
+        snow_warn = ab["ABILITY_SNOW_WARNING"]
+        blizzard = mv["MOVE_BLIZZARD"]
+        freeze_dry = mv["MOVE_FREEZE_DRY"]
+        tailwind = mv["MOVE_TAILWIND"]
+        chilly = mv["MOVE_CHILLY_RECEPTION"]
+        moonblast = mv["MOVE_MOONBLAST"]
+        protect = mv["MOVE_PROTECT"]
+        base_set_moves = sorted([blizzard, freeze_dry, tailwind, protect])
+
+        art_ov = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 358",
+                f"OPP 0 {articuno} 50 {ty['TYPE_ICE']} {ty['TYPE_FLYING']} 0",
+            ],
+            mode_mask="0x12",
+        )
+        as0 = _slot_by_idx(art_ov, 0)
+        p_sw_ov = _ability_prob(as0, snow_warn)
+        p_ch_ov = _move_prob(as0, chilly)
+        p_mb_ov = _move_prob(as0, moonblast)
+        base_row_leaked = any(
+            h["ability"] == pressure and sorted(h["moves"]) == base_set_moves
+            for h in as0["hypotheses"]
+        )
+
+        art_van = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 358",
+                f"OPP 0 {articuno} 50 {ty['TYPE_ICE']} {ty['TYPE_FLYING']} 0",
+            ],
+            mode_mask="0x40",
+        )
+        vs0 = _slot_by_idx(art_van, 0)
+        p_pr_van = _ability_prob(vs0, pressure)
+        p_sw_van = _ability_prob(vs0, snow_warn)
+        p_ch_van = _move_prob(vs0, chilly)
+
+        ov_map = as0["hypotheses"][0]
+        ov_set_moves = sorted([blizzard, protect, moonblast, chilly])
+        ov_ok = (
+            art_ov.get("balanceModeMask") == 0x12
+            and as0["posteriorSum"] == 1000
+            and ov_map["ability"] == snow_warn
+            and sorted(ov_map["moves"]) == ov_set_moves
+            and p_sw_ov >= 950
+            and p_ch_ov >= 500
+            and p_mb_ov >= 350
+            and not base_row_leaked
+            and art_van.get("balanceModeMask") == 0x40
+            and vs0["posteriorSum"] == 1000
+            and p_pr_van == 1000
+            and p_sw_van == 0
+            and p_ch_van == 0
+        )
+        check(
+            "9. Layer 1 overlay superseding selects Snow Warning+Chilly Reception under 0x12 without base dilution",
+            ov_ok,
+            f"0x12(sw={p_sw_ov} ch={p_ch_ov} mb={p_mb_ov} leaked={base_row_leaked}) "
+            f"0x40(pr={p_pr_van} sw={p_sw_van} ch={p_ch_van})",
+        )
+    except Exception as exc:
+        check("9. Layer 1 overlay superseding", False, str(exc))
+
+    # 10. Layer 2 mode-gated passive and balance combos.
+    try:
+        sunkern = sp["SPECIES_SUNKERN"]
+        venusaur = sp["SPECIES_VENUSAUR"]
+        raticate = sp["SPECIES_RATICATE"]
+        strong_jaw = ab["ABILITY_STRONG_JAW"]
+        after_you = mv["MOVE_AFTER_YOU"]
+        espeed = mv["MOVE_EXTREME_SPEED"]
+        close_combat = mv["MOVE_CLOSE_COMBAT"]
+
+        sk_on = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {sunkern} 50 {ty['TYPE_GRASS']} {ty['TYPE_GRASS']} 0",
+                f"OPP 1 {venusaur} 50 {ty['TYPE_GRASS']} {ty['TYPE_POISON']} 0",
+            ],
+            mode_mask="0x20",
+        )
+        sk_off = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {sunkern} 50 {ty['TYPE_GRASS']} {ty['TYPE_GRASS']} 0",
+                f"OPP 1 {venusaur} 50 {ty['TYPE_GRASS']} {ty['TYPE_POISON']} 0",
+            ],
+            mode_mask="0x40",
+        )
+        ay_on = _move_prob(_slot_by_idx(sk_on, 0), after_you)
+        ay_off = _move_prob(_slot_by_idx(sk_off, 0), after_you)
+        wb_on = _move_prob(_slot_by_idx(sk_on, 1), mv["MOVE_WEATHER_BALL"])
+        wb_off = _move_prob(_slot_by_idx(sk_off, 1), mv["MOVE_WEATHER_BALL"])
+
+        rat_on = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {raticate} 50 {ty['TYPE_NORMAL']} {ty['TYPE_NORMAL']} 0",
+            ],
+            mode_mask="0x13",
+        )
+        rat_half = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {raticate} 50 {ty['TYPE_NORMAL']} {ty['TYPE_NORMAL']} 0",
+            ],
+            mode_mask="0x03",
+        )
+        rat_off = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {raticate} 50 {ty['TYPE_NORMAL']} {ty['TYPE_NORMAL']} 0",
+            ],
+            mode_mask="0x40",
+        )
+        rat_sj_on = _ability_prob(_slot_by_idx(rat_on, 0), strong_jaw)
+        rat_es_on = _move_prob(_slot_by_idx(rat_on, 0), espeed)
+        rat_cc_on = _move_prob(_slot_by_idx(rat_on, 0), close_combat)
+        rat_es_half = _move_prob(_slot_by_idx(rat_half, 0), espeed)
+        rat_es_off = _move_prob(_slot_by_idx(rat_off, 0), espeed)
+        rat_sj_off = _ability_prob(_slot_by_idx(rat_off, 0), strong_jaw)
+
+        l2_ok = (
+            ay_on >= 600
+            and ay_off == 0
+            and wb_on >= 600
+            and wb_off < wb_on - 300
+            and rat_sj_on >= 600
+            and rat_es_on >= 600
+            and rat_cc_on >= 600
+            and rat_es_half == 0
+            and rat_es_off == 0
+            and rat_sj_off == 0
+        )
+        check(
+            "10. Layer 2 mode-gated passive and balance combos activate only when reqModeMask matches",
+            l2_ok,
+            f"sunkern_ay(on={ay_on},off={ay_off}) venu_wb(on={wb_on},off={wb_off}) "
+            f"rat_0x13(sj={rat_sj_on},es={rat_es_on},cc={rat_cc_on}) "
+            f"rat_0x03(es={rat_es_half}) rat_0x40(sj={rat_sj_off},es={rat_es_off})",
+        )
+    except Exception as exc:
+        check("10. Layer 2 mode-gated combos", False, str(exc))
+
+    # 11. Layer 3 balanced species stats/types/abilities and bonus_moves fallback.
+    try:
+        ledian = sp["SPECIES_LEDIAN"]
+        bulba = sp["SPECIES_BULBASAUR"]
+        t_bug, t_fight, t_fly = ty["TYPE_BUG"], ty["TYPE_FIGHTING"], ty["TYPE_FLYING"]
+        earth_power = mv["MOVE_EARTH_POWER"]
+        calm_mind = mv["MOVE_CALM_MIND"]
+        close_combat = mv["MOVE_CLOSE_COMBAT"]
+        meteor_mash = mv["MOVE_METEOR_MASH"]
+        swarm_ab = ab["ABILITY_SWARM"]
+        iron_fist = ab["ABILITY_IRON_FIST"]
+        early_bird = ab["ABILITY_EARLY_BIRD"]
+        tinted_lens = ab["ABILITY_TINTED_LENS"]
+        bal_led_abs = {iron_fist, early_bird, tinted_lens}
+
+        # Public types passed as 0 0 so fallback resolves species types from balanceModeMask.
+        led_on = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {ledian} 50 0 0 0",
+                "SAMPLE 11",
+            ],
+            mode_mask="0x13",
+        )
+        led_ood_on = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {ledian} 50 0 0 0",
+                f"OBS 1 2 0 0 {mv['MOVE_TACKLE']} 0 0",
+            ],
+            mode_mask="0x13",
+        )
+        led_off = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {ledian} 50 0 0 0",
+                f"OBS 1 2 0 0 {mv['MOVE_TACKLE']} 0 0",
+                "SAMPLE 11",
+            ],
+            mode_mask="0x40",
+        )
+        ls_on = _slot_by_idx(led_on, 0)
+        ls_ood_on = _slot_by_idx(led_ood_on, 0)
+        ls_off = _slot_by_idx(led_off, 0)
+        led_samp_on = led_on["samples"][0]["opp"][0]
+        led_samp_off = led_off["samples"][0]["opp"][0]
+
+        led_bonus_in_ood = {
+            m for h in ls_ood_on["hypotheses"] for m in h["moves"]
+        } & {close_combat, meteor_mash}
+        led_bonus_in_off = {
+            m for h in ls_off["hypotheses"] for m in h["moves"]
+        } & {close_combat, meteor_mash}
+
+        bulba_on = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {bulba} 50 0 0 0",
+                f"OBS 1 2 0 0 {mv['MOVE_TACKLE']} 0 0",
+            ],
+            mode_mask="0x13",
+        )
+        bulba_off = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {bulba} 50 0 0 0",
+                f"OBS 1 2 0 0 {mv['MOVE_TACKLE']} 0 0",
+            ],
+            mode_mask="0x40",
+        )
+        bs_on = _slot_by_idx(bulba_on, 0)
+        bs_off = _slot_by_idx(bulba_off, 0)
+        bulba_bonus_on = {m for h in bs_on["hypotheses"] for m in h["moves"]} & {earth_power, calm_mind}
+        bulba_bonus_off = {m for h in bs_off["hypotheses"] for m in h["moves"]} & {earth_power, calm_mind}
+
+        l3_ok = (
+            ls_on.get("effTypes") == [t_bug, t_fight]
+            and ls_on.get("effStats") == [65, 95, 60, 55, 110, 105]
+            and led_samp_on["type1"] == t_bug
+            and led_samp_on["type2"] == t_fight
+            and led_samp_on["ability"] in bal_led_abs
+            and led_samp_on["ability"] != swarm_ab
+            and led_samp_on["stats"][1] > led_samp_off["stats"][1]
+            and led_samp_on["stats"][5] > led_samp_off["stats"][5]
+            and ls_off.get("effTypes") == [t_bug, t_fly]
+            and ls_off.get("effStats") == [55, 35, 50, 55, 110, 85]
+            and led_samp_off["type1"] == t_bug
+            and led_samp_off["type2"] == t_fly
+            and bool(led_bonus_in_ood)
+            and not led_bonus_in_off
+            and bs_on.get("effStats") == [52, 55, 54, 74, 70, 53]
+            and bs_off.get("effStats") == [45, 49, 49, 65, 65, 45]
+            and bool(bulba_bonus_on)
+            and not bulba_bonus_off
+        )
+        check(
+            "11. Layer 3 fallback uses balanced stats/types/abilities and bonus moves only under 0x13",
+            l3_ok,
+            f"led_on(types={ls_on.get('effTypes')} stats={ls_on.get('effStats')} ab={led_samp_on['ability']} "
+            f"atk={led_samp_on['stats'][1]} bonus={sorted(led_bonus_in_ood)}) "
+            f"led_off(types={ls_off.get('effTypes')} stats={ls_off.get('effStats')} atk={led_samp_off['stats'][1]} "
+            f"bonus={sorted(led_bonus_in_off)}) bulba_bonus(on={sorted(bulba_bonus_on)},off={sorted(bulba_bonus_off)})",
+        )
+    except Exception as exc:
+        check("11. Layer 3 balanced metadata and bonus moves", False, str(exc))
+
+    # 12. Passive Bayesian prior, sampling, reveal locking, dup suppression, and transformedFlag guard.
+    try:
+        sunkern = sp["SPECIES_SUNKERN"]
+        drought = ab["ABILITY_DROUGHT"]
+        chloro = ab["ABILITY_CHLOROPHYLL"]
+        protect = mv["MOVE_PROTECT"]
+        tackle = mv["MOVE_TACKLE"]
+        t_grass = ty["TYPE_GRASS"]
+
+        pas_prior = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {sunkern} 50 {t_grass} {t_grass} 0",
+            ] + [f"SAMPLE {s}" for s in range(1, 201)],
+            mode_mask="0x20",
+        )
+        ps_pr = _slot_by_idx(pas_prior, 0)
+        drought_hits = sum(1 for sm in pas_prior["samples"] if sm["opp"][0].get("sampledPassive") == drought)
+        drought_perm = drought_hits * 5
+
+        pas_locked = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {sunkern} 50 {t_grass} {t_grass} 0",
+                f"OBS 1 3 0 0 {drought} 0 0 1",
+            ] + [f"SAMPLE {s}" for s in range(1, 41)],
+            mode_mask="0x20",
+        )
+        ps_lk = _slot_by_idx(pas_locked, 0)
+        lk_all_drought = all(sm["opp"][0].get("sampledPassive") == drought for sm in pas_locked["samples"])
+
+        pas_off = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 65535",
+                f"OPP 0 {sunkern} 50 {t_grass} {t_grass} 0",
+                f"OBS 1 3 0 0 {drought} 0 0 1",
+            ] + [f"SAMPLE {s}" for s in range(1, 41)],
+            mode_mask="0x40",
+        )
+        ps_off = _slot_by_idx(pas_off, 0)
+        off_all_zero = all(sm["opp"][0].get("sampledPassive", -1) == 0 for sm in pas_off["samples"])
+
+        pas_cli_ok = (
+            ps_pr.get("passivePriorPermille") == 750
+            and ps_pr["revealedPassiveAbility"] == 0
+            and 550 <= drought_perm <= 920
+            and ps_lk.get("passivePriorPermille") == 1000
+            and ps_lk["revealedPassiveAbility"] == drought
+            and ps_lk["revealedAbility"] == 0
+            and lk_all_drought
+            and ps_off.get("passivePriorPermille") == 0
+            and ps_off["revealedPassiveAbility"] == 0
+            and off_all_zero
+        )
+        check(
+            "12a. Passive Bayesian prior (750), 75/25 sampling, reveal lock (1000), and PASSIVE-off zeroing",
+            pas_cli_ok,
+            f"prior={ps_pr.get('passivePriorPermille')} obs={drought_perm}/1000 "
+            f"locked={ps_lk.get('passivePriorPermille')}/{ps_lk['revealedPassiveAbility']}/all={lk_all_drought} "
+            f"off={ps_off.get('passivePriorPermille')}/{ps_off['revealedPassiveAbility']}/zero={off_all_zero}",
+        )
+
+        # 12b: Duplicate-suppression hypothesis elimination & transformedFlag World-0 packet guard.
+        pas_c_src = f"""
+#include <mgba/internal/gba/poketopia_ai_battle.h>
+#include <mgba/internal/gba/poketopia_ext.h>
+#include <stdio.h>
+#include <string.h>
+
+static void WriteLE16(uint8_t* p, uint16_t v) {{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}}
+
+int main(int argc, char** argv) {{
+    if (argc < 3) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[2])) {{
+        PoketopiaAiDbDeinit(&baseDb);
+        return 4;
+    }}
+
+    struct PoketopiaAiBattleInitReq req;
+    memset(&req, 0, sizeof(req));
+    req.format = POKE_AI_FORMAT_SINGLES;
+    req.actingSide = 1u;
+    req.oppCount = 1u;
+    req.balanceModeMask = POKE_AI_BALANCE_MASK_PASSIVE;
+    req.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+    req.oppSpecies[0] = {sunkern}u;
+    req.oppLevel[0] = 50u;
+    req.oppType1[0] = {t_grass}u;
+    req.oppType2[0] = {t_grass}u;
+
+    struct PoketopiaAiBattleSession sess;
+    PoketopiaAiBattleSessionInit(&sess, &bdb, &req);
+    int init_prior = sess.opp[0].passivePriorPermille;
+
+    /* World 0 before reveal assigns public species passive (Drought) because prior >= 500. */
+    uint8_t pkt[sizeof(struct PoketopiaAiBattlePacket)];
+    memset(pkt, 0, sizeof(pkt));
+    uint8_t* tp = pkt + 0x010u;
+    WriteLE16(tp + 0x00u, 1u); /* turn 1 */
+    tp[0x05u] = 0x01u;         /* active pos 0 (opp) */
+    uint8_t* ap = tp + 0x18u;
+    WriteLE16(ap + 0x00u, {sunkern}u);
+    ap[0x23u] = 0u; /* partySlot 0 */
+
+    struct PoketopiaAiBattleThinkReq treq;
+    PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &treq);
+    int w0_unrev = treq.baseState.party[1][0].passiveAbility;
+
+    /* Transformed active battler with passive_or_0=Chlorophyll must NOT corrupt persistent opp[0]. */
+    WriteLE16(ap + 0x00u, {sp['SPECIES_VENUSAUR']}u);
+    WriteLE16(ap + 0x02u, {ab['ABILITY_OVERGROW']}u);
+    WriteLE16(ap + 0x06u, {chloro}u);
+    ap[0x2Cu] = 1u; /* transformedFlag = 1 */
+    PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &treq);
+    PoketopiaAiBattleSessionRecordThinkState(&sess, (const struct PoketopiaAiBattlePacket*)pkt);
+    int w0_trans = treq.baseState.party[1][0].passiveAbility;
+    int sess_uncorrupted = (sess.opp[0].revealedPassiveAbility == 0u
+        && sess.opp[0].revealedAbility == 0u
+        && sess.opp[0].passivePriorPermille == 750u);
+
+    /* Reveal passive Drought: h0 (normal ability Drought) must be eliminated, h1 (Chlorophyll) -> 1000. */
+    struct PoketopiaAiBattleObsEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.eventSeq = 1u;
+    ev.eventType = POKE_AIB_EVT_ABILITY_REVEALED;
+    ev.battler = 0u;
+    ev.partySlot = 0u;
+    ev.flags = POKE_AIB_EVT_FLAG_PASSIVE;
+    ev.arg0 = {drought}u;
+    PoketopiaAiBattleSessionObserve(&sess, &ev);
+
+    int dup_perm = 0;
+    int valid_perm = 0;
+    int total_perm = 0;
+    for (uint8_t i = 0; i < sess.opp[0].hypCount; ++i) {{
+        uint16_t p = sess.opp[0].hyps[i].posteriorPermille;
+        total_perm += p;
+        if (sess.opp[0].hyps[i].ability == {drought}u) dup_perm += p;
+        if (sess.opp[0].hyps[i].ability == {chloro}u) valid_perm += p;
+    }}
+
+    /* PASSIVE OFF must yield passiveAbility == 0 even if packet sends passive_or_0. */
+    req.balanceModeMask = POKE_AI_BALANCE_MASK_CHAMPIONS;
+    struct PoketopiaAiBattleSession sessOff;
+    PoketopiaAiBattleSessionInit(&sessOff, &bdb, &req);
+    PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sessOff, (const struct PoketopiaAiBattlePacket*)pkt, NULL, &treq);
+    int w0_off = treq.baseState.party[1][0].passiveAbility;
+
+    int ok = (init_prior == 750
+        && w0_unrev == {drought}
+        && w0_trans == {chloro}
+        && sess_uncorrupted
+        && sess.opp[0].revealedPassiveAbility == {drought}u
+        && sess.opp[0].revealedAbility == 0u
+        && sess.opp[0].passivePriorPermille == 1000u
+        && dup_perm == 0
+        && valid_perm == 1000
+        && total_perm == 1000
+        && w0_off == 0
+        && sessOff.opp[0].passivePriorPermille == 0u);
+    printf("{{\\"ok\\":%s,\\"initPrior\\":%d,\\"w0Unrev\\":%d,\\"w0Trans\\":%d,\\"uncorrupt\\":%d,"
+           "\\"dupPerm\\":%d,\\"validPerm\\":%d,\\"totalPerm\\":%d,\\"w0Off\\":%d}}\\n",
+           ok ? "true" : "false", init_prior, w0_unrev, w0_trans, sess_uncorrupted,
+           dup_perm, valid_perm, total_perm, w0_off);
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return ok ? 0 : 1;
+}}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            syn = td_path / "syn_assets"
+            syn.mkdir()
+            (syn / "ai_battle_species_builds.tsv").write_text(
+                f"{SPECIES_BUILDS_HEADER}\n"
+                f"{sunkern}\t1\t{chloro}\t0\t{t_grass}\t{protect}\t{tackle}\t0\t0\t{protect},{tackle}\n",
+                encoding="utf-8",
+            )
+            (syn / "ai_battle_npc_sets.tsv").write_text(
+                f"{NPC_SETS_HEADER}\n"
+                f"{sunkern}\t1\t1\t{drought}\t0\t0\t{t_grass}\t0\t{protect}\t{tackle}\t0\t0\t0\t100\t0\t0\t0\n"
+                f"{sunkern}\t2\t1\t{chloro}\t0\t0\t{t_grass}\t0\t{protect}\t{tackle}\t0\t0\t0\t100\t0\t0\t0\n",
+                encoding="utf-8",
+            )
+            c_file = td_path / "pas_reg.c"
+            c_bin = td_path / "pas_reg"
+            c_file.write_text(pas_c_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(c_file),
+                    "-o", str(c_bin),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("12b. Passive dup-suppression & transformedFlag packet guard", False, comp.stderr)
+            else:
+                rr = subprocess.run([str(c_bin), str(assets_dir), str(syn)], text=True, capture_output=True, check=False)
+                check(
+                    "12b. Passive dup-suppression eliminates matching normal ability and transformedFlag stays transient",
+                    rr.returncode == 0,
+                    rr.stdout.strip() or rr.stderr.strip(),
+                )
+    except Exception as exc:
+        check("12. Passive Bayesian prior and reveal locking", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

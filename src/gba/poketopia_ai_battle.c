@@ -1279,18 +1279,130 @@ static const struct PoketopiaAiSpeciesBuildEntry* LookupSpeciesBuild(
 	return &bdb->speciesBuilds[idx];
 }
 
+static uint8_t PopcountU8(uint8_t x) {
+	uint8_t count = 0u;
+	while (x != 0u) {
+		count = (uint8_t) (count + (x & 1u));
+		x >>= 1;
+	}
+	return count;
+}
+
+/* Returns true when candidate overlay strictly outranks current by (priority, popcount(reqModeMask)). */
+static bool NpcOverlayBeats(
+	const struct PoketopiaAiNpcSetEntry* cand,
+	const struct PoketopiaAiNpcSetEntry* cur) {
+	if (cand->overlayPriority != cur->overlayPriority) {
+		return cand->overlayPriority > cur->overlayPriority;
+	}
+	return PopcountU8(cand->reqModeMask) > PopcountU8(cur->reqModeMask);
+}
+
+/*
+ * Returns true if row relIdx within [nStart, nStart + nLen) is superseded by
+ * another format- and mode-matching row sharing the same (poolId, slotId).
+ */
+static bool IsNpcRowSuperseded(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint32_t nStart,
+	uint16_t nLen,
+	uint16_t relIdx,
+	uint8_t fmtBit,
+	uint8_t balanceModeMask) {
+	const struct PoketopiaAiNpcSetEntry* cur = &bdb->npcSets[nStart + relIdx];
+	for (uint16_t j = 0; j < nLen; ++j) {
+		if (j == relIdx) {
+			continue;
+		}
+		const struct PoketopiaAiNpcSetEntry* other = &bdb->npcSets[nStart + j];
+		if (other->poolId != cur->poolId || other->slotId != cur->slotId) {
+			continue;
+		}
+		if ((other->formatMask & fmtBit) == 0u) {
+			continue;
+		}
+		if ((other->reqModeMask & ~balanceModeMask) != 0u) {
+			continue;
+		}
+		if (NpcOverlayBeats(other, cur)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Returns true when BONUS_MOVES mode is active and species lists moveId in bonusMoves. */
+static bool SpeciesHasBonusMove(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t balanceModeMask,
+	uint16_t species,
+	uint16_t moveId) {
+	if (!bdb || !bdb->bonusMoves || moveId == 0u
+			|| (balanceModeMask & POKE_AI_BALANCE_MASK_BONUS_MOVES) == 0u
+			|| species == 0u || species >= POKE_AI_MAX_SPECIES_CAP) {
+		return false;
+	}
+	const struct PoketopiaAiBattleBonusMoves* bm = &bdb->bonusMoves[species];
+	for (uint8_t i = 0; i < bm->count && i < POKE_AIB_MAX_MOVES; ++i) {
+		if (bm->moves[i] == moveId) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Checks Layer 3 move legality against sorted learnsetPool and (only when
+ * POKE_AI_BALANCE_MASK_BONUS_MOVES is active) curated bonusMoves.
+ */
+static bool IsMoveLegalForLayer3(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	uint8_t balanceModeMask,
+	const struct PoketopiaAiSpeciesBuildEntry* build,
+	uint16_t species,
+	uint16_t moveId) {
+	if (moveId == 0u) {
+		return false;
+	}
+	if (bdb && bdb->learnsetPool && build && build->learnsetCount > 0u) {
+		const uint16_t* base = bdb->learnsetPool + build->learnsetStart;
+		if (bsearch(&moveId, base, (size_t) build->learnsetCount, sizeof(uint16_t), CompareU16) != NULL) {
+			return true;
+		}
+	}
+	return SpeciesHasBonusMove(bdb, balanceModeMask, species, moveId);
+}
+
 static uint16_t ResolveFallbackAbility(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiSpeciesBuildEntry* build,
-	uint16_t species) {
+	uint16_t species,
+	uint8_t balanceModeMask) {
+	const struct PoketopiaAiDatabase* baseDb = bdb ? bdb->baseDb : NULL;
+	const struct PoketopiaAiSpeciesMeta* effSp = PoketopiaAiGetSpeciesMetaForMask(
+		baseDb, balanceModeMask, species);
+	if ((balanceModeMask & POKE_AI_BALANCE_MASK_ABILITIES) != 0u && effSp) {
+		/* Keep build->ability only if it remains valid under balanced abilities. */
+		if (build && build->ability != 0u) {
+			for (uint8_t i = 0; i < 3u; ++i) {
+				if (effSp->abilities[i] == build->ability) {
+					return build->ability;
+				}
+			}
+		}
+		for (uint8_t i = 0; i < 3u; ++i) {
+			if (effSp->abilities[i] != 0u) {
+				return effSp->abilities[i];
+			}
+		}
+	}
 	if (build && build->ability != 0u) {
 		return build->ability;
 	}
-	if (bdb && bdb->baseDb && bdb->baseDb->species && species < POKE_AI_MAX_SPECIES_CAP
-			&& bdb->baseDb->species[species].valid) {
+	if (effSp) {
 		for (uint8_t i = 0; i < 3u; ++i) {
-			if (bdb->baseDb->species[species].abilities[i] != 0u) {
-				return bdb->baseDb->species[species].abilities[i];
+			if (effSp->abilities[i] != 0u) {
+				return effSp->abilities[i];
 			}
 		}
 	}
@@ -1497,12 +1609,14 @@ static void ExpandArchetypeCandidates(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiArchetypeEntry* arch,
 	const struct PoketopiaAiSpeciesBuildEntry* build,
+	uint8_t balanceModeMask,
 	uint32_t baseWeight,
 	uint8_t sourcePriority,
 	uint8_t maxVariants,
 	struct HypothesisCandidate* cands,
 	uint8_t* candCount) {
-	uint16_t ab = arch->ability != 0u ? arch->ability : ResolveFallbackAbility(bdb, build, arch->species);
+	uint16_t ab = arch->ability != 0u
+		? arch->ability : ResolveFallbackAbility(bdb, build, arch->species, balanceModeMask);
 	uint16_t it = arch->item != 0u ? arch->item : (build ? build->item : 0u);
 	uint8_t tera = arch->teraType != 0u ? arch->teraType : (build ? build->teraType : 0u);
 	uint8_t gflags = (tera != 0u) ? POKE_AIB_GIMMICK_TERA : 0u;
@@ -1649,6 +1763,7 @@ static void ApplyPartnerItemBoost(
 	struct PoketopiaAiOppBeliefSlot* partnerSlot,
 	const struct PoketopiaAiBattleDatabase* bdb,
 	uint8_t format,
+	uint8_t balanceModeMask,
 	uint16_t partnerItem,
 	uint16_t priorWeight,
 	struct HypothesisCandidate* partnerCands,
@@ -1693,7 +1808,7 @@ static void ApplyPartnerItemBoost(
 	if (build) {
 		struct HypothesisCandidate c;
 		memset(&c, 0, sizeof(c));
-		c.ability = ResolveFallbackAbility(bdb, build, partnerSlot->species);
+		c.ability = ResolveFallbackAbility(bdb, build, partnerSlot->species, balanceModeMask);
 		c.item = partnerItem;
 		c.teraType = build->teraType;
 		c.gimmickFlags = (build->teraType != 0u) ? POKE_AIB_GIMMICK_TERA : 0u;
@@ -1702,6 +1817,83 @@ static void ApplyPartnerItemBoost(
 		memcpy(c.moves, build->moves, sizeof(c.moves));
 		AddOrMergeCandidate(partnerCands, partnerCandCount, &c);
 	}
+}
+
+/* Forward declarations for passive/bonus helpers used during SessionInit. */
+static uint32_t ScoreLearnsetMoveUtility(
+	const struct PoketopiaAiDatabase* baseDb,
+	uint8_t balanceModeMask,
+	uint8_t type1,
+	uint8_t type2,
+	uint8_t format,
+	uint16_t moveId);
+static int CompareRankedMovesDesc(const void* a, const void* b);
+static void RefilterSlotHypotheses(
+	struct PoketopiaAiBattleSession* sess,
+	struct PoketopiaAiOppBeliefSlot* slot);
+
+struct RankedMove {
+	uint16_t moveId;
+	uint32_t score;
+};
+
+#define POKE_AIB_BONUS_MOVE_UTILITY_BUMP 90u
+
+/* Builds a Layer 3 bonus-augmented move list when BONUS_MOVES is enabled. */
+static bool BuildBonusLayer3Moves(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiSpeciesBuildEntry* build,
+	uint16_t species,
+	uint8_t format,
+	uint8_t balanceModeMask,
+	uint16_t outMoves[POKE_AIB_MAX_MOVES]) {
+	if (!bdb || !bdb->bonusMoves || !build
+			|| (balanceModeMask & POKE_AI_BALANCE_MASK_BONUS_MOVES) == 0u
+			|| species == 0u || species >= POKE_AI_MAX_SPECIES_CAP) {
+		return false;
+	}
+	const struct PoketopiaAiBattleBonusMoves* bm = &bdb->bonusMoves[species];
+	if (bm->count == 0u) {
+		return false;
+	}
+	const struct PoketopiaAiDatabase* baseDb = bdb->baseDb;
+	const struct PoketopiaAiSpeciesMeta* effSp = PoketopiaAiGetSpeciesMetaForMask(
+		baseDb, balanceModeMask, species);
+	uint8_t t1 = effSp ? effSp->type1 : 0u;
+	uint8_t t2 = effSp ? effSp->type2 : 0u;
+
+	struct RankedMove pool[POKE_AIB_MAX_MOVES * 2u];
+	uint8_t pCount = 0u;
+	for (uint8_t i = 0; i < bm->count && i < POKE_AIB_MAX_MOVES; ++i) {
+		uint16_t mv = bm->moves[i];
+		if (mv == 0u) continue;
+		bool dup = false;
+		for (uint8_t j = 0; j < pCount; ++j) {
+			if (pool[j].moveId == mv) { dup = true; break; }
+		}
+		if (dup) continue;
+		pool[pCount].moveId = mv;
+		pool[pCount].score = ScoreLearnsetMoveUtility(baseDb, balanceModeMask, t1, t2, format, mv)
+			+ POKE_AIB_BONUS_MOVE_UTILITY_BUMP;
+		pCount++;
+	}
+	if (pCount == 0u) {
+		return false;
+	}
+	qsort(pool, (size_t) pCount, sizeof(pool[0]), CompareRankedMovesDesc);
+	memset(outMoves, 0, sizeof(uint16_t) * POKE_AIB_MAX_MOVES);
+	uint8_t mc = 0u;
+	/* Take top 2 bonus moves, then fill remaining slots with best build moves. */
+	for (uint8_t i = 0; i < pCount && mc < 2u; ++i) {
+		AppendUniqueMove(outMoves, &mc, pool[i].moveId);
+	}
+	for (uint8_t m = 0; m < POKE_AIB_MAX_MOVES && mc < POKE_AIB_MAX_MOVES; ++m) {
+		AppendUniqueMove(outMoves, &mc, build->moves[m]);
+	}
+	for (uint8_t i = 0; i < pCount && mc < POKE_AIB_MAX_MOVES; ++i) {
+		AppendUniqueMove(outMoves, &mc, pool[i].moveId);
+	}
+	return mc > 0u;
 }
 
 /* ---------- Public session lifecycle ---------- */
@@ -1749,7 +1941,13 @@ void PoketopiaAiBattleSessionInit(
 		slot->publicType1 = req->oppType1[i];
 		slot->publicType2 = req->oppType2[i];
 		slot->revealPolicy = req->oppRevealPolicy[i];
-		slot->revealedPassiveAbility = req->oppPublicPassive[i];
+		if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) != 0u) {
+			slot->revealedPassiveAbility = req->oppPublicPassive[i];
+			slot->passivePriorPermille = req->oppPublicPassive[i] != 0u ? 1000u : 0u;
+		} else {
+			slot->revealedPassiveAbility = 0u;
+			slot->passivePriorPermille = 0u;
+		}
 	}
 
 	if (!bdb || !bdb->loaded) {
@@ -1779,7 +1977,7 @@ void PoketopiaAiBattleSessionInit(
 				continue;
 			}
 			ExpandArchetypeCandidates(
-				bdb, arch, build,
+				bdb, arch, build, sess->balanceModeMask,
 				(uint32_t) arch->priorWeight * 10u,
 				POKE_AIB_SRC_LAYER2, 6u,
 				candPools[i], &candCounts[i]);
@@ -1795,9 +1993,14 @@ void PoketopiaAiBattleSessionInit(
 			if ((ns->reqModeMask & ~sess->balanceModeMask) != 0u) {
 				continue;
 			}
+			/* Keep only the highest-ranked matching overlay per (poolId, slotId). */
+			if (IsNpcRowSuperseded(bdb, nStart, nLen, k, fmtBit, sess->balanceModeMask)) {
+				continue;
+			}
 			struct HypothesisCandidate c;
 			memset(&c, 0, sizeof(c));
-			c.ability = ns->ability != 0u ? ns->ability : ResolveFallbackAbility(bdb, build, sp);
+			c.ability = ns->ability != 0u
+				? ns->ability : ResolveFallbackAbility(bdb, build, sp, sess->balanceModeMask);
 			c.item = ns->item;
 			c.teraType = ns->teraType;
 			c.nature = ns->nature;
@@ -1816,16 +2019,26 @@ void PoketopiaAiBattleSessionInit(
 		}
 
 		if (build) {
+			uint16_t bonusMoves[POKE_AIB_MAX_MOVES];
+			bool hasBonusCand = BuildBonusLayer3Moves(
+				bdb, build, sp, req->format, sess->balanceModeMask, bonusMoves);
+			bool noHigherPriors = (candCounts[i] == 0u);
 			struct HypothesisCandidate c;
 			memset(&c, 0, sizeof(c));
-			c.ability = ResolveFallbackAbility(bdb, build, sp);
+			c.ability = ResolveFallbackAbility(bdb, build, sp, sess->balanceModeMask);
 			c.item = build->item;
 			c.teraType = build->teraType;
 			c.gimmickFlags = (build->teraType != 0u) ? POKE_AIB_GIMMICK_TERA : 0u;
 			c.sourcePriority = POKE_AIB_SRC_LAYER3;
-			c.rawWeight = (candCounts[i] == 0u) ? 1000u : 150u;
+			c.rawWeight = noHigherPriors ? (hasBonusCand ? 600u : 1000u) : 150u;
 			memcpy(c.moves, build->moves, sizeof(c.moves));
 			AddOrMergeCandidate(candPools[i], &candCounts[i], &c);
+			if (hasBonusCand) {
+				struct HypothesisCandidate bc = c;
+				bc.rawWeight = noHigherPriors ? 400u : 120u;
+				memcpy(bc.moves, bonusMoves, sizeof(bc.moves));
+				AddOrMergeCandidate(candPools[i], &candCounts[i], &bc);
+			}
 		}
 	}
 
@@ -1861,7 +2074,7 @@ void PoketopiaAiBattleSessionInit(
 			}
 			/* Boost/synthesize trigger user's combo hypotheses. */
 			ExpandArchetypeCandidates(
-				bdb, arch, build,
+				bdb, arch, build, sess->balanceModeMask,
 				(uint32_t) arch->priorWeight * 16u,
 				POKE_AIB_SRC_COMBO, 6u,
 				candPools[i], &candCounts[i]);
@@ -1871,7 +2084,7 @@ void PoketopiaAiBattleSessionInit(
 				for (uint8_t j = 0; j < POKE_AIB_MAX_PARTY; ++j) {
 					if (j != i && sess->opp[j].species == arch->partnerSpecies) {
 						ApplyPartnerItemBoost(
-							&sess->opp[j], bdb, req->format,
+							&sess->opp[j], bdb, req->format, sess->balanceModeMask,
 							arch->partnerItem, arch->priorWeight,
 							candPools[j], &candCounts[j]);
 					}
@@ -1890,33 +2103,53 @@ void PoketopiaAiBattleSessionInit(
 			/* Guarantee >= 1 valid hypothesis even when Layer 1/2/3 all lack this species. */
 			struct PoketopiaAiSetHypothesis* h = &slot->hyps[0];
 			memset(h, 0, sizeof(*h));
-			h->ability = ResolveFallbackAbility(bdb, NULL, slot->species);
+			h->ability = ResolveFallbackAbility(bdb, NULL, slot->species, sess->balanceModeMask);
 			h->priorScore = 1000u;
 			h->posteriorPermille = 1000u;
 			slot->hypCount = 1u;
-			continue;
+		} else {
+			qsort(candPools[i], (size_t) candCounts[i], sizeof(candPools[i][0]), CompareCandidatesDesc);
+			uint8_t keep = candCounts[i] > POKE_AIB_MAX_HYPOTHESES ? POKE_AIB_MAX_HYPOTHESES : candCounts[i];
+			uint32_t priors[POKE_AIB_MAX_HYPOTHESES];
+			uint16_t perms[POKE_AIB_MAX_HYPOTHESES];
+			for (uint8_t k = 0; k < keep; ++k) {
+				struct PoketopiaAiSetHypothesis* h = &slot->hyps[k];
+				h->ability = candPools[i][k].ability;
+				h->item = candPools[i][k].item;
+				memcpy(h->moves, candPools[i][k].moves, sizeof(h->moves));
+				h->teraType = candPools[i][k].teraType;
+				h->nature = candPools[i][k].nature;
+				h->evPreset = candPools[i][k].evPreset;
+				h->gimmickFlags = candPools[i][k].gimmickFlags;
+				h->knownMoveMask = 0u;
+				h->priorScore = candPools[i][k].rawWeight;
+				priors[k] = h->priorScore;
+			}
+			slot->hypCount = keep;
+			NormalizePermille(priors, perms, keep);
+			for (uint8_t k = 0; k < keep; ++k) {
+				slot->hyps[k].posteriorPermille = perms[k];
+			}
 		}
-		qsort(candPools[i], (size_t) candCounts[i], sizeof(candPools[i][0]), CompareCandidatesDesc);
-		uint8_t keep = candCounts[i] > POKE_AIB_MAX_HYPOTHESES ? POKE_AIB_MAX_HYPOTHESES : candCounts[i];
-		uint32_t priors[POKE_AIB_MAX_HYPOTHESES];
-		uint16_t perms[POKE_AIB_MAX_HYPOTHESES];
-		for (uint8_t k = 0; k < keep; ++k) {
-			struct PoketopiaAiSetHypothesis* h = &slot->hyps[k];
-			h->ability = candPools[i][k].ability;
-			h->item = candPools[i][k].item;
-			memcpy(h->moves, candPools[i][k].moves, sizeof(h->moves));
-			h->teraType = candPools[i][k].teraType;
-			h->nature = candPools[i][k].nature;
-			h->evPreset = candPools[i][k].evPreset;
-			h->gimmickFlags = candPools[i][k].gimmickFlags;
-			h->knownMoveMask = 0u;
-			h->priorScore = candPools[i][k].rawWeight;
-			priors[k] = h->priorScore;
-		}
-		slot->hypCount = keep;
-		NormalizePermille(priors, perms, keep);
-		for (uint8_t k = 0; k < keep; ++k) {
-			slot->hyps[k].posteriorPermille = perms[k];
+
+		/* Initialize fair-play passive belief prior (never peeking runtime state). */
+		if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) == 0u) {
+			slot->revealedPassiveAbility = 0u;
+			slot->passivePriorPermille = 0u;
+		} else if (slot->revealedPassiveAbility != 0u) {
+			slot->passivePriorPermille = 1000u;
+			RefilterSlotHypotheses(sess, slot);
+		} else {
+			bool anyNonDupPassive = false;
+			for (uint8_t k = 0; k < slot->hypCount; ++k) {
+				if (PoketopiaAiGetPassiveForMask(
+						bdb->baseDb, sess->balanceModeMask,
+						slot->species, slot->hyps[k].ability) != 0u) {
+					anyNonDupPassive = true;
+					break;
+				}
+			}
+			slot->passivePriorPermille = anyNonDupPassive ? 750u : 0u;
 		}
 	}
 }
@@ -1946,15 +2179,13 @@ void PoketopiaAiBattleSessionSyncSelf(
 
 static uint32_t ScoreLearnsetMoveUtility(
 	const struct PoketopiaAiDatabase* baseDb,
+	uint8_t balanceModeMask,
 	uint8_t type1,
 	uint8_t type2,
 	uint8_t format,
 	uint16_t moveId) {
-	if (!baseDb || !baseDb->moves || moveId == 0u || moveId >= POKE_AI_MAX_MOVES_CAP) {
-		return 1u;
-	}
-	const struct PoketopiaAiMoveMeta* mm = &baseDb->moves[moveId];
-	if (!mm->valid) {
+	const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(baseDb, balanceModeMask, moveId);
+	if (!mm) {
 		return 1u;
 	}
 	uint32_t score = 10u;
@@ -1982,11 +2213,6 @@ static uint32_t ScoreLearnsetMoveUtility(
 	return score > 0u ? score : 1u;
 }
 
-struct RankedMove {
-	uint16_t moveId;
-	uint32_t score;
-};
-
 static int CompareRankedMovesDesc(const void* a, const void* b) {
 	const struct RankedMove* ma = (const struct RankedMove*) a;
 	const struct RankedMove* mb = (const struct RankedMove*) b;
@@ -1996,9 +2222,41 @@ static int CompareRankedMovesDesc(const void* a, const void* b) {
 	return (ma->moveId > mb->moveId) - (ma->moveId < mb->moveId);
 }
 
+static void InsertRankedCandidate(
+	struct RankedMove ranked[64],
+	uint8_t* rCount,
+	uint16_t moveId,
+	uint32_t score) {
+	for (uint8_t i = 0; i < *rCount; ++i) {
+		if (ranked[i].moveId == moveId) {
+			if (score > ranked[i].score) {
+				ranked[i].score = score;
+			}
+			return;
+		}
+	}
+	if (*rCount < 64u) {
+		ranked[*rCount].moveId = moveId;
+		ranked[*rCount].score = score;
+		(*rCount)++;
+	} else {
+		uint8_t worst = 0u;
+		for (uint8_t w = 1u; w < 64u; ++w) {
+			if (ranked[w].score < ranked[worst].score) {
+				worst = w;
+			}
+		}
+		if (score > ranked[worst].score) {
+			ranked[worst].moveId = moveId;
+			ranked[worst].score = score;
+		}
+	}
+}
+
 /*
- * Rebuilds 2..4 fallback hypotheses from Layer 3 + learnset_csv when observed
- * evidence zeroes out every existing hypothesis, preserving all revealed facts.
+ * Rebuilds 2..4 fallback hypotheses from Layer 3 + learnset_csv (+ bonusMoves
+ * when BONUS_MOVES is active) when observed evidence zeroes out every existing
+ * hypothesis, preserving all revealed facts and passive duplicate suppression.
  */
 static void RebuildFallbackFromLayer3(
 	const struct PoketopiaAiBattleSession* sess,
@@ -2006,17 +2264,28 @@ static void RebuildFallbackFromLayer3(
 	struct PoketopiaAiOppBeliefSlot* slot) {
 	const struct PoketopiaAiSpeciesBuildEntry* build = LookupSpeciesBuild(bdb, slot->species, sess->format);
 	const struct PoketopiaAiDatabase* baseDb = bdb ? bdb->baseDb : NULL;
+	const struct PoketopiaAiSpeciesMeta* effSp = PoketopiaAiGetSpeciesMetaForMask(
+		baseDb, sess->balanceModeMask, slot->species);
 
 	uint8_t t1 = slot->publicType1;
 	uint8_t t2 = slot->publicType2;
-	if (t1 == 0u && baseDb && baseDb->species && slot->species < POKE_AI_MAX_SPECIES_CAP
-			&& baseDb->species[slot->species].valid) {
-		t1 = baseDb->species[slot->species].type1;
-		t2 = baseDb->species[slot->species].type2;
+	if (t1 == 0u && effSp) {
+		t1 = effSp->type1;
+		t2 = effSp->type2;
 	}
 
 	uint16_t baseAb = slot->revealedAbility != 0u
-		? slot->revealedAbility : ResolveFallbackAbility(bdb, build, slot->species);
+		? slot->revealedAbility : ResolveFallbackAbility(bdb, build, slot->species, sess->balanceModeMask);
+	/* Avoid contradicting a revealed passive when normal ability is still unknown. */
+	if (slot->revealedAbility == 0u && slot->revealedPassiveAbility != 0u
+			&& baseAb == slot->revealedPassiveAbility && effSp) {
+		for (uint8_t a = 0; a < 3u; ++a) {
+			if (effSp->abilities[a] != 0u && effSp->abilities[a] != slot->revealedPassiveAbility) {
+				baseAb = effSp->abilities[a];
+				break;
+			}
+		}
+	}
 	uint16_t baseItem = slot->everRevealedItem;
 	if (baseItem == 0u) {
 		if (slot->revealedGimmickMask & POKE_AIB_GIMMICK_MEGA) {
@@ -2030,7 +2299,7 @@ static void RebuildFallbackFromLayer3(
 		? slot->revealedTeraType : (build ? build->teraType : 0u);
 	uint8_t baseGimmicks = slot->revealedGimmickMask | (baseTera != 0u ? POKE_AIB_GIMMICK_TERA : 0u);
 
-	/* Collect a prioritized filler pool starting with Layer 3 build moves, then top learnset moves. */
+	/* Collect a prioritized filler pool starting with Layer 3 build moves, then top learnset/bonus moves. */
 	uint16_t filler[32];
 	uint8_t fillerCount = 0u;
 	if (build) {
@@ -2046,40 +2315,53 @@ static void RebuildFallbackFromLayer3(
 			}
 			if (!dup) filler[fillerCount++] = mv;
 		}
-		if (bdb && bdb->learnsetPool && build->learnsetCount > 0u) {
-			struct RankedMove ranked[64];
-			uint8_t rCount = 0u;
-			/* Scan full learnset keeping top 64 moves by utility score without VLAs. */
-			for (uint32_t i = 0; i < build->learnsetCount; ++i) {
-				uint16_t mv = bdb->learnsetPool[build->learnsetStart + i];
-				bool skip = false;
-				for (uint8_t r = 0; r < slot->revealedMoveCount; ++r) {
-					if (slot->revealedMoves[r] == mv) { skip = true; break; }
-				}
-				for (uint8_t f = 0; f < fillerCount; ++f) {
-					if (filler[f] == mv) { skip = true; break; }
-				}
-				if (skip) continue;
-				uint32_t sc = ScoreLearnsetMoveUtility(baseDb, t1, t2, sess->format, mv);
-				if (rCount < 64u) {
-					ranked[rCount].moveId = mv;
-					ranked[rCount].score = sc;
-					rCount++;
-				} else {
-					uint8_t worst = 0u;
-					for (uint8_t w = 1u; w < 64u; ++w) {
-						if (ranked[w].score < ranked[worst].score) worst = w;
-					}
-					if (sc > ranked[worst].score) {
-						ranked[worst].moveId = mv;
-						ranked[worst].score = sc;
-					}
-				}
+	}
+
+	struct RankedMove ranked[64];
+	uint8_t rCount = 0u;
+	/* Scan full learnset keeping top 64 moves by mode-aware utility score without VLAs. */
+	if (build && bdb && bdb->learnsetPool && build->learnsetCount > 0u) {
+		for (uint32_t i = 0; i < build->learnsetCount; ++i) {
+			uint16_t mv = bdb->learnsetPool[build->learnsetStart + i];
+			bool skip = false;
+			for (uint8_t r = 0; r < slot->revealedMoveCount; ++r) {
+				if (slot->revealedMoves[r] == mv) { skip = true; break; }
 			}
-			qsort(ranked, (size_t) rCount, sizeof(ranked[0]), CompareRankedMovesDesc);
-			for (uint8_t i = 0; i < rCount && fillerCount < 32u; ++i) {
-				filler[fillerCount++] = ranked[i].moveId;
+			for (uint8_t f = 0; f < fillerCount; ++f) {
+				if (filler[f] == mv) { skip = true; break; }
 			}
+			if (skip || !IsMoveLegalForLayer3(bdb, sess->balanceModeMask, build, slot->species, mv)) {
+				continue;
+			}
+			uint32_t sc = ScoreLearnsetMoveUtility(baseDb, sess->balanceModeMask, t1, t2, sess->format, mv);
+			InsertRankedCandidate(ranked, &rCount, mv, sc);
+		}
+	}
+	/* Include curated bonus moves with a utility bump strictly when BONUS_MOVES is enabled. */
+	if (bdb && bdb->bonusMoves
+			&& (sess->balanceModeMask & POKE_AI_BALANCE_MASK_BONUS_MOVES) != 0u
+			&& slot->species > 0u && slot->species < POKE_AI_MAX_SPECIES_CAP) {
+		const struct PoketopiaAiBattleBonusMoves* bm = &bdb->bonusMoves[slot->species];
+		for (uint8_t i = 0; i < bm->count && i < POKE_AIB_MAX_MOVES; ++i) {
+			uint16_t mv = bm->moves[i];
+			if (mv == 0u) continue;
+			bool skip = false;
+			for (uint8_t r = 0; r < slot->revealedMoveCount; ++r) {
+				if (slot->revealedMoves[r] == mv) { skip = true; break; }
+			}
+			for (uint8_t f = 0; f < fillerCount; ++f) {
+				if (filler[f] == mv) { skip = true; break; }
+			}
+			if (skip) continue;
+			uint32_t sc = ScoreLearnsetMoveUtility(baseDb, sess->balanceModeMask, t1, t2, sess->format, mv)
+				+ POKE_AIB_BONUS_MOVE_UTILITY_BUMP;
+			InsertRankedCandidate(ranked, &rCount, mv, sc);
+		}
+	}
+	if (rCount > 0u) {
+		qsort(ranked, (size_t) rCount, sizeof(ranked[0]), CompareRankedMovesDesc);
+		for (uint8_t i = 0; i < rCount && fillerCount < 32u; ++i) {
+			filler[fillerCount++] = ranked[i].moveId;
 		}
 	}
 
@@ -2093,11 +2375,10 @@ static void RebuildFallbackFromLayer3(
 		/* All 4 moves already revealed: keep exact moves, vary unrevealed ability if alternatives exist. */
 		uint16_t abChoices[4] = { baseAb, 0u, 0u, 0u };
 		uint8_t abCount = 1u;
-		if (slot->revealedAbility == 0u && baseDb && baseDb->species
-				&& slot->species < POKE_AI_MAX_SPECIES_CAP && baseDb->species[slot->species].valid) {
+		if (slot->revealedAbility == 0u && effSp) {
 			for (uint8_t a = 0; a < 3u && abCount < 3u; ++a) {
-				uint16_t candAb = baseDb->species[slot->species].abilities[a];
-				if (candAb == 0u) continue;
+				uint16_t candAb = effSp->abilities[a];
+				if (candAb == 0u || candAb == slot->revealedPassiveAbility) continue;
 				bool dup = false;
 				for (uint8_t e = 0; e < abCount; ++e) {
 					if (abChoices[e] == candAb) { dup = true; break; }
@@ -2175,6 +2456,12 @@ static bool HypothesisMatchesCoreReveals(
 		}
 	}
 	if (slot->revealedAbility != 0u && h->ability != slot->revealedAbility) {
+		return false;
+	}
+	/* Duplicate-suppression inference: active passive cannot duplicate normal ability. */
+	if (slot->revealedPassiveAbility != 0u
+			&& slot->revealedAbility != slot->revealedPassiveAbility
+			&& h->ability == slot->revealedPassiveAbility) {
 		return false;
 	}
 	if (slot->everRevealedItem != 0u && h->item != slot->everRevealedItem) {
@@ -2314,7 +2601,11 @@ void PoketopiaAiBattleSessionObserve(
 		slot->seen = 1u;
 		if (ev->arg0 != 0u && ev->arg0 < POKE_AI_MAX_ABILITIES_CAP) {
 			if (ev->flags & POKE_AIB_EVT_FLAG_PASSIVE) {
-				slot->revealedPassiveAbility = ev->arg0;
+				if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) != 0u) {
+					slot->revealedPassiveAbility = ev->arg0;
+					slot->passivePriorPermille = 1000u;
+					needsRefilter = true;
+				}
 			} else if (slot->revealedAbility != ev->arg0) {
 				slot->revealedAbility = ev->arg0;
 				needsRefilter = true;
@@ -2466,19 +2757,37 @@ void PoketopiaAiBattleBuildDeterminizedSample(
 			}
 		}
 		const struct PoketopiaAiSetHypothesis* h = &slot->hyps[chosen];
+		const struct PoketopiaAiSpeciesMeta* effSp = PoketopiaAiGetSpeciesMetaForMask(
+			baseDb, sess->balanceModeMask, slot->species);
 		struct PoketopiaSimOppMon* m = &outOpp[i];
 		m->species = slot->species;
 		m->level = slot->level ? slot->level : 50u;
 		m->type1 = slot->publicType1;
 		m->type2 = slot->publicType2;
-		if (m->type1 == 0u && slot->revealPolicy == POKE_AI_POLICY_PUBLIC
-				&& baseDb && baseDb->species && slot->species < POKE_AI_MAX_SPECIES_CAP
-				&& baseDb->species[slot->species].valid) {
-			m->type1 = baseDb->species[slot->species].type1;
-			m->type2 = baseDb->species[slot->species].type2;
+		if (m->type1 == 0u && slot->revealPolicy == POKE_AI_POLICY_PUBLIC && effSp) {
+			m->type1 = effSp->type1;
+			m->type2 = effSp->type2;
 		}
 		m->ability = slot->revealedAbility != 0u ? slot->revealedAbility : h->ability;
-		m->passiveAbility = slot->revealedPassiveAbility;
+		if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) == 0u) {
+			m->passiveAbility = 0u;
+		} else if (slot->revealedPassiveAbility != 0u) {
+			m->passiveAbility = (slot->revealedPassiveAbility == m->ability)
+				? 0u : slot->revealedPassiveAbility;
+		} else if (slot->passivePriorPermille > 0u) {
+			uint16_t spPassive = PoketopiaAiGetPassiveForMask(
+				baseDb, sess->balanceModeMask, slot->species, m->ability);
+			if (spPassive == 0u) {
+				m->passiveAbility = 0u;
+			} else if (slot->passivePriorPermille >= 1000u) {
+				m->passiveAbility = spPassive;
+			} else {
+				uint32_t pRoll = NextXorshift32(prng) % 1000u;
+				m->passiveAbility = (pRoll < slot->passivePriorPermille) ? spPassive : 0u;
+			}
+		} else {
+			m->passiveAbility = 0u;
+		}
 		m->item = slot->itemKnockedOrLost ? 0u
 			: (slot->revealedItem != 0u ? slot->revealedItem : h->item);
 		m->teraType = slot->revealedTeraType != 0u ? slot->revealedTeraType : h->teraType;
@@ -2488,10 +2797,9 @@ void PoketopiaAiBattleBuildDeterminizedSample(
 		m->fainted = slot->fainted;
 		memcpy(m->moves, h->moves, sizeof(m->moves));
 
-		if (baseDb && baseDb->species && slot->species < POKE_AI_MAX_SPECIES_CAP
-				&& baseDb->species[slot->species].valid) {
+		if (effSp) {
 			ComputeMonStats(
-				baseDb->species[slot->species].baseStats,
+				effSp->baseStats,
 				m->level, m->nature, m->evPreset, m->gimmickFlags, m->stats);
 		} else {
 			static const uint8_t kDefaultBase[6] = { 80, 80, 80, 80, 80, 80 };
@@ -5986,10 +6294,21 @@ static uint8_t SearchBuildPimcWorlds(
 			if (dst->species == 0u || dst->fainted || sm->species == 0u) {
 				continue;
 			}
-			/* Preserve revealed ability/item, Dynamax HP/turns, and current HP fraction from baseState. */
+			/* Preserve revealed ability/passive/item, transformed species, Dynamax HP/turns, and HP fraction. */
 			uint32_t oldMax = (dst->maxHp > 0u) ? dst->maxHp : 1u;
 			uint32_t oldCur = dst->curHp;
-			if (sess->opp[i].revealedAbility == 0u) dst->ability = sm->ability;
+			bool isTransformed = (dst->species != sess->opp[i].species);
+			if (!isTransformed) {
+				if (sess->opp[i].revealedAbility == 0u) dst->ability = sm->ability;
+				if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) == 0u) {
+					dst->passiveAbility = 0u;
+				} else if (sess->opp[i].revealedPassiveAbility == 0u) {
+					dst->passiveAbility = sm->passiveAbility;
+				} else {
+					dst->passiveAbility = (sess->opp[i].revealedPassiveAbility != dst->ability)
+						? sess->opp[i].revealedPassiveAbility : 0u;
+				}
+			}
 			if (sess->opp[i].revealedItem == 0u && !sess->opp[i].itemKnockedOrLost) dst->item = sm->item;
 			memcpy(dst->moves, sm->moves, sizeof(dst->moves));
 			for (uint8_t m = 0; m < POKE_AIB_MAX_MOVES; ++m) {
@@ -6943,6 +7262,8 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 		dst->baseSpecies = src->species;
 		dst->item = src->item;
 		dst->ability = src->ability;
+		dst->passiveAbility = ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) != 0u
+			&& src->passiveAbility != dst->ability) ? src->passiveAbility : 0u;
 		memcpy(dst->moves, src->moves, sizeof(dst->moves));
 		memcpy(dst->pp, src->pp, sizeof(dst->pp));
 		dst->status1 = src->status1;
@@ -6952,7 +7273,8 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 		memcpy(dst->stats, src->stats, sizeof(dst->stats));
 		dst->level = src->level ? src->level : 50u;
 		dst->teraType = src->teraType;
-		const struct PoketopiaAiSpeciesMeta* sm = SimGetSpeciesMeta(bdb, src->species);
+		const struct PoketopiaAiSpeciesMeta* sm = PoketopiaAiGetSpeciesMetaForMask(
+			bdb->baseDb, sess->balanceModeMask, src->species);
 		if (sm) {
 			dst->type1 = sm->type1;
 			dst->type2 = sm->type2;
@@ -6978,12 +7300,11 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 		dst->level = slot->level ? slot->level : 50u;
 		dst->type1 = slot->publicType1;
 		dst->type2 = slot->publicType2;
-		if (dst->type1 == 0u) {
-			const struct PoketopiaAiSpeciesMeta* sm = SimGetSpeciesMeta(bdb, slot->species);
-			if (sm) {
-				dst->type1 = sm->type1;
-				dst->type2 = sm->type2;
-			}
+		const struct PoketopiaAiSpeciesMeta* effSp = PoketopiaAiGetSpeciesMetaForMask(
+			bdb->baseDb, sess->balanceModeMask, slot->species);
+		if (dst->type1 == 0u && effSp) {
+			dst->type1 = effSp->type1;
+			dst->type2 = effSp->type2;
 		}
 		dst->baseType1 = dst->type1;
 		dst->baseType2 = dst->type2;
@@ -7002,10 +7323,9 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 			dst->teraType = slot->revealedTeraType ? slot->revealedTeraType : h->teraType;
 			dst->canGimmickMask = (uint8_t) ((h->gimmickFlags & allowedInternal) | slot->revealedGimmickMask);
 			uint16_t calcStats[6];
-			const struct PoketopiaAiSpeciesMeta* sm = SimGetSpeciesMeta(bdb, slot->species);
 			/* Pass raw h->gimmickFlags so POKE_AIB_GIMMICK_SPEED_ZERO applies even when gimmicks are disabled. */
-			if (sm) {
-				ComputeMonStats(sm->baseStats, dst->level, h->nature, h->evPreset, h->gimmickFlags, calcStats);
+			if (effSp) {
+				ComputeMonStats(effSp->baseStats, dst->level, h->nature, h->evPreset, h->gimmickFlags, calcStats);
 			} else {
 				static const uint8_t kDefBase[6] = { 80, 80, 80, 80, 80, 80 };
 				ComputeMonStats(kDefBase, dst->level, h->nature, h->evPreset, h->gimmickFlags, calcStats);
@@ -7022,6 +7342,17 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 			dst->baseMaxHp = 150u;
 			dst->curHp = 150u;
 			for (uint8_t k = 0; k < 5u; ++k) dst->stats[k] = 100u;
+		}
+		if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) == 0u) {
+			dst->passiveAbility = 0u;
+		} else if (slot->revealedPassiveAbility != 0u) {
+			dst->passiveAbility = (slot->revealedPassiveAbility == dst->ability)
+				? 0u : slot->revealedPassiveAbility;
+		} else if (slot->passivePriorPermille >= 500u) {
+			dst->passiveAbility = PoketopiaAiGetPassiveForMask(
+				bdb->baseDb, sess->balanceModeMask, slot->species, dst->ability);
+		} else {
+			dst->passiveAbility = 0u;
 		}
 		for (uint8_t m = 0; m < POKE_AIB_MAX_MOVES; ++m) {
 			dst->pp[m] = dst->moves[m] ? 10u : 0u;
@@ -7054,6 +7385,7 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 		m->species = sp;
 		uint16_t ab = WireReadLE16(ap + 0x02u);
 		uint16_t it = WireReadLE16(ap + 0x04u);
+		uint16_t passiveRaw = WireReadLE16(ap + 0x06u);
 		uint16_t curHpRaw = WireReadLE16(ap + 0x08u);
 		uint16_t maxHpRaw = WireReadLE16(ap + 0x0Au);
 		uint16_t subHp = WireReadLE16(ap + 0x0Cu);
@@ -7067,11 +7399,20 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 		uint8_t encore = ap[0x29u];
 		uint8_t disable = ap[0x2Au];
 		uint8_t hpScaled = ap[0x2Bu];
+		uint8_t transformed = ap[0x2Cu];
 		uint8_t tOv0 = ap[0x2Du];
 		uint8_t tOv1 = ap[0x2Eu];
 
 		if (ab != 0u) m->ability = ab;
 		if (it != 0u) m->item = it;
+		if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) == 0u) {
+			m->passiveAbility = 0u;
+		} else if (transformed != 0u) {
+			/* Apply transformed battler's active passive_or_0 transiently; never persist to opp[]. */
+			m->passiveAbility = (passiveRaw != 0u && passiveRaw != m->ability) ? passiveRaw : 0u;
+		} else if (passiveRaw != 0u) {
+			m->passiveAbility = (passiveRaw != m->ability) ? passiveRaw : 0u;
+		}
 		m->activeGimmick = activeGimmick;
 		m->turnsOnField = WireComputeEffectiveTurnsOnField(sess, simSide, flank, partySlot, req.turnNumber);
 		if (activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX) {
