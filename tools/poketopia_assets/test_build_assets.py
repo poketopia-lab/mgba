@@ -1268,6 +1268,46 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
         self.assertIn("こんらん", details[798][1])
         self.assertIn("2〜5ターン", details[798][2])
 
+        # Verify generated item sprites are xBRZ 3x (72x72 RGBA).
+        items_dir = assets_dir / "items"
+        item_pngs = sorted(items_dir.glob("*.png"))
+        self.assertGreaterEqual(len(item_pngs), 700)
+        for sample_id in (444, 472, 479, 481, 523, 798):
+            with Image.open(items_dir / f"{sample_id}.png") as im:
+                self.assertEqual(im.size, (72, 72), f"item {sample_id} must be 72x72 xBRZ")
+                self.assertEqual(im.mode, "RGBA", f"item {sample_id} must be RGBA")
+
+    def test_xbrz_3x_upscaler_preserves_alpha_and_smooths_diagonals(self):
+        from PIL import Image
+        from xbrz_upscale import upscale_xbrz_3x_rgba
+
+        # 1. Fully transparent 24x24 input stays 72x72 fully transparent.
+        empty = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
+        empty_up = upscale_xbrz_3x_rgba(empty)
+        self.assertEqual(empty_up.size, (72, 72))
+        self.assertIsNone(empty_up.getbbox())
+
+        # 2. Bright diagonal stripe over alpha=0 produces smooth curve pixels with zero dark halo.
+        src = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
+        for i in range(4, 20):
+            src.putpixel((i, i), (255, 220, 40, 255))
+            if i + 1 < 20:
+                src.putpixel((i + 1, i), (255, 220, 40, 255))
+        up = upscale_xbrz_3x_rgba(src)
+        self.assertEqual(up.size, (72, 72))
+
+        semi_pixels = 0
+        for y in range(72):
+            for x in range(72):
+                r, g, b, a = up.getpixel((x, y))
+                if 0 < a < 255:
+                    semi_pixels += 1
+                    # Premultiplied alpha keeps edge RGB identical to source color (no dark fringe).
+                    self.assertGreaterEqual(r, 240)
+                    self.assertGreaterEqual(g, 205)
+                    self.assertLessEqual(b, 55)
+        self.assertGreater(semi_pixels, 0, "xBRZ 3x must produce anti-aliased diagonal edge pixels")
+
 
 if __name__ == "__main__":
     unittest.main()
