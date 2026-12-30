@@ -13783,6 +13783,53 @@ static const char* CauldronTierSummary(uint8_t step) {
 	return (step <= 14u) ? sRanges[step] : "目安:D-〜D+";
 }
 
+/*
+ * Mirrors ROM CustomColosseum_GetCupIntensityRankTier() so each facility's
+ * 100% baseline maps to its calibrated rank band instead of one global table.
+ */
+static uint8_t CauldronEffectiveRankTier(uint8_t cupId, uint8_t step) {
+	static const uint8_t sCupBaseTier[POKE_COLOSSEUM_TOTAL_CUP_COUNT] = {
+		2u,  /* Gate:     100% = E-〜E+ */
+		4u,  /* Sunset:   100% = D-〜D+ */
+		6u,  /* Factory:  100% = C-〜C+ */
+		9u,  /* Castle:   100% = B+〜A- */
+		10u, /* Starview: 100% = A-〜A+ */
+		5u,  /* Reverse:  100% = D+〜C- */
+		6u,  /* Survival: 100% = C-〜C+ */
+		6u,  /* Neon:     100% = C-〜C+ */
+		8u,  /* Prism:    100% = B-〜B+ */
+	};
+	if (step > 14u) {
+		step = 14u;
+	}
+	if (step == 0u) {
+		return 0u;
+	}
+	uint8_t base = (cupId < POKE_COLOSSEUM_TOTAL_CUP_COUNT) ? sCupBaseTier[cupId] : 4u;
+	if (step == 4u) {
+		return base;
+	}
+	if (step < 4u) {
+		uint8_t tier = (uint8_t) ((base * step + 1u) / 4u);
+		if (base >= 2u && tier == 0u) {
+			tier = 1u;
+		}
+		if (base > 0u && tier >= base) {
+			tier = (uint8_t) (base - 1u);
+		}
+		return tier;
+	}
+	uint8_t tier = (uint8_t) (base + (((14u - base) * (step - 4u) + 6u) / 10u));
+	if (tier == base && base < 14u) {
+		tier = (uint8_t) (base + 1u);
+	}
+	return (tier > 14u) ? 14u : tier;
+}
+
+static const char* CauldronTierSummaryForCup(uint8_t cupId, uint8_t step) {
+	return CauldronTierSummary(CauldronEffectiveRankTier(cupId, step));
+}
+
 static const struct ColosseumShopUiMeta sColosseumShopMeta[POKE_COLOSSEUM_SHOP_COUNT] = {
 	{ "レンタル", 0xFF2A6FA8u, "レンタル: ハイパー攻め",   "サーフゴー＋カイリュー＋パオジアン",   "ファクトリー向け高速アタッカー構築",   20, false, 0, NULL },
 	{ "レンタル", 0xFF2A6FA8u, "レンタル: オールスター",   "ミライドン＋メガレック＋ネクロZ",      "ファクトリー全ギミック対応構築",       30, false, 0, NULL },
@@ -14638,7 +14685,7 @@ static void DrawColosseumLobbyModal(
 		return;
 	}
 
-	/* Report / Auto-Save Modals (SAVE_CONFIRM / SAVE_WRITING / SAVE_DONE / SAVE_ERROR / AUTOSAVE_WRITING) */
+	/* Report / Auto-Save / 0% Intensity Confirm Modals */
 	int mx = 104, my = 128, mw = 512, mh = 224;
 	uint32_t accent = 0xFF1E9E76u;
 	const char* title = "参加前のレポート確認";
@@ -14676,6 +14723,12 @@ static void DrawColosseumLobbyModal(
 		body1 = "Flash への保存に失敗しました。";
 		body2 = "このままコロシアムに参加するか、設定へ戻ってください";
 		break;
+	case POKE_COLOSSEUM_MODAL_ZERO_INTENSITY:
+		accent = 0xFFD97706u;
+		title = "本気度 0% で出撃しますか？";
+		body1 = "本気度 0% では勝利しても 賞金・BP・パッシブEXP は手に入りません。";
+		body2 = "施設クリア記録・解放条件は残ります。突破目的でこのまま出撃しますか？";
+		break;
 	default:
 		return;
 	}
@@ -14708,6 +14761,24 @@ static void DrawColosseumLobbyModal(
 			DrawLabelBoldFit(ext, painter, 8, 6, sBtnW[b] - 12, fg, sSaveBtns[b], bx + sBtnW[b] / 2, btnY + 22, mALIGN_HCENTER | mALIGN_VCENTER);
 			bx += sBtnW[b] + 5;
 		}
+	} else if (meta->modalKind == POKE_COLOSSEUM_MODAL_ZERO_INTENSITY) {
+		static const char* const sZeroBtns[2] = {
+			"はい（0%で出撃）",
+			"いいえ（調整へ戻る）"
+		};
+		int zBtnY = my + 142;
+		for (unsigned b = 0; b < 2u; ++b) {
+			int bx = mx + 36 + (int) b * 228;
+			bool sel = (meta->modalCursor == b);
+			uint32_t bg = sel ? ((b == 0u) ? 0xFFD97706u : 0xFF161A22u) : 0xFFE2E8F0u;
+			uint32_t bd = sel ? 0xFFF6C038u : 0xFF94A3B8u;
+			uint32_t fg = sel ? ((b == 0u) ? 0xFFFFFFFFu : 0xFFFFE57Au) : 0xFF334155u;
+			DrawRoundedRectFill(painter, bx, zBtnY, 212, 42, 6, bg);
+			DrawRoundedRectBorder(painter, bx, zBtnY, 212, 42, 6, bd, sel ? 2 : 1);
+			DrawLabelBoldFit(ext, painter, 9, 7, 198, fg, sZeroBtns[b], bx + 106, zBtnY + 21, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+		DrawUiChipGuide(painter, "[◀/▶] 選択   [A] 決定   [B] 調整へ戻る",
+			mx + 20, my + 204, mx + mw - 20, 0xFF475569u, 7, mALIGN_HCENTER, NULL, NULL);
 	} else if (meta->modalKind == POKE_COLOSSEUM_MODAL_SAVE_DONE) {
 		DrawRoundedRectFill(painter, mx + 96, btnY, 320, 44, 6, 0xFF1E9E76u);
 		DrawRoundedRectBorder(painter, mx + 96, btnY, 320, 44, 6, 0xFFF6C038u, 2);
@@ -15089,10 +15160,10 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 					}
 				} else if (confirmPending) {
 					snprintf(ctaBuf, sizeof(ctaBuf), "承知して出撃！（%s / %s）[A]",
-						CauldronMultLabel(pkt->cauldronLevel), CauldronTierSummary(pkt->cauldronLevel));
+						CauldronMultLabel(pkt->cauldronLevel), CauldronTierSummaryForCup(cupIdx, pkt->cauldronLevel));
 				} else {
 					snprintf(ctaBuf, sizeof(ctaBuf), "7連戦に挑戦！（%s / %s）",
-						CauldronMultLabel(pkt->cauldronLevel), CauldronTierSummary(pkt->cauldronLevel));
+						CauldronMultLabel(pkt->cauldronLevel), CauldronTierSummaryForCup(cupIdx, pkt->cauldronLevel));
 				}
 				DrawRoundedRectFill(&painter, 22, ctaY, 326, 58, 6, bg);
 				DrawRoundedRectBorder(&painter, 22, ctaY, 326, 58, 6, bd, (sel || confirmPending) ? 2 : 1);
@@ -15172,7 +15243,7 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 						: "悪魔の釜（本気度%・相手ランク目安）");
 				snprintf(valBuf, sizeof(valBuf), "< %s %s (上限%s) >",
 					CauldronMultLabel(pkt->cauldronLevel),
-					CauldronTierSummary(pkt->cauldronLevel),
+					CauldronTierSummaryForCup(cupIdx, pkt->cauldronLevel),
 					CauldronMultLabel(pkt->cauldronMaxUnlocked));
 			}
 			DrawLabel(&painter, 7, cauldronHot ? 0xFFB01C32u : 0xFF64748Bu, label, 34, ry + 13, mALIGN_LEFT | mALIGN_VCENTER);
@@ -17776,11 +17847,11 @@ static void DrawBattleUiOverlayToImage(struct GBAPoketopiaExt* ext, struct mImag
 		}
 		if (pkt->battleBannerFlags & POKE_BATTLE_BANNER_CAULDRON) {
 			if (rulePart) {
-				snprintf(phaseCBuf, sizeof(phaseCBuf), "%s ｜ 悪魔の釜 %s (%s)",
-					rulePart, CauldronMultLabel(pkt->cauldronLevel), CauldronTierSummary(pkt->cauldronLevel));
+				snprintf(phaseCBuf, sizeof(phaseCBuf), "%s ｜ 悪魔の釜 %s",
+					rulePart, CauldronMultLabel(pkt->cauldronLevel));
 			} else {
-				snprintf(phaseCBuf, sizeof(phaseCBuf), "【悪魔の釜 %s / %s】途中撤退なら倍率込み保持",
-					CauldronMultLabel(pkt->cauldronLevel), CauldronTierSummary(pkt->cauldronLevel));
+				snprintf(phaseCBuf, sizeof(phaseCBuf), "【悪魔の釜 %s】途中撤退なら倍率込み保持",
+					CauldronMultLabel(pkt->cauldronLevel));
 				tipBd = 0xFFE62845u;
 			}
 		} else if (rulePart) {
@@ -23756,6 +23827,9 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 14: /* BATTLE_BAG */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（通常モード）" : "OFF（対戦特化）");
 		return;
+	case 16: /* SHIFT_ASSIST */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（いれかえ）" : "OFF（かちぬき）");
+		return;
 	case 17: /* SURRENDER_MODE */
 		snprintf(out, outSize, "%s", (choice < 3u) ? sSurr[choice] : sSurr[0]);
 		return;
@@ -23856,7 +23930,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"スカウト無料化（0円）",
 		"技編集の無料化（0BP）",
 		"ステータス編集の無料化（0BP）",
-		"BP道具パック無料化（0BP）",
+		"BP道具無料化（0BP）",
 		"チャンピオンズモード",
 		"バランス調整：種族値・タイプ",
 		"バランス調整：特性",
@@ -23891,7 +23965,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"ONにするとガチャ・指名スカウトの費用がすべて0円になります。",
 		"ONにすると技編集画面（HPT4）での技習得・編集の消費BPがすべて0になります。",
 		"ONにするとステータス編集画面（HPT3）での性格・特性・能力・テラス変更の消費BPが0になります。",
-		"ONにするとコロシアムBP交換所の道具パック交換が0BPになります。",
+		"ONにするとコロシアムBP交換所の対戦道具の個別購入が0BPになります。",
 		"技PPを4段階（8/12/16/20・PPアップなし）に固定し、チャンピオンズ準拠の威力・命中・追加効果を適用します（既定ON）。",
 		"ポケモンの種族値・タイプの独自バランス調整を有効にします（既定は原作準拠のOFF）。",
 		"ポケモンの通常・隠れ特性の独自バランス調整を有効にします（既定は原作準拠のOFF）。",
@@ -23901,27 +23975,29 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"通常特性に加えて全種族へ第2特性（パッシブ特性）を有効化します。OFF時は完全バニラ挙動になります。",
 		"ONにするとパッシブEXPに関わらず全種族のパッシブを即解放します。OFFは対戦勝利で種族ごとに解放します。",
 		"選択60秒（超過で先頭技・味方除外ランダム対象自動選択）・総合15分（切れで降参敗北）。既定ON。",
-		"コロシアム参加前・7戦終了後・育成確定・スカウト完了時に自動でレポートを書きこみます（既定ON・OFF時は参加前に確認）。",
+		"コロシアム参加前・終了後、育成・スカウト完了後にホームへ戻ったタイミングで自動レポートを書きこみます（既定ON）。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
 	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
 	DrawLabelBold(ext, &painter, 11, 0xFFFFFFFFu, "オプション設定", 16, 21, mALIGN_LEFT | mALIGN_VCENTER);
 
-	/* 3 Category Tabs (ALL / GAME / CUSTOM) */
-	static const char* const sCatTabs[3] = { "すべて", "ゲーム設定", "ポケトピア設定" };
-	static const int sTabW[3] = { 76, 102, 124 };
-	int tx = 176;
-	for (unsigned t = 0; t < 3u; ++t) {
+	/* 5 Category Tabs (GAME / UI / RULE / BOOST / ALL) */
+	static const char* const sCatTabs[5] = { "ゲーム", "プレイ・UI", "ルール", "ブースト", "すべて" };
+	static const int sTabW[5] = { 62, 82, 62, 74, 58 };
+	int tx = 142;
+	for (unsigned t = 0; t < 5u; ++t) {
 		bool sel = (pkt->category == t);
-		DrawRoundedRectFill(&painter, tx, 8, sTabW[t], 26, 4, sel ? 0xFFF6C038u : 0xFF232B3Au);
-		DrawRoundedRectBorder(&painter, tx, 8, sTabW[t], 26, 4, sel ? 0xFFC57B00u : 0xFF475569u, 1);
+		uint32_t selBg = (t == 3u) ? 0xFFF59E0Bu : 0xFFF6C038u;
+		uint32_t idleBd = (t == 3u) ? 0xFFD97706u : 0xFF475569u;
+		DrawRoundedRectFill(&painter, tx, 8, sTabW[t], 26, 4, sel ? selBg : 0xFF232B3Au);
+		DrawRoundedRectBorder(&painter, tx, 8, sTabW[t], 26, 4, sel ? 0xFFC57B00u : idleBd, 1);
 		if (sel) {
-			DrawLabelBold(ext, &painter, 8, 0xFF161A22u, sCatTabs[t], tx + sTabW[t] / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, sTabW[t] - 6, 0xFF161A22u, sCatTabs[t], tx + sTabW[t] / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 		} else {
-			DrawLabel(&painter, 8, 0xFFE2E8F0u, sCatTabs[t], tx + sTabW[t] / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelFit(&painter, 8, 6, sTabW[t] - 6, (t == 3u) ? 0xFFFDE68Au : 0xFFE2E8F0u, sCatTabs[t], tx + sTabW[t] / 2, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
-		tx += sTabW[t] + 6;
+		tx += sTabW[t] + 5;
 	}
 
 	if (pkt->flags & POKE_OPTION_FLAG_DIRTY) {
@@ -23968,10 +24044,19 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		}
 
 		/* Category tag pill */
-		const char* catLabel = isClose ? "完了" : ((entryCat == 1u) ? "ゲーム" : "ポケトピア");
-		uint32_t catBg = isClose ? 0xFF1E9E76u : ((entryCat == 1u) ? 0xFF2563EBu : 0xFF7C3AEDu);
+		const char* catLabel = "完了";
+		uint32_t catBg = 0xFF1E9E76u;
+		if (!isClose) {
+			switch (entryCat) {
+			case 0u: catLabel = "ゲーム";    catBg = 0xFF2563EBu; break;
+			case 1u: catLabel = "プレイ・UI"; catBg = 0xFF0284C7u; break;
+			case 2u: catLabel = "ルール";    catBg = 0xFF7C3AEDu; break;
+			case 3u: catLabel = "ブースト";  catBg = 0xFFD97706u; break;
+			default: catLabel = "設定";      catBg = 0xFF475569u; break;
+			}
+		}
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
-		DrawLabelBold(ext, &painter, 7, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 7, 5, 62, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
 		const char* name = (optId < 33u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
@@ -27886,6 +27971,130 @@ static uint32_t ItemUiCategoryColor(uint8_t cat) {
 	return (cat < 6u) ? sColors[cat] : 0xFF2B7A5Fu;
 }
 
+static const char* ItemUiSubGroupLabel(uint8_t subGroup) {
+	static const char* const sLabels[22] = {
+		"",           /* 0: NONE */
+		"定番・汎用",  /* 1: CORE_STAPLE */
+		"こだわり",    /* 2: CHOICE */
+		"防御・回復",  /* 3: DEFENSE_GUARD */
+		"交代・妨害",  /* 4: SWITCH_DISRUPT */
+		"能力・ハーブ",/* 5: STAT_TRIGGER */
+		"技補正",      /* 6: MOVE_MOD */
+		"天候・場",    /* 7: FIELD_WEATHER */
+		"タイプ強化",  /* 8: TYPE_BOOST */
+		"ジュエル",    /* 9: GEM */
+		"種族専用",    /* 10: SPECIES_SIG */
+		"メモリ",      /* 11: MEMORY */
+		"カセット",    /* 12: DRIVE */
+		"HP・PP回復",  /* 13: BERRY_HEAL */
+		"状態異常",    /* 14: BERRY_STATUS */
+		"半減きのみ",  /* 15: BERRY_RESIST */
+		"ピンチ・反撃",/* 16: BERRY_PINCH */
+		"メガ石",      /* 17: MEGA */
+		"汎用Z",       /* 18: Z_GENERIC */
+		"専用Z",       /* 19: Z_SIGNATURE */
+		"伝説専用",    /* 20: LEGEND_SIG */
+		"プレート",    /* 21: PLATE */
+	};
+	return (subGroup < 22u) ? sLabels[subGroup] : "";
+}
+
+static uint32_t ItemUiSubGroupColor(uint8_t subGroup) {
+	static const uint32_t sColors[22] = {
+		0xFF64748Bu, /* 0: NONE */
+		0xFF0F766Eu, /* 1: CORE_STAPLE */
+		0xFFDC2626u, /* 2: CHOICE */
+		0xFF2563EBu, /* 3: DEFENSE_GUARD */
+		0xFF7C3AEDu, /* 4: SWITCH_DISRUPT */
+		0xFFD97706u, /* 5: STAT_TRIGGER */
+		0xFF0284C7u, /* 6: MOVE_MOD */
+		0xFF0D9488u, /* 7: FIELD_WEATHER */
+		0xFFEA580Cu, /* 8: TYPE_BOOST */
+		0xFFDB2777u, /* 9: GEM */
+		0xFF4F46E5u, /* 10: SPECIES_SIG */
+		0xFF475569u, /* 11: MEMORY */
+		0xFF334155u, /* 12: DRIVE */
+		0xFF16A34Au, /* 13: BERRY_HEAL */
+		0xFF0284C7u, /* 14: BERRY_STATUS */
+		0xFF0F766Eu, /* 15: BERRY_RESIST */
+		0xFFD97706u, /* 16: BERRY_PINCH */
+		0xFF7C3AEDu, /* 17: MEGA */
+		0xFFD97706u, /* 18: Z_GENERIC */
+		0xFFB45309u, /* 19: Z_SIGNATURE */
+		0xFFBE123Cu, /* 20: LEGEND_SIG */
+		0xFF9F1239u, /* 21: PLATE */
+	};
+	return (subGroup < 22u) ? sColors[subGroup] : 0xFF475569u;
+}
+
+static const char* ItemUiSortLabel(uint8_t sortMode, bool full) {
+	static const char* const sShort[3] = { "分類順", "ID順", "ランク順" };
+	static const char* const sFull[3] = { "分類順（効果別）", "ID順（道具番号）", "ランク順（強い順）" };
+	uint8_t idx = (sortMode < 3u) ? sortMode : 0u;
+	return full ? sFull[idx] : sShort[idx];
+}
+
+/*
+ * Draws the centered [Y] Unified Filter & Sort modal over the HPTM screen
+ * (matching HPTD ergonomics: Filter / Sort / Reset / Apply & Close).
+ */
+static void DrawItemUiSortFilterModal(
+	struct GBAPoketopiaExt* ext,
+	struct mPainter* painter,
+	const struct PoketopiaItemUiPacket* pkt) {
+	static const char* const sShopFilters[4] = { "すべて", "購入可能のみ", "未所持のみ", "所持済みのみ" };
+	static const char* const sEquipFilters[3] = { "所持済みのみ", "購入可能を含む", "すべて表示" };
+	bool isShop = (pkt->mode == POKE_ITEM_UI_MODE_SHOP);
+	const char* fltVal = isShop
+		? sShopFilters[(pkt->filterMode < 4u) ? pkt->filterMode : 0u]
+		: sEquipFilters[(pkt->filterMode < 3u) ? pkt->filterMode : 0u];
+
+	DrawBox(painter, 0, 42, POKE_EXT_WIDTH, 412, 0xA80C1018u, 0, 0);
+	int dx = 136, dy = 88, dw = 448, dh = 288;
+	DrawRoundedRectFill(painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, dx, dy, dw, dh, 8, 0xFFF6C038u, 2);
+	DrawBox(painter, dx + 2, dy + 2, dw - 4, 38, 0xFF161A22u, 0, 0);
+	DrawBox(painter, dx + 2, dy + 38, dw - 4, 2, 0xFF1E9E76u, 0, 0);
+	DrawLabelBold(ext, painter, 10, 0xFFFFFFFFu, "絞り込み・並び替え設定", dx + dw / 2, dy + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	for (unsigned r = 0u; r < 4u; ++r) {
+		int ry = dy + 50 + (int) r * 49;
+		bool sel = (pkt->sortFilterCursor == r);
+		DrawRoundedRectFill(painter, dx + 18, ry, dw - 36, 41, 5, sel ? 0xFFFFF7EEu : 0xFFFFFFFFu);
+		DrawRoundedRectBorder(painter, dx + 18, ry, dw - 36, 41, 5, sel ? 0xFFF06824u : 0xFFCBD5E1u, sel ? 2 : 1);
+		if (sel) {
+			DrawBox(painter, dx + 18, ry + 2, 4, 37, 0xFFF06824u, 0, 0);
+		}
+
+		if (r == 0u) {
+			char vBuf[48];
+			snprintf(vBuf, sizeof(vBuf), "◀  %s  ▶", fltVal);
+			DrawLabelBold(ext, painter, 9, 0xFF334155u, "絞り込み", dx + 32, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(painter, dx + 186, ry + 7, 232, 27, 4, sel ? 0xFF161A22u : 0xFFEEF3F8u);
+			DrawRoundedRectBorder(painter, dx + 186, ry + 7, 232, 27, 4, sel ? 0xFFF6C038u : 0xFFCBD5E1u, 1);
+			DrawLabelBoldFit(ext, painter, 8, 6, 218, sel ? 0xFFFFE57Au : 0xFF161A22u, vBuf, dx + 302, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else if (r == 1u) {
+			char sBuf[48];
+			snprintf(sBuf, sizeof(sBuf), "◀  %s  ▶", ItemUiSortLabel(pkt->sortMode, true));
+			DrawLabelBold(ext, painter, 9, 0xFF334155u, "並び順", dx + 32, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(painter, dx + 186, ry + 7, 232, 27, 4, sel ? 0xFF161A22u : 0xFFEEF3F8u);
+			DrawRoundedRectBorder(painter, dx + 186, ry + 7, 232, 27, 4, sel ? 0xFFF6C038u : 0xFFCBD5E1u, 1);
+			DrawLabelBoldFit(ext, painter, 8, 6, 218, sel ? 0xFFFFE57Au : 0xFF161A22u, sBuf, dx + 302, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else if (r == 2u) {
+			DrawLabelBold(ext, painter, 9, sel ? 0xFFE62845u : 0xFF475569u,
+				"初期設定に戻す（[A]でリセット）", dx + dw / 2, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			DrawRoundedRectFill(painter, dx + 104, ry + 6, 240, 29, 5, sel ? 0xFF1E9E76u : 0xFFE2E8F0u);
+			DrawLabelBold(ext, painter, 9, sel ? 0xFFFFFFFFu : 0xFF334155u,
+				"決定して閉じる", dx + dw / 2, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+	}
+
+	DrawBox(painter, dx + 2, dy + dh - 28, dw - 4, 26, 0xFF222834u, 0, 0);
+	DrawUiChipGuide(painter, "[▲/▼]項目  [◀/▶]切替  [A]決定  [B/Y]閉じる",
+		dx + 10, dy + dh - 15, dx + dw - 10, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+}
+
 /*
  * Draws the centered [X] Full Item Detail modal over the HPTM screen.
  * Displays the complete Japanese battle effect, Balance Mode diff (when active),
@@ -27896,6 +28105,7 @@ static void DrawItemUiDetailModal(
 	struct mPainter* painter,
 	const struct PoketopiaItemUiPacket* pkt,
 	const struct PoketopiaItemUiRow* row,
+	uint8_t subGroup,
 	const struct PoketopiaAssetStore* store,
 	const struct PoketopiaNameTable* itTable) {
 	DrawBox(painter, 0, 0, POKE_EXT_WIDTH, POKE_EXT_HEIGHT, 0xC80C1018u, 0, 0);
@@ -27941,6 +28151,11 @@ static void DrawItemUiDetailModal(
 		DrawRoundedRectFill(painter, bx, 132, 66, 18, 4, ItemUiCategoryColor(row->category));
 		DrawLabelBoldFit(ext, painter, 7, 5, 60, 0xFFFFFFFFu, ItemUiCategoryLabel(row->category), bx + 33, 141, mALIGN_HCENTER | mALIGN_VCENTER);
 		bx += 72;
+		if (!isNonItem && subGroup > 0u && ItemUiSubGroupLabel(subGroup)[0] != '\0') {
+			DrawRoundedRectFill(painter, bx, 132, 74, 18, 4, ItemUiSubGroupColor(subGroup));
+			DrawLabelBoldFit(ext, painter, 7, 5, 68, 0xFFFFFFFFu, ItemUiSubGroupLabel(subGroup), bx + 37, 141, mALIGN_HCENTER | mALIGN_VCENTER);
+			bx += 80;
+		}
 		if (!isNonItem && row->rankTier > 0u) {
 			char rkBuf[16];
 			snprintf(rkBuf, sizeof(rkBuf), "ランク %s", ItemUiRankLabel(row->rankTier));
@@ -28268,17 +28483,17 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 			isShop ? sShopTabs[c] : sEquipTabs[c], tx + 42, 59, mALIGN_HCENTER | mALIGN_VCENTER);
 	}
 
-	/* Filter chip on right (x=544..708) */
-	static const char* const sShopFilters[4] = { "すべて", "購入可能", "未所持", "所持済み" };
-	static const char* const sEquipFilters[3] = { "所持済み", "購入可含む", "全表示" };
+	/* Combined Filter & Sort chip on right (x=544..708) */
+	static const char* const sShopFiltersShort[4] = { "全表示", "購入可", "未所持", "所持済" };
+	static const char* const sEquipFiltersShort[3] = { "所持済", "購入可", "全表示" };
 	const char* fltLabel = isShop
-		? sShopFilters[(pkt->filterMode < 4u) ? pkt->filterMode : 0u]
-		: sEquipFilters[(pkt->filterMode < 3u) ? pkt->filterMode : 0u];
-	char fltChip[40];
-	snprintf(fltChip, sizeof(fltChip), "[Y] 絞込: %s", fltLabel);
+		? sShopFiltersShort[(pkt->filterMode < 4u) ? pkt->filterMode : 0u]
+		: sEquipFiltersShort[(pkt->filterMode < 3u) ? pkt->filterMode : 0u];
+	char fltChip[48];
+	snprintf(fltChip, sizeof(fltChip), "[Y]%s・%s", fltLabel, ItemUiSortLabel(pkt->sortMode, false));
 	DrawRoundedRectFill(&painter, 544, 46, 164, 26, 4, 0xFF1B2230u);
 	DrawRoundedRectBorder(&painter, 544, 46, 164, 26, 4, 0xFF38BDF8u, 1);
-	DrawUiChipGuide(&painter, fltChip, 548, 59, 704, 0xFFE0F2FEu, 7, mALIGN_HCENTER, NULL, NULL);
+	DrawUiChipGuide(&painter, fltChip, 547, 59, 705, 0xFFE0F2FEu, 7, mALIGN_HCENTER, NULL, NULL);
 
 	/* 4. Left List Pane (x=12..442, y=78..414, 9 rows) */
 	DrawBox(&painter, 12, 78, 430, 336, 0xFFF8FAFCu, 0xFF2A3346u, 2);
@@ -28290,10 +28505,11 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 
 	if (pkt->rowCount == 0u) {
 		DrawLabelBold(ext, &painter, 9, 0xFF64748Bu, "条件に一致する道具がありません", 227, 232, mALIGN_HCENTER | mALIGN_VCENTER);
-		DrawLabel(&painter, 7, 0xFF64748Bu, "[Y]で絞込条件を切替 / [L/R]で分類を変更", 227, 256, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabel(&painter, 7, 0xFF64748Bu, "[Y]で絞込・並替を変更 / [L/R]で分類を変更", 227, 256, mALIGN_HCENTER | mALIGN_VCENTER);
 	} else {
 		for (unsigned r = 0u; r < pkt->rowCount; ++r) {
 			const struct PoketopiaItemUiRow* row = &pkt->rows[r];
+			uint8_t rowSub = pkt->rowSubGroups[r];
 			int ry = 85 + (int) r * 36;
 			bool sel = (r == focusedVis);
 			bool isNone = (row->flags & POKE_ITEM_ROW_FLAG_NONE) != 0u;
@@ -28316,8 +28532,9 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 			/* Icon or Non-Item Category Badge */
 			char nameBuf[48];
 			const char* rowName = "なし（もちものを外す）";
+			bool hasSubPill = (!isNone && !isNonItem && rowSub > 0u && ItemUiSubGroupLabel(rowSub)[0] != '\0');
 			int nameX = 50;
-			int nameMaxW = 244;
+			int nameMaxW = hasSubPill ? 186 : 244;
 			if (isNone) {
 				DrawRoundedRectFill(&painter, 24, ry + 6, 20, 20, 10, 0xFFE2E8F0u);
 				DrawLabelBold(ext, &painter, 8, 0xFF64748Bu, "−", 34, ry + 16, mALIGN_HCENTER | mALIGN_VCENTER);
@@ -28337,6 +28554,14 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 
 			uint32_t nameCol = (!isNone && !isUnlocked) ? 0xFF64748Bu : 0xFF161A22u;
 			DrawLabelBoldFit(ext, &painter, 8, 6, nameMaxW, nameCol, rowName, nameX, ry + 16, mALIGN_LEFT | mALIGN_VCENTER);
+
+			/* Effect sub-group pill for competitive battle items (x=240..298, w=58) */
+			if (hasSubPill) {
+				DrawRoundedRectFill(&painter, 240, ry + 7, 58, 19, 4,
+					isUnlocked ? ItemUiSubGroupColor(rowSub) : 0xFF94A3B8u);
+				DrawLabelBoldFit(ext, &painter, 6, 5, 52, 0xFFFFFFFFu,
+					ItemUiSubGroupLabel(rowSub), 269, ry + 16, mALIGN_HCENTER | mALIGN_VCENTER);
+			}
 
 			/* Rank tier pill for competitive battle items */
 			if (!isNone && !isNonItem && row->rankTier > 0u) {
@@ -28431,25 +28656,31 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 		int dnw = 700 - dnx;
 		DrawLabelBoldFit(ext, &painter, 10, 7, dnw, 0xFF161A22u, detName, dnx, 122, mALIGN_LEFT | mALIGN_VCENTER);
 
-		/* Sub-badges: Category + Rank + Balance Modified */
+		/* Sub-badges: Category + Effect Sub-Group + Rank + Balance Modified */
 		struct PoketopiaItemDetailResolved itemDet;
 		bool hasDet = (!isNone && !isNonItem)
 			&& ResolveItemDetailWithMode(store, selRow->itemOrShopId, pkt->balanceModeMask, &itemDet);
 		if (!isNone) {
+			uint8_t selSub = pkt->rowSubGroups[focusedVis];
 			int sbx = dnx;
-			DrawRoundedRectFill(&painter, sbx, 136, 56, 16, 3, ItemUiCategoryColor(selRow->category));
-			DrawLabelBoldFit(ext, &painter, 6, 5, 50, 0xFFFFFFFFu, ItemUiCategoryLabel(selRow->category), sbx + 28, 144, mALIGN_HCENTER | mALIGN_VCENTER);
-			sbx += 60;
+			DrawRoundedRectFill(&painter, sbx, 136, 46, 16, 3, ItemUiCategoryColor(selRow->category));
+			DrawLabelBoldFit(ext, &painter, 6, 5, 42, 0xFFFFFFFFu, ItemUiCategoryLabel(selRow->category), sbx + 23, 144, mALIGN_HCENTER | mALIGN_VCENTER);
+			sbx += 49;
+			if (!isNonItem && selSub > 0u && ItemUiSubGroupLabel(selSub)[0] != '\0') {
+				DrawRoundedRectFill(&painter, sbx, 136, 52, 16, 3, ItemUiSubGroupColor(selSub));
+				DrawLabelBoldFit(ext, &painter, 6, 5, 48, 0xFFFFFFFFu, ItemUiSubGroupLabel(selSub), sbx + 26, 144, mALIGN_HCENTER | mALIGN_VCENTER);
+				sbx += 55;
+			}
 			if (!isNonItem && selRow->rankTier > 0u) {
 				char rkPill[16];
 				snprintf(rkPill, sizeof(rkPill), "帯:%s", ItemUiRankLabel(selRow->rankTier));
-				DrawRoundedRectFill(&painter, sbx, 136, 40, 16, 3, ItemUiRankColor(selRow->rankTier));
-				DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, rkPill, sbx + 20, 144, mALIGN_HCENTER | mALIGN_VCENTER);
-				sbx += 44;
+				DrawRoundedRectFill(&painter, sbx, 136, 34, 16, 3, ItemUiRankColor(selRow->rankTier));
+				DrawLabelBoldFit(ext, &painter, 6, 5, 30, 0xFFFFFFFFu, rkPill, sbx + 17, 144, mALIGN_HCENTER | mALIGN_VCENTER);
+				sbx += 37;
 			}
 			if (hasDet && itemDet.balanceModified) {
-				DrawRoundedRectFill(&painter, sbx, 136, 62, 16, 3, 0xFF0284C7u);
-				DrawLabelBold(ext, &painter, 6, 0xFFFFFFFFu, "バランス調整", sbx + 31, 144, mALIGN_HCENTER | mALIGN_VCENTER);
+				DrawRoundedRectFill(&painter, sbx, 136, 54, 16, 3, 0xFF0284C7u);
+				DrawLabelBoldFit(ext, &painter, 6, 5, 50, 0xFFFFFFFFu, "調整あり", sbx + 27, 144, mALIGN_HCENTER | mALIGN_VCENTER);
 			}
 		}
 
@@ -28595,14 +28826,14 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 	const char* footerText;
 	if (isShop) {
 		if ((pkt->uiFlags & POKE_ITEM_UI_FLAG_RETURN_TO_PICKER) != 0u) {
-			footerText = "[L/R]分類 [上下]選択 [ZL/ZR]頁 [A]購入 [X]詳細 [Y]絞込 [B]一覧へ";
+			footerText = "[L/R]分類 [上下]選択 [ZL/ZR]頁 [A]購入 [X]詳細 [Y]絞込/並替 [B]一覧";
 		} else {
-			footerText = "[L/R]分類 [上下]選択 [ZL/ZR]頁 [A]購入 [X]詳細 [Y]絞込 [B]戻る";
+			footerText = "[L/R]分類 [上下]選択 [ZL/ZR]頁 [A]購入 [X]詳細 [Y]絞込/並替 [B]戻る";
 		}
 	} else if (isEquip) {
-		footerText = "[L/R]分類 [上下]選択 [A]装備/購入 [X]詳細 [Y]絞込 [ZL]能力 [ZR]技 [START]図鑑 [B]戻";
+		footerText = "[L/R]分類 [上下]選択 [A]装備/購入 [X]詳細 [Y]絞込/並替 [ZL]能力 [ZR]技 [B]戻";
 	} else {
-		footerText = "[L/R]分類 [上下]選択 [A]装備/購入 [X]詳細 [Y]絞込 [B]チームへ";
+		footerText = "[L/R]分類 [上下]選択 [A]装備/購入 [X]詳細 [Y]絞込/並替 [B]チームへ";
 	}
 	DrawStadiumFooterGuide(&painter, footerText);
 
@@ -28610,7 +28841,9 @@ static void RenderItemUiOverlay(struct GBAPoketopiaExt* ext) {
 	if ((pkt->uiFlags & POKE_ITEM_UI_FLAG_CONFIRM_OPEN) != 0u) {
 		DrawItemUiConfirmModal(ext, &painter, pkt, store, itTable);
 	} else if ((pkt->uiFlags & POKE_ITEM_UI_FLAG_DETAIL_OPEN) != 0u && pkt->rowCount > 0u) {
-		DrawItemUiDetailModal(ext, &painter, pkt, &pkt->rows[focusedVis], store, itTable);
+		DrawItemUiDetailModal(ext, &painter, pkt, &pkt->rows[focusedVis], pkt->rowSubGroups[focusedVis], store, itTable);
+	} else if (pkt->sortFilterOpen != 0u) {
+		DrawItemUiSortFilterModal(ext, &painter, pkt);
 	}
 	(void) isTeamOvr;
 }

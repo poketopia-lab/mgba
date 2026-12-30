@@ -629,8 +629,8 @@ static bool EnforceModeOptions(struct mCore* core, struct GBAPoketopiaExt* ext, 
 		return false;
 	}
 
-	/* Ensure category == ALL (0) so every required entry ID is visible. */
-	for (uint32_t i = 0u; i < 8u && ext->optionPacket.category != 0u; ++i) {
+	/* Ensure category == ALL (4) so every required entry ID is visible. */
+	for (uint32_t i = 0u; i < 8u && ext->optionPacket.category != 4u; ++i) {
 		TapKey(core, KEY_MASK(GBA_KEY_R));
 	}
 

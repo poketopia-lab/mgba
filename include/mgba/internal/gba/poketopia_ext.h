@@ -828,6 +828,7 @@ enum PoketopiaColosseumLobbyModal {
 	POKE_COLOSSEUM_MODAL_SAVE_ERROR         = 4,
 	POKE_COLOSSEUM_MODAL_AUTOSAVE_WRITING   = 5,
 	POKE_COLOSSEUM_MODAL_NG_RETURN_TRAINING = 6,
+	POKE_COLOSSEUM_MODAL_ZERO_INTENSITY     = 7,
 };
 
 /* Lobby audit capability/meta bits (mirrors ROM CUSTOM_MGBA_COLOSSEUM_LFLAG_*). */
@@ -2815,13 +2816,18 @@ struct PoketopiaItemUiPacket {
 	struct PoketopiaItemUiRow rows[POKE_ITEM_UI_VISIBLE_ROWS];
 	uint8_t statusUtf8[96];
 	uint8_t targetNickUtf8[24];
-	uint8_t reserved[224];
+	uint8_t sortMode;
+	uint8_t sortFilterOpen;
+	uint8_t sortFilterCursor;
+	uint8_t rowSubGroups[POKE_ITEM_UI_VISIBLE_ROWS];
+	uint8_t reserved[212];
 };
 
 static_assert(sizeof(struct PoketopiaItemUiRow) == 8, "PoketopiaItemUiRow ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaItemUiPacket) == 464, "PoketopiaItemUiPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaItemUiPacket, rows) == 0x030, "HPTM rows offset must match ROM (0x030)");
 static_assert(offsetof(struct PoketopiaItemUiPacket, statusUtf8) == 0x078, "HPTM statusUtf8 offset must match ROM (0x078)");
+static_assert(offsetof(struct PoketopiaItemUiPacket, sortMode) == 0x0F0, "HPTM sortMode offset must match ROM (0x0F0)");
 
 /*
  * Lightweight live telemetry aggregated from HPTL (0x0016) RPC traffic for
