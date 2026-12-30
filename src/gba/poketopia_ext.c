@@ -5568,6 +5568,9 @@ struct PoketopiaAiBattleJobState {
 	uint8_t outSearchDepth;
 	uint8_t outFallbackUsed;
 	uint8_t outResultReserved[20];
+	uint16_t oppActiveSpecies[2];
+	uint16_t oppActivePredAbility[2];
+	uint16_t oppActiveRevAbility[2];
 };
 
 /* Lock PoketopiaAiBattleDecideFromPacket byte decoder to PoketopiaAiBattlePacket wire ABI. */
@@ -6020,8 +6023,23 @@ static void ExecuteAiBattleThink(
 	memset(&pkt, 0, sizeof(pkt));
 	memcpy(pkt.payload.raw, thinkRaw, sizeof(pkt.payload.raw));
 
+	struct PoketopiaAiBattleThinkReq req;
+	if (!PoketopiaAiBattleBuildThinkReqFromPacket(bdb, sessSnap, &pkt, cancelRequested, &req)) {
+		outRes->outStatus = POKE_AIB_STATUS_ERR_INVALID;
+		outRes->outFallbackUsed = 1u;
+		return;
+	}
+	for (uint32_t f = 0u; f < 2u; ++f) {
+		uint8_t slot = req.baseState.activeIdx[1][f];
+		if (slot < POKE_AIB_MAX_PARTY) {
+			outRes->oppActiveSpecies[f] = req.baseState.party[1][slot].species;
+			outRes->oppActivePredAbility[f] = req.baseState.party[1][slot].ability;
+			outRes->oppActiveRevAbility[f] = sessSnap->opp[slot].revealedAbility;
+		}
+	}
+
 	struct PoketopiaAiBattleThinkResult sr;
-	bool ok = PoketopiaAiBattleDecideFromPacket(bdb, sessSnap, &pkt, cancelRequested, &sr);
+	bool ok = PoketopiaAiBattleDecide(bdb, sessSnap, &req, &sr);
 	if (!ok || !sr.ok) {
 		outRes->outStatus = POKE_AIB_STATUS_ERR_INVALID;
 		outRes->outFallbackUsed = 1u;
@@ -6276,12 +6294,15 @@ static void PlayLogAiBattleThink(
 		|| res->outFallbackUsed != 0u);
 	fprintf(f,
 		"{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"ai_battle_think\","
-		"\"status\":%u,\"mode\":\"%s\",\"format\":\"%s\",\"turn\":%u,\"prompt\":%u,"
+		"\"source\":\"%s\",\"status\":%u,\"mode\":\"%s\",\"format\":\"%s\",\"turn\":%u,\"prompt\":%u,"
 		"\"policy\":%u,\"budgetMs\":%u,\"elapsedMs\":%u,\"nodes\":%u,\"depth\":%u,"
-		"\"fallback\":%u,\"score\":%d,\"act0\":%u,\"mv0\":%u,\"act1\":%u,\"mv1\":%u}\n",
+		"\"fallback\":%u,\"score\":%d,\"act0\":%u,\"mv0\":%u,\"act1\":%u,\"mv1\":%u,"
+		"\"opp0Sp\":%u,\"opp0PredAb\":%u,\"opp0RevAb\":%u,"
+		"\"opp1Sp\":%u,\"opp1PredAb\":%u,\"opp1RevAb\":%u}\n",
 		ts,
 		(unsigned) PlayLogFrame(gba),
 		warn ? "warn" : "info",
+		res->outFallbackUsed ? "rom_fallback" : "hptl",
 		(unsigned) res->outStatus,
 		res->ranAsync ? "async" : "sync",
 		res->format ? "doubles" : "singles",
@@ -6297,7 +6318,13 @@ static void PlayLogAiBattleThink(
 		(unsigned) res->outDecisions[0].actionType,
 		(unsigned) res->outDecisions[0].moveSlot,
 		(unsigned) res->outDecisions[1].actionType,
-		(unsigned) res->outDecisions[1].moveSlot);
+		(unsigned) res->outDecisions[1].moveSlot,
+		(unsigned) res->oppActiveSpecies[0],
+		(unsigned) res->oppActivePredAbility[0],
+		(unsigned) res->oppActiveRevAbility[0],
+		(unsigned) res->oppActiveSpecies[1],
+		(unsigned) res->oppActivePredAbility[1],
+		(unsigned) res->oppActiveRevAbility[1]);
 	fflush(f);
 }
 

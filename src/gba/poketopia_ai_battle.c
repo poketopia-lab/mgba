@@ -1014,6 +1014,8 @@ static void MatchSimAbilitySymbol(struct PoketopiaAiSimAbilityIds* ids, const ch
 	else if (strcmp(sym, "ABILITY_MOTOR_DRIVE") == 0) ids->motorDrive = id;
 	else if (strcmp(sym, "ABILITY_SAP_SIPPER") == 0) ids->sapSipper = id;
 	else if (strcmp(sym, "ABILITY_EARTH_EATER") == 0) ids->earthEater = id;
+	else if (strcmp(sym, "ABILITY_STALWART") == 0) ids->stalwart = id;
+	else if (strcmp(sym, "ABILITY_PROPELLER_TAIL") == 0) ids->propellerTail = id;
 	else if (strcmp(sym, "ABILITY_WONDER_GUARD") == 0) ids->wonderGuard = id;
 	else if (strcmp(sym, "ABILITY_DISGUISE") == 0) ids->disguise = id;
 	else if (strcmp(sym, "ABILITY_SUPER_LUCK") == 0) ids->superLuck = id;
@@ -3372,9 +3374,11 @@ void PoketopiaAiBattleBuildDeterminizedSample(
 #define SIM_MOVE_LIGHT_OF_RUIN    617u
 #define SIM_MOVE_STRENGTH_SAP     631u
 #define SIM_MOVE_SOLAR_BLADE      632u
+#define SIM_MOVE_SPOTLIGHT        634u
 #define SIM_MOVE_INSTRUCT         652u
 #define SIM_MOVE_FLEUR_CANNON     659u
 #define SIM_MOVE_NATURES_MADNESS  671u
+#define SIM_MOVE_SNIPE_SHOT       691u
 #define SIM_MOVE_DRAGON_DARTS     697u
 #define SIM_MOVE_BREAKING_SWIPE   712u
 #define SIM_MOVE_SPIRIT_BREAK     717u
@@ -7860,10 +7864,18 @@ static void SimApplyMaxMoveSecondary(
 	}
 }
 
-static bool SimCheckProtectRoll(struct PoketopiaSimMon* mon, uint32_t* rng) {
+static bool SimCheckProtectRoll(struct PoketopiaSimMon* mon, uint32_t* rng, int8_t forcedOutcome2x) {
 	if (mon->protectStreak == 0u) {
 		mon->protectStreak = 1u;
 		return true;
+	}
+	if (mon->protectStreak == 1u && forcedOutcome2x != 0) {
+		if (forcedOutcome2x > 0) {
+			mon->protectStreak = 2u;
+			return true;
+		}
+		mon->protectStreak = 0u;
+		return false;
 	}
 	uint32_t denom = 1u;
 	for (uint8_t i = 0; i < mon->protectStreak && denom < 256u; ++i) {
@@ -7876,6 +7888,163 @@ static bool SimCheckProtectRoll(struct PoketopiaSimMon* mon, uint32_t* rng) {
 		mon->protectStreak = 0u;
 	}
 	return ok;
+}
+
+/*
+ * Applies defensive immunity absorption/stat-boost side effects when an active
+ * ability intercepts a matching type move (Lightning Rod / Storm Drain +1 SpA,
+ * Motor Drive +1 Spe, Sap Sipper +1 Atk, Volt/Water Absorb / Dry Skin / Earth
+ * Eater 1/4 baseMaxHp heal), honoring Mold Breaker and Ability Shield.
+ * Returns true when an immunity ability intercepted the move.
+ */
+static bool SimApplyImmunityAbilityEffect(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	const struct PoketopiaSimMon* atk,
+	struct PoketopiaSimMon* def,
+	uint8_t moveType) {
+	if (!bdb || !st || !def || def->fainted || moveType == SIM_T_NONE) {
+		return false;
+	}
+	const struct PoketopiaAiSimAbilityIds* sa = &bdb->simAbilities;
+	uint16_t defSlots[2];
+	uint8_t dn = SimGetActiveAbilitySlots(bdb, st, def, true, defSlots);
+	bool breaksMold = atk && !SimMonHasAbilityShield(st, def) && SimAttackerBreaksMold(bdb, st, atk);
+	for (uint8_t i = 0u; i < dn; ++i) {
+		uint16_t dab = defSlots[i];
+		if (breaksMold && SimIsMoldBreakable(bdb, dab)) {
+			continue;
+		}
+		if ((moveType == SIM_T_ELECTRIC && SimIsAbility(dab, sa->lightningRod))
+				|| (moveType == SIM_T_WATER && SimIsAbility(dab, sa->stormDrain))) {
+			SimApplyStatStageChange(bdb, st, def, 2u, 1, true);
+			return true;
+		}
+		if (moveType == SIM_T_ELECTRIC && SimIsAbility(dab, sa->motorDrive)) {
+			SimApplyStatStageChange(bdb, st, def, 4u, 1, true);
+			return true;
+		}
+		if (moveType == SIM_T_GRASS && SimIsAbility(dab, sa->sapSipper)) {
+			SimApplyStatStageChange(bdb, st, def, 0u, 1, true);
+			return true;
+		}
+		if ((moveType == SIM_T_ELECTRIC && SimIsAbility(dab, sa->voltAbsorb))
+				|| (moveType == SIM_T_WATER && (SimIsAbility(dab, sa->waterAbsorb) || SimIsAbility(dab, sa->drySkin)))
+				|| (moveType == SIM_T_GROUND && SimIsAbility(dab, sa->earthEater))) {
+			uint16_t heal = (uint16_t) (SimRefMaxHp(def) / 4u);
+			SimHealHp(def, heal ? heal : 1u);
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Returns true when `def` possesses an active, non-Mold-broken redirect ability
+ * (POKE_AI_AFLAG_REDIRECT_ABILITY: Lightning Rod for Electric, Storm Drain for Water).
+ */
+static bool SimMonHasRedirectAbilityForType(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	const struct PoketopiaSimMon* atk,
+	const struct PoketopiaSimMon* def,
+	uint8_t moveType) {
+	if (!bdb || !st || !def || def->fainted || def->commanderBoosted == 2u) {
+		return false;
+	}
+	if (moveType != SIM_T_ELECTRIC && moveType != SIM_T_WATER) {
+		return false;
+	}
+	uint16_t defSlots[2];
+	uint8_t dn = SimGetActiveAbilitySlots(bdb, st, def, true, defSlots);
+	bool breaksMold = atk && !SimMonHasAbilityShield(st, def) && SimAttackerBreaksMold(bdb, st, atk);
+	for (uint8_t i = 0u; i < dn; ++i) {
+		uint16_t dab = defSlots[i];
+		if (breaksMold && SimIsMoldBreakable(bdb, dab)) {
+			continue;
+		}
+		if ((SimGetAbilityFlags(bdb, dab) & POKE_AI_AFLAG_REDIRECT_ABILITY) != 0ULL
+				&& SimGetAbilityImmuneType(bdb, dab) == moveType) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/*
+ * Resolves Doubles single-target redirection for both damaging attacks and
+ * single-target status moves:
+ *   1. Honors Snipe Shot, Stalwart, and Propeller Tail bypasses.
+ *   2. Applies Follow Me / Rage Powder / Spotlight (redirectKind 1/2) on foes.
+ *   3. Applies Lightning Rod / Storm Drain (POKE_AI_AFLAG_REDIRECT_ABILITY) across
+ *      all other active field battlers (opponents and ally in Doubles).
+ * Returns true if the target (ts, tf) was redirected away from the original slot.
+ */
+static bool SimResolveDoublesSingleTarget(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t atkSide,
+	uint8_t atkFlank,
+	uint16_t moveId,
+	uint8_t moveType,
+	uint8_t* ioTargetSide,
+	uint8_t* ioTargetFlank) {
+	if (!bdb || !st || !ioTargetSide || !ioTargetFlank || st->format != POKE_AI_FORMAT_DOUBLES) {
+		return false;
+	}
+	const struct PoketopiaSimMon* atk = SimGetActiveMon(st, atkSide, atkFlank);
+	if (!atk) {
+		return false;
+	}
+	const struct PoketopiaAiSimAbilityIds* sa = &bdb->simAbilities;
+	if (moveId == SIM_MOVE_SNIPE_SHOT
+			|| SimMonHasAbility(bdb, st, atk, sa->stalwart, true)
+			|| SimMonHasAbility(bdb, st, atk, sa->propellerTail, true)) {
+		return false;
+	}
+	uint8_t origSide = *ioTargetSide;
+	uint8_t origFlank = *ioTargetFlank;
+	uint32_t atkItFlags = SimGetActiveItemFlags(bdb, st, atk);
+
+	/* 1. Follow Me / Rage Powder / Spotlight redirection on opposing side. */
+	if (origSide != atkSide && origSide < 2u) {
+		uint8_t altFlank = (uint8_t) (origFlank ^ 1u);
+		const struct PoketopiaSimMon* redir = SimGetActiveMon(st, origSide, altFlank);
+		if (redir && redir->commanderBoosted != 2u && redir->redirectKind != 0u) {
+			bool powderImmune = (redir->redirectKind == 2u) && (
+				SimMonHasType(atk, SIM_T_GRASS)
+				|| (atkItFlags & POKE_AI_IFLAG_SAFETY_GOGGLES) != 0u
+				|| SimMonHasAbilityFlag(bdb, st, atk, POKE_AI_AFLAG_POWDER_IMMUNE, true));
+			if (!powderImmune) {
+				*ioTargetFlank = altFlank;
+				return true;
+			}
+		}
+	}
+
+	/* 2. Lightning Rod (Electric) & Storm Drain (Water) across all other active battlers. */
+	if (moveType == SIM_T_ELECTRIC || moveType == SIM_T_WATER) {
+		const struct PoketopiaSimMon* curDef = SimGetActiveMon(st, origSide, origFlank);
+		if (curDef && SimMonHasRedirectAbilityForType(bdb, st, atk, curDef, moveType)) {
+			return false; /* Already targeting a redirect-ability holder. */
+		}
+		uint8_t sideOrder[2] = { (uint8_t) (atkSide ^ 1u), atkSide };
+		for (uint8_t si = 0u; si < 2u; ++si) {
+			uint8_t cs = sideOrder[si];
+			for (uint8_t cf = 0u; cf < POKE_SIM_MAX_FLANKS; ++cf) {
+				if (cs == atkSide && cf == atkFlank) {
+					continue;
+				}
+				const struct PoketopiaSimMon* cand = SimGetActiveMon(st, cs, cf);
+				if (cand && SimMonHasRedirectAbilityForType(bdb, st, atk, cand, moveType)) {
+					*ioTargetSide = cs;
+					*ioTargetFlank = cf;
+					return (cs != origSide || cf != origFlank);
+				}
+			}
+		}
+	}
+	return false;
 }
 
 /* Handles Sitrus Berry (<=50%, 1/4) and 1/3 pinch berries (Figy..Iapapa, <=25% or <=50% with Gluttony). */
@@ -7921,20 +8090,30 @@ static void SimExecuteStatusMove(
 	uint8_t tgtFlank,
 	uint16_t moveId,
 	bool isMaxGuard,
-	uint32_t* rng) {
+	uint32_t* rng,
+	int8_t forcedSide0Protect2) {
 	struct PoketopiaSimMon* atk = SimGetActiveMonMut(st, atkSide, atkFlank);
 	if (!atk) {
 		return;
 	}
 	if (isMaxGuard || SimIsSingleProtectMove(bdb, st, moveId)
 			|| moveId == SIM_MOVE_WIDE_GUARD || moveId == SIM_MOVE_QUICK_GUARD) {
-		if (SimCheckProtectRoll(atk, rng)) {
+		int8_t forced2x = (atkSide == 0u && !isMaxGuard && SimIsSingleProtectMove(bdb, st, moveId))
+			? forcedSide0Protect2 : 0;
+		if (SimCheckProtectRoll(atk, rng, forced2x)) {
 			atk->protectedMove = isMaxGuard ? SIM_MOVE_MAX_GUARD : moveId;
 		}
 		return;
 	}
 	atk->protectStreak = 0u;
 	uint8_t foeSide = (uint8_t) (atkSide ^ 1u);
+	const struct PoketopiaAiMoveMeta* smm = SimGetMoveMeta(bdb, st, moveId);
+	if (st->format == POKE_AI_FORMAT_DOUBLES && smm
+			&& smm->targetKind == POKE_AI_MTARGET_SINGLE_FOE
+			&& tgtSide != atkSide) {
+		uint8_t statusType = SimCalcMoveType(bdb, st, atk, moveId, false);
+		SimResolveDoublesSingleTarget(bdb, st, atkSide, atkFlank, moveId, statusType, &tgtSide, &tgtFlank);
+	}
 	struct PoketopiaSimMon* def = SimGetActiveMonMut(st, tgtSide, tgtFlank);
 	const struct PoketopiaAiSimAbilityIds* sa = bdb ? &bdb->simAbilities : NULL;
 
@@ -8074,6 +8253,11 @@ static void SimExecuteStatusMove(
 		break;
 	case SIM_MOVE_FOLLOW_ME: atk->redirectKind = 1u; break;
 	case SIM_MOVE_RAGE_POWDER: atk->redirectKind = 2u; break;
+	case SIM_MOVE_SPOTLIGHT:
+		if (def && def->protectedMove == 0u && !foeBlockedByAbility) {
+			def->redirectKind = 1u;
+		}
+		break;
 	case SIM_MOVE_SWORDS_DANCE: SimApplyStatStageChange(bdb, st, atk, 0u, 2, true); break;
 	case SIM_MOVE_NASTY_PLOT: SimApplyStatStageChange(bdb, st, atk, 2u, 2, true); break;
 	case SIM_MOVE_TAIL_GLOW: SimApplyStatStageChange(bdb, st, atk, 2u, 3, true); break;
@@ -8315,11 +8499,15 @@ static void SimExecuteStatusMove(
 		}
 		break;
 	case SIM_MOVE_THUNDER_WAVE:
-		if (def && def->protectedMove == 0u && !foeBlockedByAbility
-				&& !SimMonHasType(def, SIM_T_GROUND)
-				&& !SimIsImmuneToStatus1(bdb, st, atk, def, POKE_SIM_STATUS1_PARALYSIS, false)) {
-			def->status1 = POKE_SIM_STATUS1_PARALYSIS;
-			SimTryLumBerry(bdb, st, tgtSide, def);
+		if (def && def->protectedMove == 0u && !foeBlockedByAbility) {
+			if (SimApplyImmunityAbilityEffect(bdb, st, atk, def, SIM_T_ELECTRIC)) {
+				break;
+			}
+			if (!SimMonHasType(def, SIM_T_GROUND)
+					&& !SimIsImmuneToStatus1(bdb, st, atk, def, POKE_SIM_STATUS1_PARALYSIS, false)) {
+				def->status1 = POKE_SIM_STATUS1_PARALYSIS;
+				SimTryLumBerry(bdb, st, tgtSide, def);
+			}
 		}
 		break;
 	case SIM_MOVE_GLARE:
@@ -8495,6 +8683,8 @@ static bool SimExecuteHitOnTarget(
 	}
 
 	if (calc.typeEffX4 == 0u) {
+		/* Trigger Lightning Rod / Storm Drain (+1 SpA), Motor Drive (+1 Spe), Sap Sipper (+1 Atk), or absorb heal. */
+		SimApplyImmunityAbilityEffect(bdb, st, atk, def, moveType);
 		SimRecordDamageLog(trace, atkSide, atkFlank, defSide, defFlank, moveId,
 			0u, calc.typeEffX4, calc.protectScale256, calc.effectivePower, true);
 		return false;
@@ -9208,12 +9398,13 @@ static void SimApplyEndOfTurn(
 	}
 }
 
-bool PoketopiaSimStepTurnTrace(
+static bool PoketopiaSimStepTurnTraceInternal(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	struct PoketopiaSimState* st,
 	const struct PoketopiaSimJointAction* act,
 	uint32_t* rngState,
-	struct PoketopiaSimStepTrace* trace) {
+	struct PoketopiaSimStepTrace* trace,
+	int8_t forcedSide0Protect2) {
 	if (!bdb || !st || !act) {
 		return false;
 	}
@@ -9549,7 +9740,7 @@ bool PoketopiaSimStepTurnTrace(
 				}
 				continue;
 			}
-			SimExecuteStatusMove(bdb, st, s, f, sa->targetSide, sa->targetFlank, mvId, isDmax, rng);
+			SimExecuteStatusMove(bdb, st, s, f, sa->targetSide, sa->targetFlank, mvId, isDmax, rng, forcedSide0Protect2);
 			SimFlushPendingEjectSwitches(bdb, st, false, rng);
 			continue;
 		}
@@ -9617,19 +9808,9 @@ bool PoketopiaSimStepTurnTrace(
 		} else {
 			uint8_t ts = (sa->targetSide < 2u) ? sa->targetSide : (uint8_t) (s ^ 1u);
 			uint8_t tf = (sa->targetFlank < maxFlanks) ? sa->targetFlank : 0u;
-			/* Doubles Follow Me / Rage Powder redirection for single-target foe attacks. */
-			if (st->format == POKE_AI_FORMAT_DOUBLES && ts != s) {
-				uint8_t altFlank = (uint8_t) (tf ^ 1u);
-				const struct PoketopiaSimMon* redir = SimGetActiveMon(st, ts, altFlank);
-				if (redir && redir->redirectKind != 0u) {
-					bool powderImmune = (redir->redirectKind == 2u) && (
-						SimMonHasType(atk, SIM_T_GRASS)
-						|| (atkItFlags & POKE_AI_IFLAG_SAFETY_GOGGLES) != 0u
-						|| (bdb && SimMonHasAbilityFlag(bdb, st, atk, POKE_AI_AFLAG_POWDER_IMMUNE, true)));
-					if (!powderImmune) {
-						tf = altFlank;
-					}
-				}
+			/* Doubles redirection: Follow Me / Rage Powder / Spotlight + Lightning Rod / Storm Drain. */
+			if (st->format == POKE_AI_FORMAT_DOUBLES) {
+				SimResolveDoublesSingleTarget(bdb, st, s, f, mvId, moveType, &ts, &tf);
 			}
 			if (!SimGetActiveMon(st, ts, tf)) {
 				if (ts == s) {
@@ -9721,6 +9902,15 @@ bool PoketopiaSimStepTurnTrace(
 	st->turnNumber++;
 	st->turnsSimulated++;
 	return true;
+}
+
+bool PoketopiaSimStepTurnTrace(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	struct PoketopiaSimState* st,
+	const struct PoketopiaSimJointAction* act,
+	uint32_t* rngState,
+	struct PoketopiaSimStepTrace* trace) {
+	return PoketopiaSimStepTurnTraceInternal(bdb, st, act, rngState, trace, 0);
 }
 
 bool PoketopiaSimStepTurn(
@@ -10488,6 +10678,122 @@ int32_t PoketopiaAiBattleEvalState(
 	return score;
 }
 
+/*
+ * Evaluates concrete tactical justifications for attempting a consecutive 2x
+ * Protect (protectStreak == 1, 1/3 success probability):
+ *   Bit 0 (0x01): Desperation / wipe avoidance (lethal opposing threat on last mon or outsped KO).
+ *   Bit 1 (0x02): Field / residual turn stalling (opposing Tailwind, Trick Room, weather,
+ *                 terrain, screens, Dynamax, Perish Song, residual chip, or EoT self recovery).
+ *   Bit 2 (0x04): Doubles tactical staying-in while ally is critically low / threatened with KO
+ *                 and a bench replacement exists, avoiding simultaneous double-KO.
+ * Returns 0 when 2x Protect has no concrete strategic rationale.
+ */
+static uint8_t SearchGetDoubleProtectJustification(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank) {
+	const struct PoketopiaSimMon* mon = SimGetActiveMon(st, side, flank);
+	if (!mon || mon->fainted) {
+		return 0u;
+	}
+	uint8_t oppSide = (uint8_t) (side ^ 1u);
+	uint8_t maxFlanks = (st->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
+	uint8_t mask = 0u;
+
+	/* 1. Field / residual timer stalling check. */
+	bool stallValuable = (st->sideTailwind[oppSide] > 0u)
+		|| (st->sideReflect[oppSide] > 0u)
+		|| (st->sideLightScreen[oppSide] > 0u)
+		|| (st->sideAuroraVeil[oppSide] > 0u)
+		|| (st->trickRoomTurns > 0u)
+		|| (st->weatherTurns > 0u)
+		|| (st->terrainTurns > 0u)
+		|| (st->sideGmaxNonTypeCount[oppSide] > 0u);
+	if (!stallValuable && mon->curHp < mon->maxHp) {
+		const struct PoketopiaAiSimAbilityIds* sa = bdb ? &bdb->simAbilities : NULL;
+		bool isPoisoned = (mon->status1 & (POKE_SIM_STATUS1_POISON | POKE_SIM_STATUS1_TOXIC_POISON)) != 0u;
+		if (SimMonHasItem(bdb, st, mon, SIM_ITEM_LEFTOVERS)
+				|| (SimMonHasItem(bdb, st, mon, SIM_ITEM_BLACK_SLUDGE) && SimMonHasType(mon, SIM_T_POISON))
+				|| (sa && isPoisoned && SimMonHasAbility(bdb, st, mon, sa->poisonHeal, true))
+				|| st->sideWishTurns[side][flank] > 0u
+				|| (st->terrain == POKE_SIM_TERRAIN_GRASSY && SimIsGrounded(bdb, st, NULL, mon))) {
+			stallValuable = true;
+		}
+	}
+	for (uint8_t of = 0u; of < maxFlanks && !stallValuable; ++of) {
+		const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
+		if (!om) continue;
+		if ((om->status1 & (POKE_SIM_STATUS1_BURN | POKE_SIM_STATUS1_POISON | POKE_SIM_STATUS1_TOXIC_POISON)) != 0u
+				|| om->leechSeeded || om->saltCured || om->perishTurns > 0u
+				|| (om->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX && om->dynamaxTurns > 0u)) {
+			stallValuable = true;
+		}
+	}
+	if (stallValuable) {
+		mask |= 0x02u;
+	}
+
+	/* 2. Desperation / lethal threat check. */
+	uint8_t aliveSelf = SearchCountAliveParty(st, side);
+	uint8_t aliveOpp = SearchCountAliveParty(st, oppSide);
+	uint16_t mySpe = PoketopiaSimCalcEffectiveSpeed(bdb, st, side, flank);
+	bool lethalThreat = false;
+	bool fasterLethal = false;
+	for (uint8_t of = 0u; of < maxFlanks; ++of) {
+		const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
+		if (!om) continue;
+		uint16_t oppSpe = PoketopiaSimCalcEffectiveSpeed(bdb, st, oppSide, of);
+		bool oppFaster = st->trickRoomTurns > 0u ? (oppSpe < mySpe) : (oppSpe > mySpe);
+		for (uint8_t m = 0u; m < POKE_AIB_MAX_MOVES; ++m) {
+			uint16_t mv = om->moves[m];
+			if (mv == 0u || om->pp[m] == 0u) continue;
+			const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, st, mv);
+			if (!mm || mm->category == POKE_AI_CAT_STATUS || mm->category == POKE_AI_CAT_NONE) continue;
+			struct PoketopiaSimDamageResult dr;
+			PoketopiaSimCalcDamage(bdb, st, oppSide, of, side, flank, mv, POKE_AIB_ROM_GIMMICK_NONE, &dr);
+			if (dr.maxDamage >= mon->curHp) {
+				lethalThreat = true;
+				if (oppFaster || mm->priority > 0) {
+					fasterLethal = true;
+				}
+			}
+		}
+	}
+	if (lethalThreat && (aliveSelf <= 1u || (fasterLethal && aliveSelf <= aliveOpp))) {
+		mask |= 0x01u;
+	}
+
+	/* 3. Doubles tactical staying-in while ally is critically low / threatened with KO. */
+	if (st->format == POKE_AI_FORMAT_DOUBLES && aliveSelf > 2u) {
+		uint8_t allyFlank = (uint8_t) (flank ^ 1u);
+		const struct PoketopiaSimMon* ally = SimGetActiveMon(st, side, allyFlank);
+		if (ally) {
+			bool allyEndangered = ((uint32_t) ally->curHp * 3u <= (uint32_t) (ally->maxHp ? ally->maxHp : 1u));
+			for (uint8_t of = 0u; of < maxFlanks && !allyEndangered; ++of) {
+				const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
+				if (!om) continue;
+				for (uint8_t m = 0u; m < POKE_AIB_MAX_MOVES && !allyEndangered; ++m) {
+					uint16_t mv = om->moves[m];
+					if (mv == 0u || om->pp[m] == 0u) continue;
+					const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, st, mv);
+					if (!mm || mm->category == POKE_AI_CAT_STATUS || mm->category == POKE_AI_CAT_NONE) continue;
+					struct PoketopiaSimDamageResult dr;
+					PoketopiaSimCalcDamage(bdb, st, oppSide, of, side, allyFlank, mv, POKE_AIB_ROM_GIMMICK_NONE, &dr);
+					if (dr.maxDamage >= ally->curHp) {
+						allyEndangered = true;
+					}
+				}
+			}
+			if (allyEndangered) {
+				mask |= 0x04u;
+			}
+		}
+	}
+
+	return mask;
+}
+
 static int32_t SearchPreScoreSlotAction(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiBattleWeights* w,
@@ -10529,8 +10835,15 @@ static int32_t SearchPreScoreSlotAction(
 
 	int32_t sc = 0;
 	if (SimIsSingleProtectMove(bdb, st, mvId)) {
-		sc += (mon->protectStreak == 0u) ? (w->protectReadBonus + 60) : -w->protectWastePenalty;
-		if (st->format == POKE_AI_FORMAT_DOUBLES) {
+		if (mon->protectStreak == 0u) {
+			sc += w->protectReadBonus + 20;
+		} else if (mon->protectStreak == 1u) {
+			uint8_t justMask = SearchGetDoubleProtectJustification(bdb, st, side, flank);
+			sc += (justMask != 0u) ? 15 : -w->protectWastePenalty;
+		} else {
+			sc -= w->protectWastePenalty * 2;
+		}
+		if (mon->protectStreak == 0u && st->format == POKE_AI_FORMAT_DOUBLES) {
 			for (uint8_t of = 0; of < maxFlanks; ++of) {
 				const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
 				if (om && om->turnsOnField == 0u && SearchMonHasFakeOut(bdb, st, om)
@@ -10600,13 +10913,37 @@ static int32_t SearchPreScoreSlotAction(
 		}
 	}
 
-	/* Damaging move against foe. */
-	const struct PoketopiaSimMon* def = SimGetActiveMon(st, sa->targetSide, sa->targetFlank);
+	/* Damaging move against foe (honoring Doubles Lightning Rod / Storm Drain / Follow Me redirection). */
+	uint8_t evalSide = sa->targetSide;
+	uint8_t evalFlank = sa->targetFlank;
+	bool isSpreadPre = (st->format == POKE_AI_FORMAT_DOUBLES)
+		&& (sa->gimmickReq != POKE_AIB_ROM_GIMMICK_DYNAMAX)
+		&& (mm->targetKind == POKE_AI_MTARGET_ALL_FOES
+			|| mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY
+			|| (mm->flags & POKE_AI_MFLAG_SPREAD_ATK) != 0ULL);
+	bool redirectedToAbsorb = false;
+	if (st->format == POKE_AI_FORMAT_DOUBLES && !isSpreadPre) {
+		uint8_t mvType = SimCalcMoveType(bdb, st, mon, mvId,
+			mon->activeGimmick == POKE_AIB_ROM_GIMMICK_TERA || sa->gimmickReq == POKE_AIB_ROM_GIMMICK_TERA);
+		if (SimResolveDoublesSingleTarget(bdb, st, side, flank, mvId, mvType, &evalSide, &evalFlank)) {
+			const struct PoketopiaSimMon* rDef = SimGetActiveMon(st, evalSide, evalFlank);
+			if (rDef && evalSide != side && SimMonHasRedirectAbilityForType(bdb, st, mon, rDef, mvType)) {
+				redirectedToAbsorb = true;
+			}
+		}
+	}
+	const struct PoketopiaSimMon* def = SimGetActiveMon(st, evalSide, evalFlank);
 	if (!def) {
 		return -50;
 	}
 	struct PoketopiaSimDamageResult dr;
-	PoketopiaSimCalcDamage(bdb, st, side, flank, sa->targetSide, sa->targetFlank, mvId, sa->gimmickReq, &dr);
+	PoketopiaSimCalcDamage(bdb, st, side, flank, evalSide, evalFlank, mvId, sa->gimmickReq, &dr);
+	if (redirectedToAbsorb || (dr.typeEffX4 == 0u && evalSide != side
+			&& SimMonHasRedirectAbilityForType(bdb, st, mon, def,
+				SimCalcMoveType(bdb, st, mon, mvId,
+					mon->activeGimmick == POKE_AIB_ROM_GIMMICK_TERA || sa->gimmickReq == POKE_AIB_ROM_GIMMICK_TERA)))) {
+		return -180;
+	}
 	uint32_t pct = ((uint32_t) dr.expectedDamage * 100u) / (def->maxHp > 0u ? def->maxHp : 1u);
 	if (pct > 150u) pct = 150u;
 	sc += (int32_t) pct * 3;
@@ -10943,7 +11280,7 @@ static int32_t SearchComputeTransitionShaping(
 		}
 		uint16_t mvId = bMon->moves[sa->moveSlot];
 
-		/* Protect read bonus vs Protect waste penalty. */
+		/* Protect read bonus vs Protect waste penalty (suppress pointless Protect while allowing justified 2x). */
 		if (SimIsSingleProtectMove(bdb, before, mvId)) {
 			uint8_t blockedCount = 0u;
 			bool blockedFakeOut = false;
@@ -10957,14 +11294,25 @@ static int32_t SearchComputeTransitionShaping(
 					}
 				}
 			}
+			uint8_t justMask = SearchGetDoubleProtectJustification(bdb, before, selfSide, f);
 			if (blockedCount > 0u) {
-				delta += w->protectReadBonus * (int32_t) blockedCount;
+				bool meaningfulRead = blockedFakeOut || (justMask != 0u) || (before->format == POKE_AI_FORMAT_DOUBLES);
+				delta += meaningfulRead
+					? (w->protectReadBonus * (int32_t) blockedCount)
+					: ((w->protectReadBonus * (int32_t) blockedCount) / 3);
 				if (blockedFakeOut) {
 					delta += (w->fakeoutRespectWeight * 80) / 100;
 				}
 			} else {
-				delta -= w->protectWastePenalty;
-				if (bMon->protectStreak > 0u) {
+				/* Unblocked Protect wastes tempo unless stalling an active timer/residual. */
+				bool stalledSomething = ((justMask & 0x02u) != 0u) && (bMon->protectStreak == 0u);
+				delta -= stalledSomething ? (w->protectWastePenalty / 2) : w->protectWastePenalty;
+				if (before->format == POKE_AI_FORMAT_SINGLES && !stalledSomething) {
+					delta -= w->protectWastePenalty / 4;
+				}
+				if (bMon->protectStreak >= 2u) {
+					delta -= w->protectWastePenalty;
+				} else if (bMon->protectStreak == 1u && justMask == 0u) {
 					delta -= w->protectWastePenalty / 2;
 				}
 			}
@@ -11451,6 +11799,80 @@ static bool SolveForcedSwitch(
 	return out->ok;
 }
 
+/*
+ * Evaluates a single-turn transition for Depth-1 search, computing exact
+ * expected value (1/3 success + 2/3 failure) when an AI slot uses single-target
+ * Protect on protectStreak == 1 with concrete tactical justification, and
+ * forcing failure on unjustified 2x Protect so lucky RNG never induces spam.
+ */
+static int32_t SearchEvalTurnWithProtectEv(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiBattleWeights* w,
+	const struct PoketopiaSimState* ws,
+	const struct PoketopiaSimJointAction* ja,
+	uint32_t rngSeed,
+	uint8_t rolloutDepthRem,
+	bool isDoubles,
+	uint32_t rolloutSeed,
+	struct SearchClock* clk) {
+	uint8_t maxFlanks = (ws->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
+	bool has2xProtect = false;
+	bool hasJustified2x = false;
+	for (uint8_t f = 0u; f < maxFlanks; ++f) {
+		const struct PoketopiaSimSlotAction* sa = &ja->actions[0][f];
+		const struct PoketopiaSimMon* m = SimGetActiveMon(ws, 0u, f);
+		if (m && m->protectStreak == 1u && sa->actionType == POKE_SIM_ACT_MOVE
+				&& sa->moveSlot < POKE_AIB_MAX_MOVES
+				&& SimIsSingleProtectMove(bdb, ws, m->moves[sa->moveSlot])) {
+			has2xProtect = true;
+			if (SearchGetDoubleProtectJustification(bdb, ws, 0u, f) != 0u) {
+				hasJustified2x = true;
+			}
+		}
+	}
+
+	if (has2xProtect && hasJustified2x) {
+		struct PoketopiaSimState stSucc = *ws;
+		struct PoketopiaSimStepTrace trSucc;
+		memset(&trSucc, 0, sizeof(trSucc));
+		uint32_t rng1 = rngSeed;
+		PoketopiaSimStepTurnTraceInternal(bdb, &stSucc, ja, &rng1, &trSucc, 1);
+		int32_t leafSucc = (rolloutDepthRem == 0u)
+			? (clk->nodesEvaluated++, PoketopiaAiBattleEvalState(bdb, w, &stSucc, 0u))
+			: (isDoubles
+				? SearchRolloutDoubles(bdb, w, &stSucc, rolloutDepthRem, rolloutSeed, clk)
+				: SearchRolloutSingles(bdb, w, &stSucc, rolloutDepthRem, rolloutSeed, clk));
+		int32_t vSucc = SearchComputeTransitionShaping(bdb, w, ws, &stSucc, ja, &trSucc, 0u) + leafSucc;
+
+		struct PoketopiaSimState stFail = *ws;
+		struct PoketopiaSimStepTrace trFail;
+		memset(&trFail, 0, sizeof(trFail));
+		uint32_t rng2 = rngSeed;
+		PoketopiaSimStepTurnTraceInternal(bdb, &stFail, ja, &rng2, &trFail, -1);
+		int32_t leafFail = (rolloutDepthRem == 0u)
+			? (clk->nodesEvaluated++, PoketopiaAiBattleEvalState(bdb, w, &stFail, 0u))
+			: (isDoubles
+				? SearchRolloutDoubles(bdb, w, &stFail, rolloutDepthRem, rolloutSeed + 7u, clk)
+				: SearchRolloutSingles(bdb, w, &stFail, rolloutDepthRem, rolloutSeed + 7u, clk));
+		int32_t vFail = SearchComputeTransitionShaping(bdb, w, ws, &stFail, ja, &trFail, 0u) + leafFail;
+
+		return (vSucc + 2 * vFail) / 3;
+	}
+
+	struct PoketopiaSimState nextSt = *ws;
+	struct PoketopiaSimStepTrace trace;
+	memset(&trace, 0, sizeof(trace));
+	uint32_t rng = rngSeed;
+	int8_t forced = has2xProtect ? -1 : 0;
+	PoketopiaSimStepTurnTraceInternal(bdb, &nextSt, ja, &rng, &trace, forced);
+	int32_t leaf = (rolloutDepthRem == 0u)
+		? (clk->nodesEvaluated++, PoketopiaAiBattleEvalState(bdb, w, &nextSt, 0u))
+		: (isDoubles
+			? SearchRolloutDoubles(bdb, w, &nextSt, rolloutDepthRem, rolloutSeed, clk)
+			: SearchRolloutSingles(bdb, w, &nextSt, rolloutDepthRem, rolloutSeed, clk));
+	return SearchComputeTransitionShaping(bdb, w, ws, &nextSt, ja, &trace, 0u) + leaf;
+}
+
 static bool SearchSinglesExpectiminimax(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiBattleWeights* w,
@@ -11517,17 +11939,12 @@ static bool SearchSinglesExpectiminimax(
 					depth1Complete = false;
 					break;
 				}
-				struct PoketopiaSimState nextSt = *ws;
 				struct PoketopiaSimJointAction ja;
 				memset(&ja, 0, sizeof(ja));
 				ja.actions[0][0] = cands[i].slot[0];
 				ja.actions[1][0] = oppBuf[j].act;
 				uint32_t rng = seedBase ^ (uint32_t) (wk * 97u);
-				struct PoketopiaSimStepTrace trace;
-				PoketopiaSimStepTurnTrace(bdb, &nextSt, &ja, &rng, &trace);
-				clk->nodesEvaluated++;
-				int32_t shape = SearchComputeTransitionShaping(bdb, w, ws, &nextSt, &ja, &trace, 0u);
-				int32_t val = shape + PoketopiaAiBattleEvalState(bdb, w, &nextSt, 0u);
+				int32_t val = SearchEvalTurnWithProtectEv(bdb, w, ws, &ja, rng, 0u, false, seedBase, clk);
 				sum += val;
 				if (val < minVal) minVal = val;
 				doneOpp++;
@@ -11590,16 +12007,13 @@ static bool SearchSinglesExpectiminimax(
 						depthComplete = false;
 						break;
 					}
-					struct PoketopiaSimState nextSt = *ws;
 					struct PoketopiaSimJointAction ja;
 					memset(&ja, 0, sizeof(ja));
 					ja.actions[0][0] = nextBeam[i].slot[0];
 					ja.actions[1][0] = oppBuf[j].act;
 					uint32_t rng = seedBase ^ (uint32_t) (wk * 97u);
-					struct PoketopiaSimStepTrace trace;
-					PoketopiaSimStepTurnTrace(bdb, &nextSt, &ja, &rng, &trace);
-					int32_t shape = SearchComputeTransitionShaping(bdb, w, ws, &nextSt, &ja, &trace, 0u);
-					int32_t val = shape + SearchRolloutSingles(bdb, w, &nextSt, (uint8_t) (depth - 1u), seedBase + j, clk);
+					int32_t val = SearchEvalTurnWithProtectEv(
+						bdb, w, ws, &ja, rng, (uint8_t) (depth - 1u), false, seedBase + j, clk);
 					sum += val;
 					if (val < minVal) minVal = val;
 					doneOpp++;
@@ -11771,7 +12185,6 @@ static bool SearchDoublesExpectiminimax(
 					depth1Complete = false;
 					break;
 				}
-				struct PoketopiaSimState nextSt = *ws;
 				struct PoketopiaSimJointAction ja;
 				memset(&ja, 0, sizeof(ja));
 				ja.actions[0][0] = joints[i].slot[0];
@@ -11779,11 +12192,7 @@ static bool SearchDoublesExpectiminimax(
 				ja.actions[1][0] = oppJoints[wk][j].slot[0];
 				ja.actions[1][1] = oppJoints[wk][j].slot[1];
 				uint32_t rng = seedBase ^ (uint32_t) (wk * 97u);
-				struct PoketopiaSimStepTrace trace;
-				PoketopiaSimStepTurnTrace(bdb, &nextSt, &ja, &rng, &trace);
-				clk->nodesEvaluated++;
-				int32_t shape = SearchComputeTransitionShaping(bdb, w, ws, &nextSt, &ja, &trace, 0u);
-				int32_t val = shape + PoketopiaAiBattleEvalState(bdb, w, &nextSt, 0u);
+				int32_t val = SearchEvalTurnWithProtectEv(bdb, w, ws, &ja, rng, 0u, true, seedBase, clk);
 				sum += val;
 				if (val < minVal) minVal = val;
 				doneOp++;
@@ -11842,7 +12251,6 @@ static bool SearchDoublesExpectiminimax(
 						depthComplete = false;
 						break;
 					}
-					struct PoketopiaSimState nextSt = *ws;
 					struct PoketopiaSimJointAction ja;
 					memset(&ja, 0, sizeof(ja));
 					ja.actions[0][0] = nextBeam[i].slot[0];
@@ -11850,10 +12258,8 @@ static bool SearchDoublesExpectiminimax(
 					ja.actions[1][0] = oppJoints[wk][j].slot[0];
 					ja.actions[1][1] = oppJoints[wk][j].slot[1];
 					uint32_t rng = seedBase ^ (uint32_t) (wk * 97u);
-					struct PoketopiaSimStepTrace trace;
-					PoketopiaSimStepTurnTrace(bdb, &nextSt, &ja, &rng, &trace);
-					int32_t shape = SearchComputeTransitionShaping(bdb, w, ws, &nextSt, &ja, &trace, 0u);
-					int32_t val = shape + SearchRolloutDoubles(bdb, w, &nextSt, (uint8_t) (depth - 1u), seedBase + j, clk);
+					int32_t val = SearchEvalTurnWithProtectEv(
+						bdb, w, ws, &ja, rng, (uint8_t) (depth - 1u), true, seedBase + j, clk);
 					sum += val;
 					if (val < minVal) minVal = val;
 					doneOp++;
