@@ -69,6 +69,16 @@ extern "C" {
 #define POKE_AIB_ROM_GIMMICK_DYNAMAX     4u
 #define POKE_AIB_ROM_GIMMICK_TERA        5u
 
+/* HPTL OP_INIT policy tiers and flags (mirrored in poketopia_ext.h). */
+#ifndef POKE_AIB_POLICY_AUTO_MAX
+#define POKE_AIB_POLICY_AUTO_MAX         0u
+#define POKE_AIB_POLICY_OPENING          1u
+#define POKE_AIB_POLICY_STANDARD         2u
+#define POKE_AIB_POLICY_OPTIMAL          3u
+#define POKE_AIB_POLICY_FLAG_NONE        0u
+#define POKE_AIB_SELF_FLAG_GMAX_FACTOR   (1u << 0)
+#endif
+
 /* EV preset identifiers matching ai_battle_npc_sets.tsv ev_preset column (0..9). */
 #define POKE_AIB_EV_BALANCED   0u
 #define POKE_AIB_EV_FAST_ATK   1u
@@ -300,6 +310,89 @@ struct PoketopiaAiSimAbilityIds {
 	uint16_t customMysticChorus;
 	uint16_t customFastEater;
 	uint16_t customLastSpark;
+	/* Phase 3 parity abilities (dead-flag fixes, 792-pool synergies, and key passives). */
+	uint16_t toxicBoost;
+	uint16_t poisonHeal;
+	uint16_t protosynthesis;
+	uint16_t quarkDrive;
+	uint16_t regenerator;
+	uint16_t swordOfRuin;
+	uint16_t beadsOfRuin;
+	uint16_t tabletsOfRuin;
+	uint16_t vesselOfRuin;
+	uint16_t supremeOverlord;
+	uint16_t goodAsGold;
+	uint16_t armorTail;
+	uint16_t dazzling;
+	uint16_t queenlyMajesty;
+	uint16_t filter;
+	uint16_t prismArmor;
+	uint16_t solidRock;
+	uint16_t purifyingSalt;
+	uint16_t thermalExchange;
+	uint16_t hadronEngine;
+	uint16_t orichalcumPulse;
+	uint16_t intrepidSword;
+	uint16_t dauntlessShield;
+	uint16_t defiant;
+	uint16_t competitive;
+	uint16_t darkAura;
+	uint16_t fairyAura;
+	uint16_t friendGuard;
+	uint16_t galeWings;
+	uint16_t magicBounce;
+	uint16_t stamina;
+	uint16_t weakArmor;
+	uint16_t sharpness;
+	uint16_t strongJaw;
+	uint16_t soulHeart;
+	uint16_t moxie;
+	uint16_t chillingNeigh;
+	uint16_t grimNeigh;
+	uint16_t beastBoost;
+	uint16_t mirrorArmor;
+	uint16_t toxicDebris;
+	uint16_t download;
+	uint16_t roughSkin;
+	uint16_t ironBarbs;
+	uint16_t skillLink;
+	uint16_t rockHead;
+	uint16_t seedSower;
+	uint16_t staticAb;
+	uint16_t flameBody;
+	uint16_t naturalCure;
+	uint16_t noGuard;
+	uint16_t overgrow;
+	uint16_t blaze;
+	uint16_t torrent;
+	uint16_t swarm;
+	uint16_t zeroToHero;
+	uint16_t shadowTag;
+	uint16_t commander;
+	uint16_t telepathy;
+	uint16_t protean;
+	uint16_t libero;
+	uint16_t soundproof;
+	uint16_t immunity;
+	uint16_t limber;
+	uint16_t waterVeil;
+	uint16_t heatproof;
+	uint16_t pastelVeil;
+	uint16_t windRider;
+	uint16_t corrosion;
+	uint16_t analytic;
+	uint16_t triage;
+	uint16_t electromorphosis;
+	uint16_t guardDog;
+	uint16_t berserk;
+	uint16_t pressure;
+	uint16_t cursedBody;
+	uint16_t badDreams;
+	uint16_t emergencyExit;
+	uint16_t wimpOut;
+	uint16_t trace;
+	uint16_t multitype;
+	uint16_t teraShift;
 };
 
 /*
@@ -400,6 +493,7 @@ struct PoketopiaAiBattleSelfSlot {
 	uint8_t nature;
 	uint8_t gimmickFlags;
 	uint8_t evPreset;
+	uint8_t monFlags;
 };
 
 /* Public session initialization request (no hidden opponent attributes). */
@@ -411,6 +505,9 @@ struct PoketopiaAiBattleInitReq {
 	uint8_t actingSide; /* 0 = player side, 1 = enemy/AI side */
 	uint8_t balanceModeMask;
 	uint8_t allowedGimmickMask;
+	uint8_t policyTier;  /* POKE_AIB_POLICY_* (0 = AUTO_MAX -> OPTIMAL) */
+	uint8_t aiStyleHint; /* 0..5 Colosseum archetype hint */
+	uint8_t policyFlags; /* POKE_AIB_POLICY_FLAG_* (0 = strict non-peeking) */
 	uint16_t poolId; /* POKE_AIB_POOL_ID_UNKNOWN (0xFFFF) when unknown */
 	uint16_t oppSpecies[POKE_AIB_MAX_PARTY];
 	uint8_t oppLevel[POKE_AIB_MAX_PARTY];
@@ -447,6 +544,9 @@ struct PoketopiaAiBattleSession {
 	uint8_t selfCount;
 	uint8_t balanceModeMask;
 	uint8_t allowedGimmickMask;
+	uint8_t policyTier;
+	uint8_t aiStyleHint;
+	uint8_t policyFlags;
 	uint8_t oppGimmickUsedMask;
 	uint8_t selfGimmickUsedMask;
 	uint16_t poolId;
@@ -712,7 +812,23 @@ struct PoketopiaSimMon {
 	uint8_t fastEaterCustap; /* Set when Fast Eater consumes Custap Berry; cleared after acting. */
 	uint8_t gastroAcid;      /* Non-zero when normal and passive abilities are suppressed by Gastro Acid. */
 	uint8_t slowStartTurns;  /* Remaining Slow Start turns (4 under Balance Abilities, 5 vanilla). */
+	uint8_t yawnTurns;       /* 2 on turn Yawn lands -> 1 at EoT -> sleep next EoT. */
+	uint8_t leechSeeded;     /* Non-zero while seeded by Leech Seed; cleared on switch-out. */
+	uint8_t healBlockTurns;  /* Remaining Heal Block turns (e.g. Psychic Noise = 2). */
+	uint8_t saltCured;       /* Non-zero while Salt Cure EoT chip is active; cleared on switch-out. */
+	uint8_t destinyBond;     /* Set on Destiny Bond; cleared on mon's next action or switch-out. */
+	uint8_t bloodMoonUsed;   /* Prevents consecutive Blood Moon selection. */
+	uint8_t helpingHand;     /* 1.5x move power for current turn (cleared at EoT). */
+	uint8_t redirectKind;    /* 1=Follow Me, 2=Rage Powder for current turn (cleared at EoT). */
+	uint8_t paradoxBoostStat;/* 0=none, 1=Atk, 2=Def, 3=SpA, 4=SpD, 5=Spe (1.3x / 1.5x Spe). */
+	uint8_t onceEntryUsed;   /* Bit 0=Intrepid Sword, bit 1=Dauntless Shield, bit 2=Palafin Hero. */
+	uint8_t bonusCritStages; /* Persistent crit stage boost (e.g. G-Max Chi Strike, max 3). */
+	uint8_t trapped;         /* Non-zero when trapped from voluntary switch (e.g. G-Max Terror). */
+	uint8_t commanderBoosted;/* Non-zero when Dondozo has Commander +2 all-stat boost active. */
+	uint8_t chargeBoost;     /* Non-zero when Electromorphosis doubles next Electric move. */
 };
+
+#define POKE_SIM_GMAX_RESIDUAL_MAX 4u
 
 /*
  * Value-copyable battle simulator state containing zero pointers or heap buffers.
@@ -735,9 +851,17 @@ struct PoketopiaSimState {
 	uint8_t sideAuroraVeil[2];
 	uint8_t sideTailwind[2];
 	uint8_t sideStealthRock[2];
+	uint8_t sideSteelsurge[2];
 	uint8_t sideSpikes[2];
 	uint8_t sideToxicSpikes[2];
 	uint8_t sideStickyWeb[2];
+	/* Multi-slot FIFO queue matching ROM SIDE_STATUS_DAMAGE_NON_TYPES (Wildfire/Vine Lash/Cannonade/Volcalith). */
+	uint8_t sideGmaxNonTypeType[2][POKE_SIM_GMAX_RESIDUAL_MAX];
+	uint8_t sideGmaxNonTypeTimer[2][POKE_SIM_GMAX_RESIDUAL_MAX];
+	uint8_t sideGmaxNonTypeCount[2];
+	uint8_t sideWishTurns[2][POKE_SIM_MAX_FLANKS];
+	uint16_t sideWishHeal[2][POKE_SIM_MAX_FLANKS];
+	uint8_t faintCount[2];
 	uint8_t gimmickUsedMask[2];
 	uint32_t stellarUsedTypeMask[2];
 	uint8_t consecutiveSwitches[2];
@@ -991,6 +1115,9 @@ struct PoketopiaAiBattleThinkReq {
 	uint8_t promptType;              /* POKE_AIB_PROMPT_* */
 	uint16_t turnNumber;
 	uint16_t timeBudgetMs;
+	uint8_t policyTier;  /* POKE_AIB_POLICY_* (0 = AUTO_MAX -> OPTIMAL) */
+	uint8_t aiStyleHint; /* 0..5 Colosseum archetype hint */
+	uint8_t policyFlags; /* POKE_AIB_POLICY_FLAG_* (0 = strict non-peeking) */
 	uint8_t activeMask;
 	uint8_t slotOrderNeeded;         /* Bit f set when AI flank f requires a decision */
 	uint8_t selfSwitchForbiddenMask; /* Bit f set when AI flank f cannot switch voluntarily */

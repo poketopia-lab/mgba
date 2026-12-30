@@ -562,8 +562,17 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 	printf("  \"ok\": %s,\n", ok ? "true" : "false");
 	printf("  \"format\": %u, \"balanceModeMask\": %u, \"turnNumber\": %u, \"turnsSimulated\": %u,\n",
 		st.format, st.balanceModeMask, st.turnNumber, st.turnsSimulated);
-	printf("  \"weather\": %u, \"weatherTurns\": %u, \"terrain\": %u, \"terrainTurns\": %u, \"trickRoomTurns\": %u,\n",
-		st.weather, st.weatherTurns, st.terrain, st.terrainTurns, st.trickRoomTurns);
+	printf("  \"weather\": %u, \"weatherTurns\": %u, \"terrain\": %u, \"terrainTurns\": %u, \"trickRoomTurns\": %u, \"gravityTurns\": %u,\n",
+		st.weather, st.weatherTurns, st.terrain, st.terrainTurns, st.trickRoomTurns, st.gravityTurns);
+	printf("  \"sideAuroraVeil\": [%u, %u], \"sideStealthRock\": [%u, %u], \"sideSteelsurge\": [%u, %u], \"sideToxicSpikes\": [%u, %u],\n",
+		st.sideAuroraVeil[0], st.sideAuroraVeil[1], st.sideStealthRock[0], st.sideStealthRock[1],
+		st.sideSteelsurge[0], st.sideSteelsurge[1], st.sideToxicSpikes[0], st.sideToxicSpikes[1]);
+	printf("  \"sideGmaxNonTypeCount\": [%u, %u], \"sideGmaxNonTypeType\": [[%u, %u, %u, %u], [%u, %u, %u, %u]], \"sideGmaxNonTypeTimer\": [[%u, %u, %u, %u], [%u, %u, %u, %u]],\n",
+		st.sideGmaxNonTypeCount[0], st.sideGmaxNonTypeCount[1],
+		st.sideGmaxNonTypeType[0][0], st.sideGmaxNonTypeType[0][1], st.sideGmaxNonTypeType[0][2], st.sideGmaxNonTypeType[0][3],
+		st.sideGmaxNonTypeType[1][0], st.sideGmaxNonTypeType[1][1], st.sideGmaxNonTypeType[1][2], st.sideGmaxNonTypeType[1][3],
+		st.sideGmaxNonTypeTimer[0][0], st.sideGmaxNonTypeTimer[0][1], st.sideGmaxNonTypeTimer[0][2], st.sideGmaxNonTypeTimer[0][3],
+		st.sideGmaxNonTypeTimer[1][0], st.sideGmaxNonTypeTimer[1][1], st.sideGmaxNonTypeTimer[1][2], st.sideGmaxNonTypeTimer[1][3]);
 	printf("  \"gimmickUsedMask\": [%u, %u],\n", st.gimmickUsedMask[0], st.gimmickUsedMask[1]);
 	printf("  \"stellarUsedTypeMask\": [%u, %u],\n", st.stellarUsedTypeMask[0], st.stellarUsedTypeMask[1]);
 	printf("  \"consecutiveSwitches\": [%u, %u],\n", st.consecutiveSwitches[0], st.consecutiveSwitches[1]);
@@ -615,7 +624,9 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 				"\"dynamaxTurns\": %u, \"dynamaxLevel\": %u, \"turnsOnField\": %u, "
 				"\"flinched\": %u, \"protectedMove\": %u, \"fainted\": %s, "
 				"\"hasUsedGimmick\": %u, \"choicedMove\": %u, \"substituteHp\": %u, "
-				"\"fastEaterCustap\": %u, \"slowStartTurns\": %u, \"gastroAcid\": %u}",
+				"\"fastEaterCustap\": %u, \"slowStartTurns\": %u, \"gastroAcid\": %u, "
+				"\"yawnTurns\": %u, \"leechSeeded\": %u, \"healBlockTurns\": %u, \"saltCured\": %u, "
+				"\"paradoxBoostStat\": %u, \"bonusCritStages\": %u, \"trapped\": %u, \"commanderBoosted\": %u}",
 				first ? "" : ", ",
 				idx, m->species, m->baseSpecies, m->ability, m->passiveAbility, m->item,
 				m->type1, m->type2, m->baseType1, m->baseType2,
@@ -627,7 +638,9 @@ static int RunSimStepCli(const struct PoketopiaAiBattleDatabase* bdb) {
 				m->dynamaxTurns, m->dynamaxLevel, m->turnsOnField,
 				m->flinched, m->protectedMove, m->fainted ? "true" : "false",
 				m->hasUsedGimmick, m->choicedMove, m->substituteHp,
-				m->fastEaterCustap, m->slowStartTurns, m->gastroAcid);
+				m->fastEaterCustap, m->slowStartTurns, m->gastroAcid,
+				m->yawnTurns, m->leechSeeded, m->healBlockTurns, m->saltCured,
+				m->paradoxBoostStat, m->bonusCritStages, m->trapped, m->commanderBoosted);
 			first = false;
 		}
 		printf("]%s\n", (s == 0u) ? "," : "");
@@ -684,6 +697,10 @@ static int RunThinkCli(
 			req.promptType = (uint8_t) u[0];
 		} else if (sscanf(line, "BUDGET_MS %u", &u[0]) == 1) {
 			req.timeBudgetMs = (uint16_t) u[0];
+		} else if (sscanf(line, "POLICY_TIER %u", &u[0]) == 1) {
+			req.policyTier = (uint8_t) u[0];
+		} else if (sscanf(line, "POLICY_FLAGS %u", &u[0]) == 1) {
+			req.policyFlags = (uint8_t) u[0];
 		} else if (sscanf(line, "SEED %u", &u[0]) == 1) {
 			req.searchSeed = (uint32_t) u[0];
 		} else if (sscanf(line, "TURN %u", &u[0]) == 1) {

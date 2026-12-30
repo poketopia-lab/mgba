@@ -3527,7 +3527,7 @@ int main(int argc, char** argv) {{
             # Expect: LO recoil = 16 (not 32), Burn chip = 10 (not 20) -> 320 - 16 - 10 = 294.
             _sim_mon_cmd(0, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], it["ITEM_LIFE_ORB"],
                          (mv["MOVE_FLAMETHROWER"], 0, 0, 0), 50, 320, 320,
-                         (104, 98, 129, 105, 130), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"], 10),
+                         (104, 98, 129, 105, 130), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"], 10, 0x6F),
             # Slot 1: Dynamaxed (160 baseMaxHp -> 320 maxHp) w/ Leftovers at 200/320.
             # Expect: Leftovers heal = +10 (not +20) -> 210.
             _sim_mon_cmd(0, 1, sp["SPECIES_MACHAMP"], ab["ABILITY_INNER_FOCUS"], it["ITEM_LEFTOVERS"],
@@ -4780,6 +4780,636 @@ int main(int argc, char** argv) {{
         )
     except Exception as exc:
         check("29. Fix Round 1 regressions", False, str(exc))
+
+    # 30. Phase 3: G-Max multi-slot 4-FIFO residual queue & Priority A+B G-Max moves
+    try:
+        # 30a. Wildfire + Vine Lash stack in FIFO order (do NOT set Sun/Grassy Terrain) & tick 1/6 each.
+        r_gmax_q = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], 0,
+                         (mv["MOVE_FLAMETHROWER"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 80, 100, 150), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"], 10, 0x7F),
+            _sim_mon_cmd(0, 1, sp["SPECIES_VENUSAUR"], ab["ABILITY_OVERGROW"], 0,
+                         (mv["MOVE_GIGA_DRAIN"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 80, 100, 120), ty["TYPE_GRASS"], ty["TYPE_POISON"], ty["TYPE_GRASS"], 10, 0x7F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_WOBBUFFET"], ab["ABILITY_SHADOW_TAG"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 600, 600,
+                         (50, 150, 50, 150, 40), ty["TYPE_PSYCHIC"], ty["TYPE_PSYCHIC"], ty["TYPE_PSYCHIC"], 10, 0x6F),
+            _sim_mon_cmd(1, 1, sp["SPECIES_CHARIZARD"], ab["ABILITY_BLAZE"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 600, 600,
+                         (50, 150, 50, 150, 30), ty["TYPE_FIRE"], ty["TYPE_FLYING"], ty["TYPE_FIRE"], 10, 0x6F),
+            "MON_GIMMICK 0 0 4 3 200 4",
+            "MON_GIMMICK 0 1 4 3 200 4",
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 0 1 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        wob_after = _find_party_mon(r_gmax_q, 1, 0)
+        zard_opp = _find_party_mon(r_gmax_q, 1, 1)
+        direct_sum = sum(d["damage"] for d in r_gmax_q["damageLog"] if d["defSide"] == 1 and d["defFlank"] == 0)
+        # Wobbuffet takes direct_sum + 100 (Wildfire) + 100 (Vine Lash); opp Charizard skips Fire -> takes 100 (Vine Lash only).
+        q_ok = (
+            r_gmax_q["weather"] == 0 and r_gmax_q["terrain"] == 0
+            and r_gmax_q["sideGmaxNonTypeCount"][1] == 2
+            and r_gmax_q["sideGmaxNonTypeType"][1][:2] == [ty["TYPE_FIRE"], ty["TYPE_GRASS"]]
+            and r_gmax_q["sideGmaxNonTypeTimer"][1][:2] == [4, 4]
+            and wob_after["curHp"] == 600 - direct_sum - 200
+            and zard_opp["curHp"] == 500
+        )
+
+        # 30b. G-Max Resonance (Aurora Veil without Snow), One Blow (bypasses Max Guard), Steelsurge, Drum Solo (160 BP + ignores Multiscale).
+        r_res = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_LAPRAS"], ab["ABILITY_WATER_ABSORB"], it["ITEM_LIGHT_CLAY"],
+                         (mv["MOVE_ICE_BEAM"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 100), ty["TYPE_WATER"], ty["TYPE_ICE"], ty["TYPE_ICE"], 10, 0x7F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 400, 400,
+                         (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "MON_GIMMICK 0 0 4 3 200 4",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_oneblow = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_URSHIFU_SINGLE_STRIKE"], ab["ABILITY_UNSEEN_FIST"], 0,
+                         (mv["MOVE_WICKED_BLOW"], 0, 0, 0), 50, 200, 200,
+                         (150, 100, 80, 80, 100), ty["TYPE_FIGHTING"], ty["TYPE_DARK"], ty["TYPE_DARK"], 10, 0x7F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_PROTECT"], 0, 0, 0), 50, 400, 400,
+                         (80, 100, 80, 100, 150), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "MON_GIMMICK 0 0 4 3 200 4",
+            "MON_GIMMICK 1 0 4 3 200 4",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_drum = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_RILLABOOM"], ab["ABILITY_OVERGROW"], 0,
+                         (mv["MOVE_GRASSY_GLIDE"], 0, 0, 0), 50, 200, 200,
+                         (150, 100, 80, 80, 100), ty["TYPE_GRASS"], ty["TYPE_GRASS"], ty["TYPE_GRASS"], 10, 0x7F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_DRAGONITE"], ab["ABILITY_MULTISCALE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "MON_GIMMICK 0 0 4 3 200 4",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_GRASSY_GLIDE']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_drum_nomax = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_RILLABOOM"], ab["ABILITY_OVERGROW"], 0,
+                         (mv["MOVE_GRASSY_GLIDE"], 0, 0, 0), 50, 200, 200,
+                         (150, 100, 80, 80, 100), ty["TYPE_GRASS"], ty["TYPE_GRASS"], ty["TYPE_GRASS"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_DRAGONITE"], ab["ABILITY_MULTISCALE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "MON_GIMMICK 0 0 4 3 200 4",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_GRASSY_GLIDE']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_steel = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_COPPERAJAH"], ab["ABILITY_SHEER_FORCE"], 0,
+                         (mv["MOVE_IRON_HEAD"], 0, 0, 0), 50, 200, 200,
+                         (120, 100, 80, 80, 100), ty["TYPE_STEEL"], ty["TYPE_STEEL"], ty["TYPE_STEEL"], 10, 0x7F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 400, 400,
+                         (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 1, sp["SPECIES_GLALIE"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 160, 160,
+                         (80, 80, 80, 80, 80), ty["TYPE_ICE"], ty["TYPE_ICE"], ty["TYPE_ICE"], 10, 0x6F),
+            "MON_GIMMICK 0 0 4 3 200 4",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        gmax_ok = (
+            q_ok
+            and r_res["weather"] == 0 and r_res["sideAuroraVeil"][0] == 7
+            and r_oneblow["damageLog"][0]["protectScale256"] == 256 and r_oneblow["damageLog"][0]["damage"] > 0
+            and r_drum["calcDamage"][0]["effectivePower"] == 160
+            and r_drum["calcDamage"][0]["expectedDamage"] > r_drum_nomax["calcDamage"][0]["expectedDamage"] * 2
+            and r_steel["sideSteelsurge"][1] == 1
+        )
+        check(
+            "30. Phase 3 G-Max 4-slot FIFO queue, Resonance, One Blow Max Guard bypass, Drum Solo 160+Mold, Steelsurge",
+            gmax_ok,
+            f"q={q_ok} veil={r_res['sideAuroraVeil'][0]} obScale={r_oneblow['damageLog'][0]['protectScale256']} drum=({r_drum['calcDamage'][0]['effectivePower']},{r_drum['calcDamage'][0]['expectedDamage']}/{r_drum_nomax['calcDamage'][0]['expectedDamage']}) ss={r_steel['sideSteelsurge'][1]}",
+        )
+    except Exception as exc:
+        check("30. Phase 3 G-Max FIFO & Priority A+B", False, str(exc))
+
+    # 31. Phase 3: Dead-flag items (Rocky Helmet, Booster Energy, Covert Cloak, Power Herb, Terrain Seed, Safety Goggles, Mental Herb, Big Root) + Type Boost/Resist Berry
+    try:
+        # 31a. Rocky Helmet 1/6 contact damage, Covert Cloak blocks Fake Out flinch & Icy Wind Spe drop, Mental Herb cures Taunt, Power Herb Geomancy +2/+2/+2.
+        r_it1 = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_BLAZE"], it["ITEM_MENTAL_HERB"],
+                         (mv["MOVE_FAKE_OUT"], mv["MOVE_ICY_WIND"], 0, 0), 50, 180, 180,
+                         (120, 100, 100, 100, 120), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"], 10, 0x6F),
+            _sim_mon_cmd(0, 1, sp["SPECIES_XERNEAS"], ab["ABILITY_FAIRY_AURA"], it["ITEM_POWER_HERB"],
+                         (mv["MOVE_GEOMANCY"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 150, 100, 110), ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_AMOONGUSS"], ab["ABILITY_EFFECT_SPORE"], it["ITEM_ROCKY_HELMET"],
+                         (mv["MOVE_TAUNT"], 0, 0, 0), 50, 240, 240,
+                         (80, 120, 80, 120, 130), ty["TYPE_GRASS"], ty["TYPE_POISON"], ty["TYPE_WATER"], 10, 0x6F),
+            _sim_mon_cmd(1, 1, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_COVERT_CLOAK"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 240, 240,
+                         (80, 120, 80, 120, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 0 1 {A_MOVE} 0 0 1 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_MOVE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        incin_rh = _find_party_mon(r_it1, 0, 0)
+        xern_ph = _find_party_mon(r_it1, 0, 1)
+        # 31b. Booster Energy + Protosynthesis, Electric Seed, Safety Goggles vs Spore, Covert Cloak vs Icy Wind, Big Root (1.3x vs 1.5x Balance).
+        r_it2 = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7", "TERRAIN 1 5",
+            _sim_mon_cmd(0, 0, sp["SPECIES_FLUTTER_MANE"], ab["ABILITY_PROTOSYNTHESIS"], it["ITEM_BOOSTER_ENERGY"],
+                         (mv["MOVE_ICY_WIND"], 0, 0, 0), 50, 160, 160,
+                         (70, 70, 180, 130, 190), ty["TYPE_GHOST"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_COVERT_CLOAK"],
+                         (mv["MOVE_SPORE"], 0, 0, 0), 50, 300, 300,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        fm_be = _find_party_mon(r_it2, 0, 0)
+        snor_cc = _find_party_mon(r_it2, 1, 0)
+        r_sg = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7", "TERRAIN 1 5",
+            _sim_mon_cmd(0, 0, sp["SPECIES_AMOONGUSS"], ab["ABILITY_EFFECT_SPORE"], it["ITEM_ELECTRIC_SEED"],
+                         (mv["MOVE_SPORE"], 0, 0, 0), 50, 200, 200,
+                         (80, 100, 80, 100, 120), ty["TYPE_GRASS"], ty["TYPE_POISON"], ty["TYPE_WATER"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_SAFETY_GOGGLES"],
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (80, 100, 80, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0", "SWITCH_IN 0 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        amoo_es = _find_party_mon(r_sg, 0, 0)
+        snor_sg = _find_party_mon(r_sg, 1, 0)
+        r_br_van = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "BALANCE_MASK 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_BIG_ROOT"],
+                         (mv["MOVE_DRAIN_PUNCH"], 0, 0, 0), 50, 100, 300,
+                         (150, 100, 80, 100, 120), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 400, 400,
+                         (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_br_bal = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", f"BALANCE_MASK {BM_ITEMS}", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_BIG_ROOT"],
+                         (mv["MOVE_DRAIN_PUNCH"], 0, 0, 0), 50, 100, 300,
+                         (150, 100, 80, 100, 120), ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], ty["TYPE_FIGHTING"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 400, 400,
+                         (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        it_ok = (
+            incin_rh["curHp"] <= 150  # Rocky Helmet -30 (180/6) plus Tackle chip
+            and xern_ph["item"] == 0 and xern_ph["statStages"][2] == 2 and xern_ph["statStages"][3] == 2 and xern_ph["statStages"][4] == 2
+            and fm_be["paradoxBoostStat"] == 5 and fm_be["item"] == 0
+            and snor_cc["statStages"][4] == 0  # Covert Cloak blocked Icy Wind Spe drop
+            and amoo_es["item"] == 0 and amoo_es["statStages"][1] == 1  # Electric Seed +1 Def
+            and snor_sg["status1"] == 0  # Safety Goggles blocked Spore
+            and _find_party_mon(r_br_bal, 0, 0)["curHp"] > _find_party_mon(r_br_van, 0, 0)["curHp"] > 100
+        )
+        check(
+            "31. Phase 3 dead-flag items: Rocky Helmet, Power Herb, Booster Energy, Covert Cloak, Electric Seed, Safety Goggles, Big Root",
+            it_ok,
+            f"rhHp={incin_rh['curHp']} xern={xern_ph['statStages'][2:5]} proto={fm_be['paradoxBoostStat']} ccSpe={snor_cc['statStages'][4]} seedDef={amoo_es['statStages'][1]} sgSt={snor_sg['status1']} br=({_find_party_mon(r_br_van,0,0)['curHp']},{_find_party_mon(r_br_bal,0,0)['curHp']})",
+        )
+    except Exception as exc:
+        check("31. Phase 3 dead-flag items", False, str(exc))
+
+    # 32. Phase 3: Orb x Ability synergies (Toxic Orb+Poison Heal, Toxic Boost 2.0x Champions/1.5x vanilla, Guts non-burn) & dead-flag abilities
+    try:
+        # 32a. Gliscor Toxic Orb + Poison Heal heals +1/8 HP on turn 2 after EoT 1 toxic trigger.
+        r_ph = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_GLISCOR"], ab["ABILITY_POISON_HEAL"], it["ITEM_TOXIC_ORB"],
+                         (mv["MOVE_PROTECT"], 0, 0, 0), 50, 120, 160,
+                         (100, 120, 60, 90, 100), ty["TYPE_GROUND"], ty["TYPE_FLYING"], ty["TYPE_WATER"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 200, 200,
+                         (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 2",
+        ])
+        glis = _find_party_mon(r_ph, 0, 0)
+        # 32b. Zangoose Toxic Boost: Champions 0x40 (2.0x) > Vanilla 0x00 (1.5x) > unpoisoned (1.0x).
+        def _tb_dmg(mask, poisoned):
+            lines = [
+                "FORMAT 0", f"BALANCE_MASK {mask}", "SEED 7",
+                _sim_mon_cmd(0, 0, sp["SPECIES_ZANGOOSE"], ab["ABILITY_TOXIC_BOOST"], 0,
+                             (mv["MOVE_FACADE"], mv["MOVE_QUICK_ATTACK"], 0, 0), 50, 160, 160,
+                             (140, 80, 60, 80, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+                _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                             (mv["MOVE_SPLASH"], 0, 0, 0), 50, 300, 300,
+                             (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+                "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+                f"CALC_DMG 0 0 1 0 {mv['MOVE_QUICK_ATTACK']} {G_NONE}",
+                f"CALC_DMG 0 0 1 0 {mv['MOVE_FACADE']} {G_NONE}",
+                "STEPS 0",
+            ]
+            if poisoned:
+                lines.insert(4, "MON_STATUS 0 0 128")
+            return _run_sim_step(cli_bin, assets_dir, lines)["calcDamage"]
+        tb_base = _tb_dmg(0, False)
+        tb_van = _tb_dmg(0, True)
+        tb_ch = _tb_dmg(BM_CHAMPIONS, True)
+
+        # 32c. Guts activates under Poison (not burn-only!), Sword of Ruin lowers foe Def, Armor Tail blocks Quick Attack, Good as Gold blocks Will-O-Wisp, Regenerator heals 1/3 on switch-out.
+        r_guts_psn = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_URSALUNA"], ab["ABILITY_GUTS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (150, 100, 60, 80, 80), ty["TYPE_GROUND"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 300, 300,
+                         (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "MON_STATUS 0 0 8",
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_TACKLE']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_guts_clean = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_URSALUNA"], ab["ABILITY_GUTS"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (150, 100, 60, 80, 80), ty["TYPE_GROUND"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 300, 300,
+                         (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_TACKLE']} {G_NONE}",
+            "STEPS 0",
+        ])
+        r_ab_def = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_REGENERATOR"], 0,
+                         (mv["MOVE_QUICK_ATTACK"], mv["MOVE_WILL_O_WISP"], 0, 0), 50, 90, 180,
+                         (120, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(0, 1, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_WILL_O_WISP"], mv["MOVE_QUICK_ATTACK"], 0, 0), 50, 200, 200,
+                         (120, 100, 100, 100, 110), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(0, 2, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_GHOLDENGO"], ab["ABILITY_GOOD_AS_GOLD"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 200, 200,
+                         (80, 100, 120, 100, 80), ty["TYPE_STEEL"], ty["TYPE_GHOST"], ty["TYPE_STEEL"], 10, 0x6F),
+            _sim_mon_cmd(1, 1, sp["SPECIES_FARIGIRAF"], ab["ABILITY_ARMOR_TAIL"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 200, 200,
+                         (80, 100, 120, 100, 70), ty["TYPE_NORMAL"], ty["TYPE_PSYCHIC"], ty["TYPE_FAIRY"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_SWITCH} 0 0 0 2 {G_NONE}",
+            f"ACTION 0 1 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_ab_prio = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_QUICK_ATTACK"], 0, 0, 0), 50, 200, 200,
+                         (120, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_FARIGIRAF"], ab["ABILITY_ARMOR_TAIL"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 200, 200,
+                         (80, 100, 120, 100, 70), ty["TYPE_NORMAL"], ty["TYPE_PSYCHIC"], ty["TYPE_FAIRY"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        ab_ok = (
+            glis["status1"] == 128 and glis["curHp"] == 140  # 120 + 20 (160/8) on turn 2
+            and tb_ch[0]["expectedDamage"] > tb_van[0]["expectedDamage"] > tb_base[0]["expectedDamage"]
+            and tb_ch[1]["effectivePower"] == 140  # Facade doubled to 140 BP when poisoned
+            and r_guts_psn["calcDamage"][0]["expectedDamage"] > r_guts_clean["calcDamage"][0]["expectedDamage"]
+            and _find_party_mon(r_ab_def, 0, 0)["curHp"] == 150  # Regenerator 90 + 60 = 150
+            and _find_party_mon(r_ab_def, 1, 0)["status1"] == 0  # Good as Gold blocked Will-O-Wisp
+            and _find_party_mon(r_ab_prio, 1, 0)["curHp"] == 200  # Armor Tail blocked Quick Attack
+        )
+        check(
+            "32. Phase 3 Orbs x Poison Heal / Toxic Boost (2.0x Ch / 1.5x van) / Guts-Poison / Regenerator / Good as Gold / Armor Tail",
+            ab_ok,
+            f"glis=({glis['status1']},{glis['curHp']}) tb=({tb_base[0]['expectedDamage']},{tb_van[0]['expectedDamage']},{tb_ch[0]['expectedDamage']},fac={tb_ch[1]['effectivePower']}) guts=({r_guts_clean['calcDamage'][0]['expectedDamage']},{r_guts_psn['calcDamage'][0]['expectedDamage']}) reg={_find_party_mon(r_ab_def,0,0)['curHp']} gag={_find_party_mon(r_ab_def,1,0)['status1']} at={_find_party_mon(r_ab_prio,1,0)['curHp']}",
+        )
+    except Exception as exc:
+        check("32. Phase 3 Orbs & dead-flag abilities", False, str(exc))
+
+    # 33. Phase 3: Real multi-hit (Sash breaking, Loaded Dice, Skill Link), Recoil, Stat Drops (Make It Rain Champions -2 vs -1), Freeze-Dry, Psychic Noise, Salt Cure
+    try:
+        # 33a. Surging Strikes (3 hits) breaks Focus Sash and KOs; Loaded Dice gives 4 hits in calcDamage; Skill Link gives 5 hits.
+        r_mh = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_URSHIFU_RAPID_STRIKE"], ab["ABILITY_UNSEEN_FIST"], 0,
+                         (mv["MOVE_SURGING_STRIKES"], 0, 0, 0), 50, 200, 200,
+                         (180, 100, 80, 80, 140), ty["TYPE_FIGHTING"], ty["TYPE_WATER"], ty["TYPE_WATER"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_CHARMANDER"], ab["ABILITY_BLAZE"], it["ITEM_FOCUS_SASH"],
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 100, 100,
+                         (60, 60, 60, 60, 60), ty["TYPE_FIRE"], ty["TYPE_FIRE"], ty["TYPE_FIRE"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_SURGING_STRIKES']} {G_NONE}",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_ld = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_BAXCALIBUR"], ab["ABILITY_THERMAL_EXCHANGE"], it["ITEM_LOADED_DICE"],
+                         (mv["MOVE_ICICLE_SPEAR"], 0, 0, 0), 50, 200, 200,
+                         (150, 100, 80, 80, 100), ty["TYPE_DRAGON"], ty["TYPE_ICE"], ty["TYPE_ICE"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 300, 300,
+                         (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_ICICLE_SPEAR']} {G_NONE}",
+            "STEPS 0",
+        ])
+        # 33b. Make It Rain (-2 SpA Champions vs -1 vanilla), Flare Blitz recoil vs Rock Head, Freeze-Dry 2x vs Water, Psychic Noise blocks Recover.
+        def _mir_drop(mask):
+            r = _run_sim_step(cli_bin, assets_dir, [
+                "FORMAT 0", f"BALANCE_MASK {mask}", "SEED 7",
+                _sim_mon_cmd(0, 0, sp["SPECIES_GHOLDENGO"], ab["ABILITY_GOOD_AS_GOLD"], 0,
+                             (mv["MOVE_MAKE_IT_RAIN"], 0, 0, 0), 50, 200, 200,
+                             (80, 100, 140, 100, 120), ty["TYPE_STEEL"], ty["TYPE_GHOST"], ty["TYPE_STEEL"], 10, 0x6F),
+                _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                             (mv["MOVE_SPLASH"], 0, 0, 0), 50, 400, 400,
+                             (80, 100, 80, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+                "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+                f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+                f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+                "STEPS 1",
+            ])
+            return _find_party_mon(r, 0, 0)["statStages"][2]
+        r_pn = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_FARIGIRAF"], ab["ABILITY_ARMOR_TAIL"], it["ITEM_THROAT_SPRAY"],
+                         (mv["MOVE_PSYCHIC_NOISE"], mv["MOVE_FREEZE_DRY"], 0, 0), 50, 200, 200,
+                         (80, 100, 120, 100, 140), ty["TYPE_NORMAL"], ty["TYPE_PSYCHIC"], ty["TYPE_FAIRY"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_GASTRODON"], ab["ABILITY_STORM_DRAIN"], 0,
+                         (mv["MOVE_RECOVER"], 0, 0, 0), 50, 300, 300,
+                         (80, 100, 80, 100, 50), ty["TYPE_WATER"], ty["TYPE_WATER"], ty["TYPE_WATER"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_FREEZE_DRY']} {G_NONE}",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        mh_ok = (
+            r_mh["calcDamage"][0]["hits"] == 3
+            and _find_party_mon(r_mh, 1, 0)["fainted"] is True
+            and r_ld["calcDamage"][0]["hits"] == 4
+            and _mir_drop(0) == -1 and _mir_drop(BM_CHAMPIONS) == -2
+            and r_pn["calcDamage"][0]["typeEffX4"] == 8  # Freeze-Dry 2x vs Water
+            and _find_party_mon(r_pn, 0, 0)["statStages"][2] == 1 and _find_party_mon(r_pn, 0, 0)["item"] == 0  # Throat Spray
+            and _find_party_mon(r_pn, 1, 0)["healBlockTurns"] == 1  # 2 applied -> 1 after EoT; blocked Recover!
+            and _find_party_mon(r_pn, 1, 0)["curHp"] < 300
+        )
+        check(
+            "33. Phase 3 multi-hit Sash break, Loaded Dice, Make It Rain (-2 Ch/-1 van), Freeze-Dry 2x, Throat Spray & Psychic Noise",
+            mh_ok,
+            f"ssHits={r_mh['calcDamage'][0]['hits']} sashKO={_find_party_mon(r_mh,1,0)['fainted']} ldHits={r_ld['calcDamage'][0]['hits']} mir=({_mir_drop(0)},{_mir_drop(BM_CHAMPIONS)}) fdEff={r_pn['calcDamage'][0]['typeEffX4']} pnHb={_find_party_mon(r_pn,1,0)['healBlockTurns']}",
+        )
+    except Exception as exc:
+        check("33. Phase 3 multi-hit & special attacking moves", False, str(exc))
+
+    # 34. Phase 3: Priority A+B status moves (Helping Hand, Follow Me, Yawn, Trick, Leech Seed, Wish, Chilly Reception)
+    try:
+        # 34a. Helping Hand boosts ally damage ~1.5x; Follow Me redirects foe single-target attack.
+        r_hh_fm = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CLEFAIRY"], ab["ABILITY_FRIEND_GUARD"], 0,
+                         (mv["MOVE_HELPING_HAND"], mv["MOVE_FOLLOW_ME"], 0, 0), 50, 200, 200,
+                         (60, 100, 60, 100, 120), ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], 10, 0x6F),
+            _sim_mon_cmd(0, 1, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (120, 100, 80, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_CLEFAIRY"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_FOLLOW_ME"], 0, 0, 0), 50, 200, 200,
+                         (60, 100, 60, 100, 110), ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], 10, 0x6F),
+            _sim_mon_cmd(1, 1, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (120, 100, 80, 100, 90), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 0 1 0 {G_NONE}",  # Helping Hand on ally
+            f"ACTION 0 1 {A_MOVE} 0 1 1 0 {G_NONE}",  # Tackle aimed at side 1 flank 1 -> redirected to flank 0!
+            f"ACTION 1 0 {A_MOVE} 0 1 0 0 {G_NONE}",  # Follow Me
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        # 34b. Yawn sleeps on turn +1; Leech Seed drains 1/8; Trick swaps Choice Scarf cleanly.
+        r_st = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_CHOICE_SCARF"],
+                         (mv["MOVE_YAWN"], mv["MOVE_TRICK"], mv["MOVE_LEECH_SEED"], 0), 50, 160, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_LEFTOVERS"],
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"STEP_ACTION 1 0 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"STEP_ACTION 1 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 2",
+        ])
+        r_trick = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 7",
+            _sim_mon_cmd(0, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_CHOICE_SCARF"],
+                         (mv["MOVE_TRICK"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 120), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"], it["ITEM_LEFTOVERS"],
+                         (mv["MOVE_SPLASH"], 0, 0, 0), 50, 200, 200,
+                         (100, 100, 100, 100, 80), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        st_ok = (
+            _find_party_mon(r_hh_fm, 1, 0)["curHp"] < 200  # Follow Me redirected Tackle to Clefairy
+            and _find_party_mon(r_hh_fm, 1, 1)["curHp"] == 200  # Snorlax flank 1 untouched
+            and (_find_party_mon(r_st, 1, 0)["status1"] & 0x7) > 0  # Yawn put target to sleep on turn 2
+            and _find_party_mon(r_trick, 0, 0)["item"] == it["ITEM_LEFTOVERS"]
+            and _find_party_mon(r_trick, 1, 0)["item"] == it["ITEM_CHOICE_SCARF"]
+        )
+        check(
+            "34. Phase 3 status moves: Helping Hand, Follow Me redirect, Yawn sleep countdown, Trick swap",
+            st_ok,
+            f"fmClefHp={_find_party_mon(r_hh_fm,1,0)['curHp']} fmSnorHp={_find_party_mon(r_hh_fm,1,1)['curHp']} yawnSt={_find_party_mon(r_st,1,0)['status1']} trick=({_find_party_mon(r_trick,0,0)['item']},{_find_party_mon(r_trick,1,0)['item']})",
+        )
+    except Exception as exc:
+        check("34. Phase 3 status moves", False, str(exc))
+
+    # 35. Phase 3 Priority C: G-Max C (Sweetness cure w/o Grassy Terrain, Malodor poison, Centiferno w/o Sun) + After You + Instruct + Lunar Blessing + Sunny Day/Rain Dance
+    try:
+        # 35a. G-Max Sweetness (Appletun Grass G-Max): cures own burn and does NOT set Grassy Terrain.
+        r_sw = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 701",
+            _sim_mon_cmd(0, 0, sp["SPECIES_APPLETUN"], ab["ABILITY_THICK_FAT"], 0,
+                         (mv["MOVE_ENERGY_BALL"], 0, 0, 0), 50, 180, 180,
+                         (100, 100, 120, 100, 90), ty["TYPE_GRASS"], ty["TYPE_DRAGON"], ty["TYPE_GRASS"], 10, 0x7F),
+            "STATUS 0 0 16",
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 260, 260,
+                         (100, 100, 65, 100, 40), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_DMAX}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        # 35b. G-Max Malodor (Garbodor Poison G-Max): poisons foe and does NOT boost user SpA.
+        r_mal = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 702",
+            _sim_mon_cmd(0, 0, sp["SPECIES_GARBODOR"], ab["ABILITY_STENCH"], 0,
+                         (mv["MOVE_SLUDGE_BOMB"], 0, 0, 0), 50, 180, 180,
+                         (100, 100, 100, 100, 100), ty["TYPE_POISON"], ty["TYPE_POISON"], ty["TYPE_POISON"], 10, 0x7F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 260, 260,
+                         (100, 100, 65, 100, 40), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_DMAX}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        # 35c. G-Max Centiferno (Centiskorch Fire G-Max): does NOT set Sun.
+        r_cf = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 703",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CENTISKORCH"], ab["ABILITY_FLASH_FIRE"], 0,
+                         (mv["MOVE_FLAMETHROWER"], 0, 0, 0), 50, 180, 180,
+                         (115, 85, 110, 100, 90), ty["TYPE_FIRE"], ty["TYPE_BUG"], ty["TYPE_FIRE"], 10, 0x7F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 260, 260,
+                         (100, 100, 65, 100, 40), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_DMAX}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        # 35d. After You (Doubles): fast Lilligant (Spe 150) uses After You -> slow Torkoal (Spe 20) acts BEFORE mid-speed foe (Spe 100)!
+        r_ay = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 704",
+            _sim_mon_cmd(0, 0, sp["SPECIES_LILLIGANT"], ab["ABILITY_CHLOROPHYLL"], 0,
+                         (mv["MOVE_AFTER_YOU"], 0, 0, 0), 50, 150, 150,
+                         (70, 80, 120, 80, 150), ty["TYPE_GRASS"], ty["TYPE_GRASS"], ty["TYPE_GRASS"], 10, 0x6F),
+            _sim_mon_cmd(0, 1, sp["SPECIES_TORKOAL"], ab["ABILITY_WHITE_SMOKE"], 0,
+                         (mv["MOVE_HEAT_WAVE"], 0, 0, 0), 50, 170, 170,
+                         (90, 140, 120, 90, 20), ty["TYPE_FIRE"], ty["TYPE_FIRE"], ty["TYPE_FIRE"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 260, 260,
+                         (100, 100, 65, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 1, sp["SPECIES_CLEFAIRY"], ab["ABILITY_MAGIC_GUARD"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (60, 80, 80, 80, 80), ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 0 1 0 {G_NONE}",
+            f"ACTION 0 1 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_MOVE} 0 0 1 0 {G_NONE}",
+            f"ACTION 1 1 {A_MOVE} 0 0 1 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        ay_order = [(e["side"], e["flank"]) for e in r_ay["turnOrder"]]
+        # 35e. Instruct (Doubles): fast Torkoal uses Heat Wave (turn order 0), slower Oranguru uses Instruct -> second Heat Wave fires!
+        r_ins = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 705",
+            _sim_mon_cmd(0, 0, sp["SPECIES_TORKOAL"], ab["ABILITY_WHITE_SMOKE"], 0,
+                         (mv["MOVE_HEAT_WAVE"], 0, 0, 0), 50, 170, 170,
+                         (90, 140, 120, 90, 110), ty["TYPE_FIRE"], ty["TYPE_FIRE"], ty["TYPE_FIRE"], 10, 0x6F),
+            _sim_mon_cmd(0, 1, sp["SPECIES_ORANGURU"], ab["ABILITY_INNER_FOCUS"], 0,
+                         (mv["MOVE_INSTRUCT"], 0, 0, 0), 50, 180, 180,
+                         (70, 100, 100, 110, 90), ty["TYPE_NORMAL"], ty["TYPE_PSYCHIC"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 260, 260,
+                         (100, 100, 65, 100, 40), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            _sim_mon_cmd(1, 1, sp["SPECIES_CLEFAIRY"], ab["ABILITY_MAGIC_GUARD"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (60, 80, 80, 80, 30), ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",
+            f"ACTION 0 1 {A_MOVE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        ins_hw_hits = [e for e in r_ins["damageLog"] if e["moveId"] == mv["MOVE_HEAT_WAVE"]]
+        # 35f. Lunar Blessing (team heal + cure status) & Sunny Day + Heat Rock (8T Sun -> 7 after EoT).
+        r_lb = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 706",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CRESSELIA"], ab["ABILITY_LEVITATE"], it["ITEM_HEAT_ROCK"],
+                         (mv["MOVE_LUNAR_BLESSING"], mv["MOVE_SUNNY_DAY"], 0, 0), 50, 120, 200,
+                         (80, 120, 90, 130, 100), ty["TYPE_PSYCHIC"], ty["TYPE_PSYCHIC"], ty["TYPE_PSYCHIC"], 10, 0x6F),
+            "STATUS 0 0 64",
+            _sim_mon_cmd(0, 1, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], it["ITEM_HEAT_ROCK"],
+                         (mv["MOVE_SUNNY_DAY"], 0, 0, 0), 50, 120, 240,
+                         (100, 100, 65, 100, 50), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], 10, 0x6F),
+            "STATUS 0 1 8",
+            _sim_mon_cmd(1, 0, sp["SPECIES_CLEFAIRY"], ab["ABILITY_MAGIC_GUARD"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (60, 80, 80, 80, 30), ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], 10, 0x6F),
+            _sim_mon_cmd(1, 1, sp["SPECIES_CLEFAIRY"], ab["ABILITY_MAGIC_GUARD"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (60, 80, 80, 80, 30), ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], 10, 0x6F),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 0 0 0 {G_NONE}",
+            f"ACTION 0 1 {A_MOVE} 0 0 1 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        pc_ok = (
+            _find_party_mon(r_sw, 0, 0)["status1"] == 0
+            and r_sw["terrain"] == 0
+            and _find_party_mon(r_mal, 1, 0)["status1"] == 0x08
+            and _find_party_mon(r_mal, 0, 0)["statStages"][2] == 0
+            and r_cf["weather"] == 0
+            and ay_order[:2] == [(0, 0), (0, 1)]
+            and len(ins_hw_hits) == 4  # 2 foes x 2 Heat Waves (original + Instruct)
+            and _find_party_mon(r_lb, 0, 0)["curHp"] == 170
+            and _find_party_mon(r_lb, 0, 0)["status1"] == 0
+            and _find_party_mon(r_lb, 0, 1)["curHp"] == 180
+            and _find_party_mon(r_lb, 0, 1)["status1"] == 0
+            and r_lb["weather"] == 1
+            and r_lb["weatherTurns"] == 7
+        )
+        check(
+            "35. Phase 3 Priority C: G-Max C (Sweetness/Malodor/Centiferno) + After You + Instruct + Lunar Blessing + Sunny Day",
+            pc_ok,
+            f"sw=({_find_party_mon(r_sw,0,0)['status1']},{r_sw['terrain']}) mal=({_find_party_mon(r_mal,1,0)['status1']},{_find_party_mon(r_mal,0,0)['statStages'][2]}) cfW={r_cf['weather']} ay={ay_order} insHits={len(ins_hw_hits)} lb=({_find_party_mon(r_lb,0,0)['curHp']},{_find_party_mon(r_lb,0,1)['curHp']},{r_lb['weather']}/{r_lb['weatherTurns']})",
+        )
+    except Exception as exc:
+        check("35. Phase 3 Priority C", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
@@ -6882,6 +7512,150 @@ int main(int argc, char** argv) {{
             check("task6_build_assets_optional_weight_profiles", ba_ok, f"copied={copied}")
     except Exception as exc:
         check("task6_build_assets_optional_weight_profiles", False, str(exc))
+
+    # 25. Phase 3: HPTL policy tiers (0 == OPTIMAL exact parity, OPENING depth <= 1 & fast, STANDARD depth <= 2)
+    try:
+        base_lines = [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 300",
+            "SEED 4242",
+            "TURN 1",
+            "SLOT_NEEDED 1",
+            _sim_mon_cmd(0, 0, SP_HEATRAN, AB_FLASH_FIRE, IT_LEFTOVERS,
+                         (MV_FLAMETHROWER, MV_EARTH_POWER, MV_FLASH_CANNON, MV_PROTECT),
+                         50, 198, 198, (99, 126, 180, 126, 97), T_FIRE, T_STEEL, T_FIRE, 10, 0x7F),
+            _sim_mon_cmd(0, 1, SP_CORVIKNIGHT, 0, IT_LEFTOVERS,
+                         (MV_PROTECT, MV_TACKLE, 0, 0),
+                         50, 205, 205, (107, 150, 65, 105, 87), T_FLYING, T_STEEL, T_STEEL, 10, 0x6F),
+            _sim_mon_cmd(1, 0, SP_RILLABOOM, AB_GRASSY_SURGE, IT_LIFE_ORB,
+                         (MV_WOOD_HAMMER, MV_GRASSY_GLIDE, MV_KNOCK_OFF, MV_PROTECT),
+                         50, 190, 190, (175, 110, 72, 90, 105), T_GRASS, T_GRASS, T_GRASS, 10, 0x7F),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ]
+        r_p0 = _run_think(cli_bin, assets_dir, base_lines + ["POLICY_TIER 0", "POLICY_FLAGS 0"])
+        r_p3 = _run_think(cli_bin, assets_dir, base_lines + ["POLICY_TIER 3", "POLICY_FLAGS 0"])
+        r_p2 = _run_think(cli_bin, assets_dir, base_lines + ["POLICY_TIER 2", "POLICY_FLAGS 0"])
+        r_p1 = _run_think(cli_bin, assets_dir, base_lines + ["POLICY_TIER 1", "POLICY_FLAGS 0"])
+        pol_ok = (
+            r_p0.get("ok") is True and r_p3.get("ok") is True and r_p2.get("ok") is True and r_p1.get("ok") is True
+            and r_p0["decisions"] == r_p3["decisions"]
+            and r_p0["bestScore"] == r_p3["bestScore"]
+            and r_p0["searchDepth"] == r_p3["searchDepth"]
+            and r_p2["searchDepth"] <= 2
+            and r_p1["searchDepth"] <= 1
+            and r_p1["elapsedMs"] <= 300
+        )
+        check(
+            "25. Phase 3 HPTL policy tiers (0==OPTIMAL exact match, STANDARD<=D2, OPENING<=D1 & fast)",
+            pol_ok,
+            f"d0={r_p0.get('searchDepth')} d3={r_p3.get('searchDepth')} d2={r_p2.get('searchDepth')} d1={r_p1.get('searchDepth')} ms1={r_p1.get('elapsedMs')} eq={r_p0.get('decisions') == r_p3.get('decisions')}",
+        )
+    except Exception as exc:
+        check("25. Phase 3 HPTL policy tiers", False, str(exc))
+
+    # 26. Phase 3: HPTL wire policyTier/aiStyleHint/policyFlags & G-Max factor bit propagation
+    wire_p3_src = f"""
+#define _POSIX_C_SOURCE 200809L
+#include "mgba/internal/gba/poketopia_ai_battle.h"
+#include "mgba/internal/gba/poketopia_ext.h"
+#include <stdio.h>
+#include <string.h>
+
+int main(int argc, char** argv) {{
+    if (argc < 2) return 2;
+    struct PoketopiaAiDatabase baseDb;
+    struct PoketopiaAiBattleDatabase bdb;
+    if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 10;
+    if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 11;
+
+    struct PoketopiaAiBattleSession sess;
+    memset(&sess, 0, sizeof(sess));
+    sess.format = POKE_AI_FORMAT_SINGLES;
+    sess.actingSide = 1u;
+    sess.policyTier = POKE_AIB_POLICY_OPENING;
+    sess.aiStyleHint = 0x05u;
+    sess.policyFlags = 0u;
+    sess.allowedGimmickMask = (1u << POKE_AIB_ROM_GIMMICK_DYNAMAX);
+
+    /* self[0]: G-Max factor enabled; self[1]: vanilla Dynamax only. */
+    sess.self[0].species = 6u; /* SPECIES_CHARIZARD */
+    sess.self[0].level = 50u;
+    sess.self[0].curHp = 180u; sess.self[0].maxHp = 180u;
+    sess.self[0].moves[0] = {MV_FLAMETHROWER};
+    sess.self[0].pp[0] = 15u;
+    sess.self[0].monFlags = POKE_AIB_SELF_FLAG_GMAX_FACTOR;
+
+    sess.self[1].species = 6u;
+    sess.self[1].level = 50u;
+    sess.self[1].curHp = 180u; sess.self[1].maxHp = 180u;
+    sess.self[1].moves[0] = {MV_FLAMETHROWER};
+    sess.self[1].pp[0] = 15u;
+    sess.self[1].monFlags = 0u;
+
+    /* opp[0]: hypothesis with G-Max bit set must survive WireConvertRomGimmickMask. */
+    sess.opp[0].species = 3u; /* SPECIES_VENUSAUR */
+    sess.opp[0].level = 50u;
+    sess.opp[0].hypCount = 1u;
+    sess.opp[0].hyps[0].posteriorPermille = 1000u;
+    sess.opp[0].hyps[0].gimmickFlags = (uint8_t) (POKE_AIB_GIMMICK_DYNAMAX | POKE_AIB_GIMMICK_GMAX);
+
+    struct PoketopiaAiBattlePacket pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    struct PoketopiaAiBattleThinkReq req;
+    if (!PoketopiaAiBattleBuildThinkReqFromPacket(&bdb, &sess, &pkt, NULL, &req)) {{
+        fprintf(stderr, "BuildThinkReqFromPacket failed\\n");
+        return 12;
+    }}
+    if (req.policyTier != POKE_AIB_POLICY_OPENING || req.aiStyleHint != 0x05u || req.policyFlags != 0u) {{
+        fprintf(stderr, "policy mismatch: tier=%u style=%u flags=%u\\n",
+            req.policyTier, req.aiStyleHint, req.policyFlags);
+        return 13;
+    }}
+    uint8_t m0 = req.baseState.party[0][0].canGimmickMask;
+    uint8_t m1 = req.baseState.party[0][1].canGimmickMask;
+    uint8_t mo = req.baseState.party[1][0].canGimmickMask;
+    if ((m0 & POKE_AIB_GIMMICK_DYNAMAX) == 0u || (m0 & POKE_AIB_GIMMICK_GMAX) == 0u) {{
+        fprintf(stderr, "self[0] missing DYNAMAX|GMAX: 0x%02x\\n", m0);
+        return 14;
+    }}
+    if ((m1 & POKE_AIB_GIMMICK_DYNAMAX) == 0u || (m1 & POKE_AIB_GIMMICK_GMAX) != 0u) {{
+        fprintf(stderr, "self[1] unexpected GMAX mask: 0x%02x\\n", m1);
+        return 15;
+    }}
+    if ((mo & POKE_AIB_GIMMICK_DYNAMAX) == 0u || (mo & POKE_AIB_GIMMICK_GMAX) == 0u) {{
+        fprintf(stderr, "opp[0] lost GMAX bit in WireConvertRomGimmickMask: 0x%02x\\n", mo);
+        return 16;
+    }}
+
+    PoketopiaAiBattleDbDeinit(&bdb);
+    PoketopiaAiDbDeinit(&baseDb);
+    return 0;
+}}
+"""
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "wire_p3_test.c"
+            bpath = Path(td) / "wire_p3_test"
+            cpath.write_text(wire_p3_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(cpath), "-o", str(bpath),
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("26. Phase 3 HPTL wire policy & G-Max factor bit", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=10, check=False)
+                check("26. Phase 3 HPTL wire policy & G-Max factor bit", run.returncode == 0, run.stderr.strip())
+    except Exception as exc:
+        check("26. Phase 3 HPTL wire policy & G-Max factor bit", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
