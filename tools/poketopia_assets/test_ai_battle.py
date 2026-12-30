@@ -2349,6 +2349,63 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("12. Passive Bayesian prior and reveal locking", False, str(exc))
 
+    # 13. Multi-set Layer 1 EV/nature/tera separation and unknown-pool (poolId=0) weighting.
+    try:
+        xerneas = sp["SPECIES_XERNEAS"]
+        incin = sp["SPECIES_INCINEROAR"]
+        power_herb = it["ITEM_POWER_HERB"]
+        sitrus = it["ITEM_SITRUS_BERRY"]
+        geomancy = mv["MOVE_GEOMANCY"]
+
+        xern = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 0",
+                f"OPP 0 {xerneas} 50 {ty['TYPE_FAIRY']} {ty['TYPE_FAIRY']} 0",
+            ],
+        )
+        xs0 = _slot_by_idx(xern, 0)
+        xern_geo_hyps = [
+            h for h in xs0["hypotheses"]
+            if h["item"] == power_herb and geomancy in h["moves"]
+        ]
+        xern_geo_prob = sum(h["posteriorPermille"] for h in xern_geo_hyps)
+        xern_distinct_variants = len({
+            (h["nature"], h["evPreset"], h["teraType"]) for h in xern_geo_hyps
+        })
+
+        incin_p0 = _run_belief_dump(
+            cli_bin,
+            assets_dir,
+            [
+                "FORMAT 1",
+                "POOL_ID 0",
+                f"OPP 0 {incin} 50 {ty['TYPE_FIRE']} {ty['TYPE_DARK']} 0",
+            ],
+        )
+        is0 = _slot_by_idx(incin_p0, 0)
+        non_sitrus_prob = sum(
+            h["posteriorPermille"] for h in is0["hypotheses"] if h["item"] != sitrus
+        )
+
+        var_ok = (
+            xs0["posteriorSum"] == 1000
+            and xern_distinct_variants >= 3
+            and xern_geo_prob >= 750
+            and is0["posteriorSum"] == 1000
+            and non_sitrus_prob >= 120
+        )
+        check(
+            "13. Multi-set Layer 1 preserves distinct EV/nature/tera variants and non-Layer-2 prior mass (poolId=0)",
+            var_ok,
+            f"xern_variants={xern_distinct_variants} xern_geo={xern_geo_prob} "
+            f"incin_non_sitrus={non_sitrus_prob}",
+        )
+    except Exception as exc:
+        check("13. Multi-set Layer 1 variant separation & poolId=0 prior", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 
@@ -8508,7 +8565,7 @@ int main(int argc, char** argv) {
         struct PoketopiaSimState sim; memset(&sim, 0, sizeof(sim));
         sim.format = POKE_AI_FORMAT_SINGLES; sim.balanceModeMask = POKE_AI_BALANCE_MASK_CHAMPIONS;
         sim.partyCount[0] = 1u; sim.partyCount[1] = 1u;
-        InitMon(&sim.party[0][0], 143u, 0u, 0u, 0u, 33u, 0u, 400u, 400u, 30u, 1u, 0u);
+        InitMon(&sim.party[0][0], 143u, 17u, 0u, 0u, 33u, 0u, 400u, 400u, 30u, 1u, 0u);
         InitMon(&sim.party[1][0], 727u, 66u, 0u, 0u, 252u, 33u, 200u, 200u, 100u, 11u, 18u);
         sim.party[1][0].teraType = 11u; /* Tera Fire does NOT boost Normal Fake Out */
         sim.party[1][0].canGimmickMask = POKE_AIB_GIMMICK_TERA;
@@ -8516,6 +8573,8 @@ int main(int argc, char** argv) {
         sim.activeIdx[0][0] = 0u; sim.activeIdx[1][0] = 0u;
         struct PoketopiaAiBattleSession sA, sB;
         InitSessPairMode(&bdb, &sim, POKE_AI_FORMAT_SINGLES, sim.balanceModeMask, &sA, &sB);
+        /* Reveal Immunity (17) so Layer 1 Thick Fat prior does not halve Flare Blitz in the Tera gain check. */
+        sB.opp[0].revealedAbility = 17u;
         struct PoketopiaSimSlotAction acts[POKE_SIM_MAX_FLANKS];
         CliDecideGreedySideActions(&bdb, &sB, &sim, 1u, POKE_AI_GIMMICK_ALL, 0x1u, acts);
         if (acts[0].actionType != POKE_SIM_ACT_MOVE || acts[0].moveSlot != 0u

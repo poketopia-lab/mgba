@@ -667,10 +667,11 @@ def _generate_layer1_npc_sets(
             weight = 70
         if ov_applied and weight < 120:
             weight = 120
-        # Preserve per-slot total prior mass across multi-set variants while
-        # retaining exact relative draw weights from rosters_sets.tsv.
+        # Scale multi-set variants relative to the slot's primary set weight so
+        # relative draw ratios from rosters_sets.tsv are preserved without
+        # starving multi-set Layer 1 rows below single-set slots or Layer 3.
         if set_weight_den > 0 and set_weight_num < set_weight_den:
-            weight = max(15, round(weight * set_weight_num / set_weight_den))
+            weight = max(35, round(weight * set_weight_num / set_weight_den))
 
         slot_num = int(slot_id)
         clamped_prio = max(0, min(255, prio))
@@ -710,9 +711,9 @@ def _generate_layer1_npc_sets(
                     if keep_k in mem:
                         merged[keep_k] = mem[keep_k]
                 resolved_sets.append((merged, sw))
-            w_total = sum(sw for _, sw in resolved_sets) or 1
+            w_max = max((sw for _, sw in resolved_sets), default=1) or 1
             for merged, sw in resolved_sets:
-                expanded_rows.append((merged, sw, w_total))
+                expanded_rows.append((merged, sw, w_max))
         else:
             expanded_rows.append((mem, 1, 1))
 

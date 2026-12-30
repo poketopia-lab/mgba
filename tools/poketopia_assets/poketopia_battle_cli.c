@@ -1024,6 +1024,15 @@ static bool CliTeamHasSpecies(const struct CliTeam* t, uint16_t species) {
 	return false;
 }
 
+/* Returns true when the sampled team already carries non-zero held item (Colosseum Item Clause). */
+static bool CliTeamHasItem(const struct CliTeam* t, uint16_t item) {
+	if (item == 0u) return false;
+	for (uint8_t i = 0; i < t->count; ++i) {
+		if (t->slots[i].item == item) return true;
+	}
+	return false;
+}
+
 static bool CliMovesHas(const uint16_t moves[POKE_AIB_MAX_MOVES], uint16_t mv) {
 	for (uint8_t i = 0; i < POKE_AIB_MAX_MOVES; ++i) {
 		if (moves[i] == mv) return true;
@@ -1235,16 +1244,127 @@ static bool CliSampleTeam(
 	outTeam->poolId = POKE_AIB_POOL_ID_UNKNOWN;
 
 	if (layerMode == 0u && npcCount > 0u) {
-		/* Layer 1: Colosseum NPC pool team (prefers same poolId for cohesive sets). */
-		uint32_t pick = CliXorshift32(rng) % npcCount;
-		uint16_t poolId = bdb->npcSets[npcIdx[pick]].poolId;
+		/* Layer 1: pick one Colosseum pool uniformly (unbiased by variant row count),
+		 * then draw per-slot variants weighted by ns->weight while honoring Species & Item Clauses. */
+		uint16_t uniquePools[1024];
+		uint32_t uniquePoolCount = 0u;
+		for (uint32_t k = 0; k < npcCount && uniquePoolCount < 1024u; ++k) {
+			uint16_t pid = bdb->npcSets[npcIdx[k]].poolId;
+			bool seen = false;
+			for (uint32_t u = 0; u < uniquePoolCount; ++u) {
+				if (uniquePools[u] == pid) {
+					seen = true;
+					break;
+				}
+			}
+			if (!seen) {
+				uniquePools[uniquePoolCount++] = pid;
+			}
+		}
+		uint16_t poolId = uniquePoolCount > 0u
+			? uniquePools[CliXorshift32(rng) % uniquePoolCount]
+			: bdb->npcSets[npcIdx[CliXorshift32(rng) % npcCount]].poolId;
 		outTeam->poolId = poolId;
-		uint32_t offset = CliXorshift32(rng) % npcCount;
-		for (uint32_t pass = 0; pass < 2u && outTeam->count < targetSize; ++pass) {
+
+		/* Gather pool rows and distinct slot IDs for weighted per-slot sampling. */
+		uint32_t poolRows[96];
+		uint32_t poolRowCount = 0u;
+		uint8_t slotIds[16];
+		uint8_t slotIdCount = 0u;
+		for (uint32_t k = 0; k < npcCount && poolRowCount < 96u; ++k) {
+			const struct PoketopiaAiNpcSetEntry* ns = &bdb->npcSets[npcIdx[k]];
+			if (ns->poolId != poolId) continue;
+			poolRows[poolRowCount++] = npcIdx[k];
+			bool seenSlot = false;
+			for (uint8_t s = 0; s < slotIdCount; ++s) {
+				if (slotIds[s] == ns->slotId) {
+					seenSlot = true;
+					break;
+				}
+			}
+			if (!seenSlot && slotIdCount < 16u) {
+				slotIds[slotIdCount++] = ns->slotId;
+			}
+		}
+		for (uint8_t s = slotIdCount; s > 1u; --s) {
+			uint8_t j = (uint8_t) (CliXorshift32(rng) % s);
+			uint8_t tmp = slotIds[s - 1u];
+			slotIds[s - 1u] = slotIds[j];
+			slotIds[j] = tmp;
+		}
+		for (uint8_t s = 0; s < slotIdCount && outTeam->count < targetSize; ++s) {
+			uint8_t targetSlot = slotIds[s];
+			uint32_t cands[16];
+			uint32_t weights[16];
+			uint32_t candCount = 0u;
+			uint32_t totalW = 0u;
+			for (uint32_t r = 0; r < poolRowCount && candCount < 16u; ++r) {
+				const struct PoketopiaAiNpcSetEntry* ns = &bdb->npcSets[poolRows[r]];
+				if (ns->slotId != targetSlot) continue;
+				if (!CliSpeciesUsable(bdb, ns->species)
+						|| CliTeamHasSpecies(outTeam, ns->species)
+						|| CliTeamHasItem(outTeam, ns->item)) {
+					continue;
+				}
+				const struct PoketopiaAiSpeciesMeta* sm = PoketopiaAiGetSpeciesMetaForMask(
+					bdb->baseDb, modeMask, ns->species);
+				if (!sm) sm = &bdb->baseDb->species[ns->species];
+				struct CliTeamSlotSpec spec;
+				memset(&spec, 0, sizeof(spec));
+				spec.species = ns->species;
+				spec.level = 50u;
+				spec.ability = ns->ability ? ns->ability : sm->abilities[0];
+				spec.item = ns->item;
+				spec.teraType = ns->teraType ? ns->teraType : sm->type1;
+				spec.nature = ns->nature;
+				spec.evPreset = ns->evPreset;
+				spec.gimmickFlags = ns->gimmickFlags;
+				memcpy(spec.moves, ns->moves, sizeof(spec.moves));
+				if (!CliValidateSpecMoves(bdb, modeMask, &spec)) continue;
+				uint32_t w = ns->weight > 0u ? (uint32_t) ns->weight : 1u;
+				cands[candCount] = poolRows[r];
+				weights[candCount] = w;
+				candCount++;
+				totalW += w;
+			}
+			if (candCount > 0u && totalW > 0u) {
+				uint32_t roll = CliXorshift32(rng) % totalW;
+				uint32_t acc = 0u;
+				uint32_t chosenIdx = cands[0];
+				for (uint32_t c = 0; c < candCount; ++c) {
+					acc += weights[c];
+					if (roll < acc) {
+						chosenIdx = cands[c];
+						break;
+					}
+				}
+				const struct PoketopiaAiNpcSetEntry* ns = &bdb->npcSets[chosenIdx];
+				const struct PoketopiaAiSpeciesMeta* sm = PoketopiaAiGetSpeciesMetaForMask(
+					bdb->baseDb, modeMask, ns->species);
+				if (!sm) sm = &bdb->baseDb->species[ns->species];
+				struct CliTeamSlotSpec spec;
+				memset(&spec, 0, sizeof(spec));
+				spec.species = ns->species;
+				spec.level = 50u;
+				spec.ability = ns->ability ? ns->ability : sm->abilities[0];
+				spec.item = ns->item;
+				spec.teraType = ns->teraType ? ns->teraType : sm->type1;
+				spec.nature = ns->nature;
+				spec.evPreset = ns->evPreset;
+				spec.gimmickFlags = ns->gimmickFlags;
+				memcpy(spec.moves, ns->moves, sizeof(spec.moves));
+				outTeam->slots[outTeam->count++] = spec;
+			}
+		}
+		if (outTeam->count < targetSize) {
+			uint32_t offset = CliXorshift32(rng) % npcCount;
 			for (uint32_t k = 0; k < npcCount && outTeam->count < targetSize; ++k) {
 				const struct PoketopiaAiNpcSetEntry* ns = &bdb->npcSets[npcIdx[(offset + k) % npcCount]];
-				if (pass == 0u && ns->poolId != poolId) continue;
-				if (!CliSpeciesUsable(bdb, ns->species) || CliTeamHasSpecies(outTeam, ns->species)) continue;
+				if (!CliSpeciesUsable(bdb, ns->species)
+						|| CliTeamHasSpecies(outTeam, ns->species)
+						|| CliTeamHasItem(outTeam, ns->item)) {
+					continue;
+				}
 				const struct PoketopiaAiSpeciesMeta* sm = PoketopiaAiGetSpeciesMetaForMask(
 					bdb->baseDb, modeMask, ns->species);
 				if (!sm) sm = &bdb->baseDb->species[ns->species];
