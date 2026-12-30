@@ -2633,6 +2633,10 @@ static bool SnapshotPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext
 	pkt->pickCount = raw[15];
 	memcpy(pkt->titleUtf8, raw + 16, sizeof(pkt->titleUtf8));
 	pkt->titleUtf8[sizeof(pkt->titleUtf8) - 1] = 0;
+	pkt->allowedGimmickMask = raw[72];
+	pkt->previewTimerFlags = raw[73];
+	pkt->previewTimerTenths = ReadLE16(raw + 74);
+	memcpy(pkt->reservedMeta, raw + 76, sizeof(pkt->reservedMeta));
 
 	const uint8_t* pBase = raw + 80;
 	const uint8_t* oBase = raw + 80 + 6 * 32;
@@ -5564,6 +5568,9 @@ struct PoketopiaAiBattleJobState {
 	uint8_t outSearchDepth;
 	uint8_t outFallbackUsed;
 	uint8_t outResultReserved[20];
+	uint16_t oppActiveSpecies[2];
+	uint16_t oppActivePredAbility[2];
+	uint16_t oppActiveRevAbility[2];
 };
 
 /* Lock PoketopiaAiBattleDecideFromPacket byte decoder to PoketopiaAiBattlePacket wire ABI. */
@@ -6016,8 +6023,23 @@ static void ExecuteAiBattleThink(
 	memset(&pkt, 0, sizeof(pkt));
 	memcpy(pkt.payload.raw, thinkRaw, sizeof(pkt.payload.raw));
 
+	struct PoketopiaAiBattleThinkReq req;
+	if (!PoketopiaAiBattleBuildThinkReqFromPacket(bdb, sessSnap, &pkt, cancelRequested, &req)) {
+		outRes->outStatus = POKE_AIB_STATUS_ERR_INVALID;
+		outRes->outFallbackUsed = 1u;
+		return;
+	}
+	for (uint32_t f = 0u; f < 2u; ++f) {
+		uint8_t slot = req.baseState.activeIdx[1][f];
+		if (slot < POKE_AIB_MAX_PARTY) {
+			outRes->oppActiveSpecies[f] = req.baseState.party[1][slot].species;
+			outRes->oppActivePredAbility[f] = req.baseState.party[1][slot].ability;
+			outRes->oppActiveRevAbility[f] = sessSnap->opp[slot].revealedAbility;
+		}
+	}
+
 	struct PoketopiaAiBattleThinkResult sr;
-	bool ok = PoketopiaAiBattleDecideFromPacket(bdb, sessSnap, &pkt, cancelRequested, &sr);
+	bool ok = PoketopiaAiBattleDecide(bdb, sessSnap, &req, &sr);
 	if (!ok || !sr.ok) {
 		outRes->outStatus = POKE_AIB_STATUS_ERR_INVALID;
 		outRes->outFallbackUsed = 1u;
@@ -6272,12 +6294,15 @@ static void PlayLogAiBattleThink(
 		|| res->outFallbackUsed != 0u);
 	fprintf(f,
 		"{\"ts\":\"%s\",\"frame\":%u,\"level\":\"%s\",\"event\":\"ai_battle_think\","
-		"\"status\":%u,\"mode\":\"%s\",\"format\":\"%s\",\"turn\":%u,\"prompt\":%u,"
+		"\"source\":\"%s\",\"status\":%u,\"mode\":\"%s\",\"format\":\"%s\",\"turn\":%u,\"prompt\":%u,"
 		"\"policy\":%u,\"budgetMs\":%u,\"elapsedMs\":%u,\"nodes\":%u,\"depth\":%u,"
-		"\"fallback\":%u,\"score\":%d,\"act0\":%u,\"mv0\":%u,\"act1\":%u,\"mv1\":%u}\n",
+		"\"fallback\":%u,\"score\":%d,\"act0\":%u,\"mv0\":%u,\"act1\":%u,\"mv1\":%u,"
+		"\"opp0Sp\":%u,\"opp0PredAb\":%u,\"opp0RevAb\":%u,"
+		"\"opp1Sp\":%u,\"opp1PredAb\":%u,\"opp1RevAb\":%u}\n",
 		ts,
 		(unsigned) PlayLogFrame(gba),
 		warn ? "warn" : "info",
+		res->outFallbackUsed ? "rom_fallback" : "hptl",
 		(unsigned) res->outStatus,
 		res->ranAsync ? "async" : "sync",
 		res->format ? "doubles" : "singles",
@@ -6293,7 +6318,13 @@ static void PlayLogAiBattleThink(
 		(unsigned) res->outDecisions[0].actionType,
 		(unsigned) res->outDecisions[0].moveSlot,
 		(unsigned) res->outDecisions[1].actionType,
-		(unsigned) res->outDecisions[1].moveSlot);
+		(unsigned) res->outDecisions[1].moveSlot,
+		(unsigned) res->oppActiveSpecies[0],
+		(unsigned) res->oppActivePredAbility[0],
+		(unsigned) res->oppActiveRevAbility[0],
+		(unsigned) res->oppActiveSpecies[1],
+		(unsigned) res->oppActivePredAbility[1],
+		(unsigned) res->oppActiveRevAbility[1]);
 	fflush(f);
 }
 
@@ -8489,6 +8520,40 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 	const char* title = (pkt->titleUtf8[0] != 0) ? (const char*) pkt->titleUtf8 : "ポケトピア対戦施設  選出画面";
 	DrawLabelBold(ext, &painter, 12, 0xFFFFFFFFu, title, 16, 21, mALIGN_LEFT | mALIGN_VCENTER);
 
+	/* Pause Curtain: conceals both parties while timer is paused so taking a break stays fair. */
+	bool timerEnabled = ((pkt->previewTimerFlags & POKE_PREVIEW_TIMER_ENABLED) != 0u);
+	bool timerPaused = (timerEnabled && (pkt->previewTimerFlags & POKE_PREVIEW_TIMER_PAUSED) != 0u);
+	bool timerWarn = (timerEnabled && (pkt->previewTimerFlags & POKE_PREVIEW_TIMER_WARN) != 0u);
+	bool timerPauseAllowed = (timerEnabled && (pkt->previewTimerFlags & POKE_PREVIEW_TIMER_PAUSE_ALLOWED) != 0u);
+	if (timerPaused) {
+		unsigned remSec = (pkt->previewTimerTenths + 9u) / 10u;
+		char pauseClock[48];
+		snprintf(pauseClock, sizeof(pauseClock), "残り時間  %02u:%02u", remSec / 60u, remSec % 60u);
+		DrawBox(&painter, 0, 42, POKE_EXT_WIDTH, POKE_EXT_HEIGHT - 68, 0xFF0E141Fu, 0, 0);
+		DrawRoundedRectFill(&painter, 150, 152, 420, 168, 10, 0xFF182235u);
+		DrawRoundedRectBorder(&painter, 150, 152, 420, 168, 10, 0xFFF6C038u, 2);
+		DrawLabelBold(ext, &painter, 16, 0xFFFFE57Au, "一時停止中（盤面非表示）", 360, 198, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelBold(ext, &painter, 13, 0xFFFFFFFFu, pauseClock, 360, 238, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawUiChipGuide(&painter, "[ZL] または [START] で選出を再開", 180, 282, 540, 0xFFA7F3D0u, 9, mALIGN_HCENTER, "START", NULL);
+		DrawStadiumFooterGuide(&painter, "[ZL / START] 一時停止を解除して再開");
+		return;
+	}
+
+	/* Optional 2-minute Team Preview countdown badge inside obsidian header */
+	if (timerEnabled) {
+		unsigned remTenths = pkt->previewTimerTenths;
+		char clockBuf[24];
+		if (timerWarn) {
+			snprintf(clockBuf, sizeof(clockBuf), "%u.%us", remTenths / 10u, remTenths % 10u);
+		} else {
+			unsigned remSec = (remTenths + 9u) / 10u;
+			snprintf(clockBuf, sizeof(clockBuf), "%02u:%02u", remSec / 60u, remSec % 60u);
+		}
+		DrawRoundedRectFill(&painter, 366, 7, 96, 26, 5, timerWarn ? 0xFF7F1D1Du : 0xFF1E293Bu);
+		DrawRoundedRectBorder(&painter, 366, 7, 96, 26, 5, timerWarn ? 0xFFF87171u : 0xFF38BDF8u, 1);
+		DrawLabelBold(ext, &painter, 10, timerWarn ? 0xFFFECACAu : 0xFFE0F2FEu, clockBuf, 414, 20, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
 	/* Slanted Stadium selection progress slab with [START] chip when ready */
 	bool ready = (pickedCount >= pickTarget);
 	DrawSlantedSlab(&painter, 470, 7, 238, 26, -8, 0,
@@ -8686,10 +8751,14 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 			snprintf(lineBuf, sizeof(lineBuf), "とくせい: %s", fAbName);
 			DrawLabel(&painter, 8, 0xFF334155u, lineBuf, 102, 404, mALIGN_LEFT | mALIGN_VCENTER);
 
-			uint8_t teraIdx = (focusMon->teraType < 21u) ? focusMon->teraType : 10u;
-			DrawGimmickIconSized(ext, &painter, ext->canvas, 5u, 100, 417, 18);
-			DrawLabelBold(ext, &painter, 8, 0xFF161A22u, "テラス:", 122, 426, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawTypeBadgeWithIcon(ext, &painter, ext->canvas, 166, 417, 74, 18, teraIdx, NULL, 0);
+			bool teraAllowed = ((pkt->allowedGimmickMask & POKE_PREVIEW_GIMMICK_EXPLICIT) == 0u)
+				|| ((pkt->allowedGimmickMask & (1u << 5)) != 0u);
+			if (teraAllowed) {
+				uint8_t teraIdx = (focusMon->teraType < 21u) ? focusMon->teraType : 10u;
+				DrawGimmickIconSized(ext, &painter, ext->canvas, 5u, 100, 417, 18);
+				DrawLabelBold(ext, &painter, 8, 0xFF161A22u, "テラス:", 122, 426, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawTypeBadgeWithIcon(ext, &painter, ext->canvas, 166, 417, 74, 18, teraIdx, NULL, 0);
+			}
 		} else {
 			uint8_t focusPol = POKE_PREVIEW_POLICY(focusMon->typeDisplayPolicy);
 			const char* polText = (focusPol == POKE_TYPE_DISPLAY_HIDDEN)
@@ -8763,7 +8832,9 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 	}
 
 	/* Stadium Obsidian Footer with unified high-contrast chips (y=454..480) */
-	DrawStadiumFooterGuide(&painter, "[十字] カーソル  [A] 選出  [B] 戻す  [L/R・X] 技/能力  [Y] 並替  [START] 決定");
+	DrawStadiumFooterGuide(&painter, timerPauseAllowed
+		? "[十字]移動 [A]選出 [B]戻 [L/R]詳細 [Y]並替 [SEL/ZR]図鑑 [ZL]一時停止 [START]決定"
+		: "[十字]移動 [A]選出 [B]戻 [L/R・X]技/能力 [Y]並替 [SEL/ZR]図鑑 [START]決定");
 }
 
 /* Forward declarations for helpers defined after RenderTeamEditorOverlay. */
@@ -13705,37 +13776,37 @@ static const struct ColosseumCupUiMeta sColosseumCupMeta[POKE_COLOSSEUM_TOTAL_CU
 	},
 	{
 		"キャッスルコロシアム", "GSルール・禁伝2体・テラス",
-		"Lv50固定 / 禁伝2体まで", "テラス可", "初期カップ制覇 または BP交換",
+		"Lv50固定 / 禁伝2体まで・幻可", "テラス可", "いずれか3施設制覇 または BP交換",
 		3, 5, 30, 60,
 		1500, 3000, 10000, 20000,
 	},
 	{
 		"スタービューコロシアム", "全解禁・全ギミック許可",
-		"Lv50固定 / 禁伝・幻解禁", "全ギミック可", "キャッスル制覇 または BP交換",
+		"Lv50固定 / SS-以上・禁伝・幻全解禁", "全ギミック可", "他8施設すべて制覇 または BP交換",
 		4, 6, 40, 80,
 		2000, 4000, 15000, 30000,
 	},
 	{
 		"リバースコロシアム", "さかさバトル・タイプ相性反転",
-		"Lv50固定 / 相性完全反転", "テラス可", "いずれか1施設制覇で解放",
+		"Lv50固定 / S+以下・幻可・相性反転", "テラス可", "いずれか1施設制覇で解放",
 		3, 5, 30, 60,
 		1500, 3000, 8000, 16000,
 	},
 	{
 		"サバイバルコロシアム", "HP/PP引継・補給2回限定",
-		"Lv50固定 / 消耗持ち越し", "テラス可", "いずれか2施設制覇で解放",
+		"Lv50固定 / S+以下・幻可・消耗引継", "テラス可", "いずれか2施設制覇で解放",
 		3, 5, 36, 72,
 		1800, 3600, 12000, 24000,
 	},
 	{
 		"ネオンコロシアム", "ネオントレード・1勝1体交換",
-		"Lv50固定 / 勝利後1体交換", "テラス可", "いずれか1施設制覇で解放",
+		"Lv50固定 / S+以下・幻可・1体交換", "テラス可", "いずれか1施設制覇で解放",
 		3, 5, 32, 64,
 		1500, 3000, 9000, 18000,
 	},
 	{
 		"プリズムコロシアム", "4ギミック解放・禁伝なし",
-		"Lv50固定 / 禁伝・幻なし", "全ギミック可", "いずれか2施設制覇で解放",
+		"Lv50固定 / S+以下・幻可（禁伝なし）", "全ギミック可", "いずれか2施設制覇で解放",
 		3, 5, 34, 68,
 		1600, 3200, 11000, 22000,
 	},
@@ -13833,8 +13904,8 @@ static const char* CauldronTierSummaryForCup(uint8_t cupId, uint8_t step) {
 static const struct ColosseumShopUiMeta sColosseumShopMeta[POKE_COLOSSEUM_SHOP_COUNT] = {
 	{ "レンタル", 0xFF2A6FA8u, "レンタル: ハイパー攻め",   "サーフゴー＋カイリュー＋パオジアン",   "ファクトリー向け高速アタッカー構築",   20, false, 0, NULL },
 	{ "レンタル", 0xFF2A6FA8u, "レンタル: オールスター",   "ミライドン＋メガレック＋ネクロZ",      "ファクトリー全ギミック対応構築",       30, false, 0, NULL },
-	{ "招待状",   0xFFB06D00u, "キャッスル招待状",         "GSルール（禁伝2体）カップを",          "先行カップ未制覇でも即時解放",         25, false, 0, NULL },
-	{ "招待状",   0xFFB06D00u, "スタービュー招待状",       "全解禁・全ギミック頂点カップを",       "キャッスル未制覇でも即時解放",         40, false, 0, NULL },
+	{ "招待状",   0xFFB06D00u, "キャッスル招待状",         "GSルール（禁伝2体）カップを",          "3施設未制覇でも即時解放（自然解放で消滅）", 25, false, 0, NULL },
+	{ "招待状",   0xFFB06D00u, "スタービュー招待状",       "全解禁・全ギミック頂点カップを",       "全8施設未制覇でも即時解放（自然解放で消滅）", 40, false, 0, NULL },
 };
 
 /*
@@ -23865,7 +23936,13 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 31: /* AUTOSAVE */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（自動レポート）" : "OFF（参加前に確認）");
 		return;
-	case 32: /* CLOSE */
+	case 32: /* PREVIEW_TIMER */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（2分・時間切れ自動選出）" : "OFF");
+		return;
+	case 33: /* PREVIEW_TIMER_PAUSE */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "許可（盤面を隠して停止）" : "不可（停止なし）");
+		return;
+	case 34: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -23908,7 +23985,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[33] = {
+	static const char* const sOptionLabels[35] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -23941,9 +24018,11 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"パッシブ全解放（ブースト）",
 		"バトル持ち時間制",
 		"オートセーブ",
+		"選出画面の持ち時間制",
+		"選出タイマーの一時停止",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[33] = {
+	static const char* const sOptionDescs[35] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -23976,6 +24055,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"ONにするとパッシブEXPに関わらず全種族のパッシブを即解放します。OFFは対戦勝利で種族ごとに解放します。",
 		"選択60秒（超過で先頭技・味方除外ランダム対象自動選択）・総合15分（切れで降参敗北）。既定ON。",
 		"コロシアム参加前・終了後、育成・スカウト完了後にホームへ戻ったタイミングで自動レポートを書きこみます（既定ON）。",
+		"対戦前の選出画面（HPT1）に2分の持ち時間制限を設定します。時間切れ時は先頭から自動補充して確定します（既定ON）。",
+		"選出タイマー稼働中に[ZL]または[L+R]で一時停止できます。停止中は盤面を暗転して非表示にします（既定許可）。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
@@ -24032,7 +24113,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 32u);
+		bool isClose = (choiceCount == 0u || optId == 34u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -24058,7 +24139,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBoldFit(ext, &painter, 7, 5, 62, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 33u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 35u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -24104,8 +24185,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 33u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 33u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 35u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 35u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];

@@ -767,6 +767,29 @@ def verify_meta(emerald_root: Path, assets_dir: Path) -> int:
             f"urshifu_rs_gmax={ursh_gmax_ok} marowak_a_totem={marowak_totem_eq} "
             f"raticate_a_totem={raticate_totem_eq} tox_lk_gmax={tox_lowkey_eq}",
         )
+
+        # 3e. Regression: Layer 3 ability tie-breaking picks Layer 1 modal / higher aiRating abilities generically.
+        l3_ab_by_key: dict[tuple[int, int], int] = {}
+        for line in rows:
+            p = line.split("\t")
+            if len(p) == 10:
+                l3_ab_by_key[(int(p[0]), int(p[1]))] = int(p[2])
+        raichu_sid = sp_ids["SPECIES_RAICHU"]
+        gastro_sid = sp_ids["SPECIES_GASTRODON"]
+        lr_ab = ab_ids["ABILITY_LIGHTNING_ROD"]
+        sd_ab = ab_ids["ABILITY_STORM_DRAIN"]
+        ab_tie_ok = (
+            l3_ab_by_key.get((raichu_sid, 1)) == lr_ab
+            and l3_ab_by_key.get((raichu_sid, 2)) == lr_ab
+            and l3_ab_by_key.get((gastro_sid, 1)) == sd_ab
+            and l3_ab_by_key.get((gastro_sid, 2)) == sd_ab
+        )
+        check(
+            "3e. Layer 3 picks Lightning Rod (Raichu) & Storm Drain (Gastrodon) via generic modal/aiRating tie-break",
+            ab_tie_ok,
+            f"raichu=({l3_ab_by_key.get((raichu_sid, 1))},{l3_ab_by_key.get((raichu_sid, 2))}) exp={lr_ab} "
+            f"gastro=({l3_ab_by_key.get((gastro_sid, 1))},{l3_ab_by_key.get((gastro_sid, 2))}) exp={sd_ab}",
+        )
     except Exception as exc:
         check("3. ai_battle_species_builds.tsv (Layer 3)", False, str(exc))
 
@@ -5691,6 +5714,98 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("36. Slice 1 Status Z / Exclusive Z / new items & moves", False, str(exc))
 
+    # 37. Doubles redirection: Lightning Rod / Storm Drain +1 SpA, Follow Me status redirect, Snipe Shot bypass.
+    try:
+        r_redir = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 901",
+            _sim_mon_cmd(0, 0, sp["SPECIES_TAPU_KOKO"], ab["ABILITY_ELECTRIC_SURGE"], 0,
+                         (mv["MOVE_THUNDERBOLT"], mv["MOVE_THUNDER_WAVE"], 0, 0), 50, 150, 150,
+                         (135, 105, 150, 95, 190), ty["TYPE_ELECTRIC"], ty["TYPE_FAIRY"], ty["TYPE_ELECTRIC"]),
+            _sim_mon_cmd(0, 1, sp["SPECIES_KYOGRE"], ab["ABILITY_DRIZZLE"], 0,
+                         (mv["MOVE_SCALD"], mv["MOVE_SNIPE_SHOT"], 0, 0), 50, 175, 175,
+                         (108, 110, 180, 160, 150), ty["TYPE_WATER"], ty["TYPE_WATER"], ty["TYPE_WATER"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_GYARADOS"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (145, 99, 80, 120, 101), ty["TYPE_WATER"], ty["TYPE_FLYING"], ty["TYPE_WATER"]),
+            _sim_mon_cmd(1, 1, sp["SPECIES_RAICHU"], ab["ABILITY_LIGHTNING_ROD"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 150, 150,
+                         (110, 75, 110, 100, 120), ty["TYPE_ELECTRIC"], ty["TYPE_ELECTRIC"], ty["TYPE_ELECTRIC"]),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",  # Thunderbolt aimed at Gyarados -> redirected to Raichu (+1 SpA)
+            f"ACTION 0 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        r_sd_fm = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 902",
+            _sim_mon_cmd(0, 0, sp["SPECIES_KYOGRE"], ab["ABILITY_DRIZZLE"], 0,
+                         (mv["MOVE_SCALD"], mv["MOVE_SNIPE_SHOT"], 0, 0), 50, 175, 175,
+                         (108, 110, 180, 160, 150), ty["TYPE_WATER"], ty["TYPE_WATER"], ty["TYPE_WATER"]),
+            _sim_mon_cmd(0, 1, sp["SPECIES_GENGAR"], ab["ABILITY_CURSED_BODY"], 0,
+                         (mv["MOVE_WILL_O_WISP"], 0, 0, 0), 50, 135, 135,
+                         (85, 80, 150, 95, 160), ty["TYPE_GHOST"], ty["TYPE_POISON"], ty["TYPE_GHOST"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (135, 110, 100, 110, 80), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"]),
+            _sim_mon_cmd(1, 1, sp["SPECIES_GASTRODON"], ab["ABILITY_STORM_DRAIN"], 0,
+                         (mv["MOVE_FOLLOW_ME"], 0, 0, 0), 50, 210, 210,
+                         (103, 88, 112, 102, 59), ty["TYPE_WATER"], ty["TYPE_GROUND"], ty["TYPE_WATER"]),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",  # Scald aimed at Incineroar -> Storm Drain Gastrodon (+1 SpA)
+            f"ACTION 0 1 {A_MOVE} 0 1 0 0 {G_NONE}",  # Will-O-Wisp aimed at Incineroar -> Follow Me Gastrodon (burned!)
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_MOVE} 0 0 0 0 {G_NONE}",  # Follow Me (+2 priority)
+            "STEPS 1",
+        ])
+        r_snipe = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 1", "SEED 903",
+            _sim_mon_cmd(0, 0, sp["SPECIES_KYOGRE"], ab["ABILITY_DRIZZLE"], 0,
+                         (mv["MOVE_SNIPE_SHOT"], 0, 0, 0), 50, 175, 175,
+                         (108, 110, 180, 160, 150), ty["TYPE_WATER"], ty["TYPE_WATER"], ty["TYPE_WATER"]),
+            _sim_mon_cmd(0, 1, sp["SPECIES_TAPU_KOKO"], ab["ABILITY_ELECTRIC_SURGE"], 0,
+                         (mv["MOVE_THUNDER_WAVE"], 0, 0, 0), 50, 150, 150,
+                         (135, 105, 150, 95, 190), ty["TYPE_ELECTRIC"], ty["TYPE_FAIRY"], ty["TYPE_ELECTRIC"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_INCINEROAR"], ab["ABILITY_INTIMIDATE"], 0,
+                         (mv["MOVE_TACKLE"], 0, 0, 0), 50, 200, 200,
+                         (135, 110, 100, 110, 80), ty["TYPE_FIRE"], ty["TYPE_DARK"], ty["TYPE_FIRE"]),
+            _sim_mon_cmd(1, 1, sp["SPECIES_GASTRODON"], ab["ABILITY_STORM_DRAIN"], 0,
+                         (mv["MOVE_FOLLOW_ME"], 0, 0, 0), 50, 210, 210,
+                         (103, 88, 112, 102, 59), ty["TYPE_WATER"], ty["TYPE_GROUND"], ty["TYPE_WATER"]),
+            "ACTIVE 0 0 0", "ACTIVE 0 1 1", "ACTIVE 1 0 0", "ACTIVE 1 1 1",
+            f"ACTION 0 0 {A_MOVE} 0 1 0 0 {G_NONE}",  # Snipe Shot bypasses Storm Drain & Follow Me -> hits Incineroar!
+            f"ACTION 0 1 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 0 {A_NONE} 0 0 0 0 {G_NONE}",
+            f"ACTION 1 1 {A_MOVE} 0 0 0 0 {G_NONE}",
+            "STEPS 1",
+        ])
+        m_gyar = _find_party_mon(r_redir, 1, 0)
+        m_raichu = _find_party_mon(r_redir, 1, 1)
+        m_inc_sd = _find_party_mon(r_sd_fm, 1, 0)
+        m_gas_sd = _find_party_mon(r_sd_fm, 1, 1)
+        m_inc_sn = _find_party_mon(r_snipe, 1, 0)
+        m_gas_sn = _find_party_mon(r_snipe, 1, 1)
+        redir_ok = (
+            m_gyar["curHp"] == 200
+            and m_raichu["curHp"] == 150
+            and m_raichu["statStages"][2] == 1
+            and m_inc_sd["curHp"] == 200
+            and m_gas_sd["curHp"] < 210  # burned by redirected Will-O-Wisp EoT chip
+            and (m_gas_sd["status1"] & 0x10) != 0
+            and m_gas_sd["statStages"][2] == 1
+            and m_inc_sn["curHp"] < 200  # Snipe Shot bypassed Storm Drain + Follow Me
+            and m_gas_sn["statStages"][2] == 0
+        )
+        check(
+            "37. Doubles Lightning Rod / Storm Drain redirect (+1 SpA), Follow Me status redirect, and Snipe Shot bypass",
+            redir_ok,
+            f"gyarHp={m_gyar['curHp']} raichu=(hp={m_raichu['curHp']},spa={m_raichu['statStages'][2]}) "
+            f"incSdHp={m_inc_sd['curHp']} gasSd=(st={m_gas_sd['status1']},spa={m_gas_sd['statStages'][2]}) "
+            f"incSnHp={m_inc_sn['curHp']} gasSnSpa={m_gas_sn['statStages'][2]}",
+        )
+    except Exception as exc:
+        check("37. Doubles redirect abilities & status redirection", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 
@@ -8114,6 +8229,96 @@ int main(int argc, char** argv) {{
         )
     except Exception as exc:
         check("27. Slice 1 Status Z & situational Dynamax search", False, str(exc))
+
+    # 28. Doubles Lightning Rod avoidance & justified vs pointless 2x Protect EV search.
+    try:
+        SP_TAPU_KOKO = 785
+        SP_GYARADOS = 130
+        SP_RAICHU = 26
+        AB_ELECTRIC_SURGE = 226
+        AB_LIGHTNING_ROD = 31
+        AB_INTIMIDATE = 22
+        MV_THUNDERBOLT = 85
+        MV_DAZZLING_GLEAM = 605
+        MV_WATERFALL = 127
+        T_ELECTRIC = 14
+        T_FLYING = 3
+        T_WATER = 12
+
+        # 28a. Tapu Koko facing Gyarados + Lightning Rod Raichu must NOT fire Thunderbolt (slot 0); picks Dazzling Gleam (slot 1).
+        res_lr = _run_think(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "PROMPT 0",
+            "BUDGET_MS 500",
+            "SEED 281",
+            "SLOT_NEEDED 3",
+            _sim_mon_cmd(0, 0, SP_TAPU_KOKO, AB_ELECTRIC_SURGE, 0,
+                         (MV_THUNDERBOLT, MV_DAZZLING_GLEAM, 0, 0), 50, 150, 150,
+                         (135, 105, 150, 95, 190), T_ELECTRIC, T_FAIRY, T_FAIRY, 10, 0),
+            _sim_mon_cmd(0, 1, SP_GARCHOMP, 0, 0,
+                         (MV_DRAGON_CLAW, MV_PROTECT, 0, 0), 50, 183, 183,
+                         (182, 115, 90, 105, 169), T_DRAGON, T_GROUND, T_GROUND, 10, 0),
+            _sim_mon_cmd(1, 0, SP_GYARADOS, AB_INTIMIDATE, 0,
+                         (MV_WATERFALL, 0, 0, 0), 50, 170, 170,
+                         (145, 99, 80, 120, 101), T_WATER, T_FLYING, T_WATER, 10, 0),
+            _sim_mon_cmd(1, 1, SP_RAICHU, AB_LIGHTNING_ROD, 0,
+                         (MV_TACKLE, 0, 0, 0), 50, 150, 150,
+                         (110, 75, 110, 100, 130), T_ELECTRIC, T_ELECTRIC, T_ELECTRIC, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+        ])
+        d_lr0 = res_lr["decisions"][0]
+        lr_avoided = (res_lr["ok"] and d_lr0["actionType"] == 0 and d_lr0["moveSlot"] == 1)
+
+        # 28b. Unjustified 2x Protect (protectStreak == 1, healthy mon, no field/residual timer): must attack (slot 1), not Protect (slot 0).
+        res_no2p = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 400",
+            "SEED 282",
+            _sim_mon_cmd(0, 0, SP_HEATRAN, AB_FLASH_FIRE, 0,
+                         (MV_PROTECT, MV_FLAMETHROWER, 0, 0), 50, 198, 198,
+                         (99, 126, 180, 126, 120), T_FIRE, T_STEEL, T_FIRE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_RILLABOOM, AB_GRASSY_SURGE, 0,
+                         (MV_TACKLE, 0, 0, 0), 50, 190, 190,
+                         (130, 110, 72, 90, 105), T_GRASS, T_GRASS, T_GRASS, 10, 0),
+            "MON_VOLATILE 0 0 1 0 0 0 0 0 0 0 1 0",
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d_no2p = res_no2p["decisions"][0]
+        unjust_rejected = (res_no2p["ok"] and d_no2p["actionType"] == 0 and d_no2p["moveSlot"] == 1)
+
+        # 28c. Justified desperation+stall 2x Protect (protectStreak == 1, last mon at 20 HP vs faster OHKOing burned foe at 10 HP):
+        # attacking loses 100% (outsped & KO'd), while 2x Protect wins 1/3 via burn EoT KO -> must choose Protect (slot 0)!
+        res_yes2p = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 400",
+            "SEED 283",
+            _sim_mon_cmd(0, 0, SP_HEATRAN, AB_FLASH_FIRE, 0,
+                         (MV_PROTECT, MV_TACKLE, 0, 0), 50, 20, 198,
+                         (99, 126, 180, 126, 80), T_FIRE, T_STEEL, T_FIRE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_GARCHOMP, 0, 0,
+                         (MV_EARTHQUAKE, 0, 0, 0), 50, 10, 183,
+                         (182, 115, 90, 105, 169), T_DRAGON, T_GROUND, T_GROUND, 10, 0),
+            "MON_STATUS 1 0 16",  # POKE_SIM_STATUS1_BURN -> 11 HP EoT chip KOs 10 HP Garchomp!
+            "MON_VOLATILE 0 0 1 0 0 0 0 0 0 0 1 0",
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d_yes2p = res_yes2p["decisions"][0]
+        just_picked = (res_yes2p["ok"] and d_yes2p["actionType"] == 0 and d_yes2p["moveSlot"] == 0)
+
+        check(
+            "28. Doubles Lightning Rod avoidance & justified vs pointless 2x Protect EV search",
+            lr_avoided and unjust_rejected and just_picked,
+            f"lr={lr_avoided}({d_lr0}) unjust={unjust_rejected}({d_no2p}) just2p={just_picked}({d_yes2p})",
+        )
+    except Exception as exc:
+        check("28. Doubles Lightning Rod avoidance & 2x Protect EV search", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

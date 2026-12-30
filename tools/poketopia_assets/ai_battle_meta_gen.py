@@ -1415,6 +1415,57 @@ def _synthesize_4moves_and_item(
     return chosen, item_id, tera_id
 
 
+def _load_layer1_modal_abilities(
+    emerald_root: Path,
+    species_ids: dict[str, int],
+    sp_abilities_by_id: dict[int, list[str]],
+) -> dict[tuple[int, int], dict[str, int]]:
+    """Count observed Layer 1 (rosters_sets.tsv) ability usage per (species_id, format_mask).
+
+    Args:
+        emerald_root: Root of emerald-poketopia repository.
+        species_ids: Resolved ``SPECIES_*`` enum map.
+        sp_abilities_by_id: Map of ``species_id -> [slot0, slot1, hidden]``.
+
+    Returns:
+        Dict mapping ``(species_id, FMT_SINGLES|FMT_DOUBLES)`` to ``{ability_sym: weight_sum}``.
+    """
+    sets_path = emerald_root / "tools" / "custom_colosseum" / "rosters_sets.tsv"
+    counts: dict[tuple[int, int], dict[str, int]] = {}
+    if not sets_path.is_file():
+        return counts
+    _, alias_map = parse_species_aliases(emerald_root / "include" / "constants" / "species.h")
+    rows = _read_tsv_dicts(sets_path)
+    for row in rows:
+        sp_raw = row.get("species", "").strip()
+        sp_sym = alias_map.get(sp_raw, sp_raw)
+        sid = species_ids.get(sp_sym, 0)
+        if sid <= 0:
+            continue
+        ab_slots = sp_abilities_by_id.get(sid)
+        if not ab_slots:
+            continue
+        try:
+            slot = int(row.get("ability_slot", "0"))
+        except ValueError:
+            slot = 0
+        if not (0 <= slot < len(ab_slots)):
+            slot = 0
+        ab_sym = ab_slots[slot]
+        if not ab_sym or ab_sym == "ABILITY_NONE":
+            continue
+        try:
+            weight = max(1, int(row.get("weight", "1")))
+        except ValueError:
+            weight = 1
+        fmt_str = row.get("format_scope", "ALL").strip().upper()
+        fmts = (FMT_SINGLES,) if fmt_str == "SINGLES" else ((FMT_DOUBLES,) if fmt_str == "DOUBLES" else (FMT_SINGLES, FMT_DOUBLES))
+        for fm in fmts:
+            bucket = counts.setdefault((sid, fm), {})
+            bucket[ab_sym] = bucket.get(ab_sym, 0) + weight
+    return counts
+
+
 def _generate_layer3_species_builds(
     cpp: str,
     emerald_root: Path,
@@ -1425,6 +1476,7 @@ def _generate_layer3_species_builds(
     move_ids: dict[str, int],
     type_ids: dict[str, int],
     str_defs: list[str],
+    layer1_modal_abilities: dict[tuple[int, int], dict[str, int]] | None = None,
 ) -> dict[str, int]:
     """Generate ``ai_battle_species_builds.tsv`` for all active ROM species.
 
@@ -1464,6 +1516,7 @@ def _generate_layer3_species_builds(
             sys.path.remove(rank_dir)
 
     _, move_infos = gsr._parse_moves_info(cpp, emerald_root, str_defs)
+    ability_ratings = gsr.parse_ability_ratings(cpp, emerald_root, str_defs)
     excluded_spam_effects = frozenset(gsr._EXCLUDED_SPAM_EFFECTS) - {"EFFECT_SUCKER_PUNCH"}
     records = gsr.extract_species_records(cpp, emerald_root, species_ids, type_ids, str_defs)
     _, alias_map = parse_species_aliases(emerald_root / "include" / "constants" / "species.h")
@@ -1511,20 +1564,33 @@ def _generate_layer3_species_builds(
         if not cand_abs:
             cand_abs = ["ABILITY_NONE"]
 
-        best_ab_s = cand_abs[0]
-        best_ab_d = cand_abs[0]
-        best_score_s = -1.0
-        best_score_d = -1.0
+        scored_s: list[tuple[str, float]] = []
+        scored_d: list[tuple[str, float]] = []
         for ab in dict.fromkeys(cand_abs):
             phys_s = gsr._compute_combat_physics(rec, ab, eff_stats, pool_set, move_infos, False, False)
             phys_d = gsr._compute_combat_physics(rec, ab, eff_stats, pool_set, move_infos, True, False)
             ms_score, md_score = gsr._eval_4slot_builds(rec, ab, eff_stats, pool_set, phys_s, phys_d)
-            if ms_score > best_score_s:
-                best_score_s = ms_score
-                best_ab_s = ab
-            if md_score > best_score_d:
-                best_score_d = md_score
-                best_ab_d = ab
+            scored_s.append((ab, ms_score))
+            scored_d.append((ab, md_score))
+
+        # Select best ability per format; break ties & near-ties (<= 0.5 physics delta)
+        # generically via Layer 1 modal set frequency, then ROM aiRating, then exact score.
+        def _pick_best_ability(scored: list[tuple[str, float]], fmt_mask: int) -> str:
+            max_sc = max(sc for _, sc in scored)
+            modal_map = (layer1_modal_abilities or {}).get((sid, fmt_mask), {})
+            near_best = [(ab, sc) for ab, sc in scored if sc >= max_sc - 0.5]
+            near_best.sort(
+                key=lambda pair: (
+                    modal_map.get(pair[0], 0),
+                    ability_ratings.get(pair[0], 0),
+                    pair[1],
+                ),
+                reverse=True,
+            )
+            return near_best[0][0]
+
+        best_ab_s = _pick_best_ability(scored_s, FMT_SINGLES)
+        best_ab_d = _pick_best_ability(scored_d, FMT_DOUBLES)
 
         for fmt_mask, is_doubles, best_ab in (
             (FMT_SINGLES, False, best_ab_s),
@@ -1643,6 +1709,7 @@ def generate_ai_battle_metadata(
         move_ids,
     )
     counts.update(bonus_counts)
+    layer1_modal_abilities = _load_layer1_modal_abilities(emerald_root, species_ids, sp_abilities_by_id)
     l3_out = _generate_layer3_species_builds(
         cpp,
         emerald_root,
@@ -1653,6 +1720,7 @@ def generate_ai_battle_metadata(
         move_ids,
         type_ids,
         str_defs,
+        layer1_modal_abilities=layer1_modal_abilities,
     )
     counts.update(l3_out)
     # Re-read Layer 3 learnset ID sets so Layer 2 validates moves against exact emitted tables.

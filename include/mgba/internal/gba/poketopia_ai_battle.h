@@ -312,6 +312,8 @@ struct PoketopiaAiSimAbilityIds {
 	uint16_t motorDrive;
 	uint16_t sapSipper;
 	uint16_t earthEater;
+	uint16_t stalwart;
+	uint16_t propellerTail;
 	uint16_t wonderGuard;
 	uint16_t disguise;
 	uint16_t superLuck;
