@@ -1385,14 +1385,37 @@ struct PoketopiaScoutPacket {
 	struct PoketopiaScoutCatalogRow directRows[POKE_SCOUT_DIRECT_VISIBLE];
 	uint8_t statusUtf8[64];
 	uint8_t directRankFilter; /* 0 = ALL, 1..9 = macro F..EX */
-	uint8_t balanceModeMask;  /* 0x189: CustomBalance_GetActiveModeMask() (bits 0..5) */
-	uint8_t reserved[70];
+	uint8_t balanceModeMask;  /* 0x189: CustomBalance_GetActiveModeMask() (bits 0..6; bit 6 = Champions) */
+	uint16_t candidatePassiveAbilities[POKE_SCOUT_CANDIDATE_COUNT]; /* 0x18A: Effective Gacha passives (0 when OFF) */
+	uint16_t directPassiveAbilities[POKE_SCOUT_DIRECT_VISIBLE];     /* 0x19C: Effective Direct passives (0 when OFF) */
+	uint16_t candidatePassiveUnlockedMask; /* 0x1AC: Bit i == 1 if candidates[i] passive unlocked */
+	uint8_t candidateModMasks[POKE_SCOUT_CANDIDATE_COUNT];          /* 0x1AE: POKE_DEX_MOD_* per Gacha card */
+	uint8_t directModMasks[POKE_SCOUT_DIRECT_VISIBLE];              /* 0x1B7: POKE_DEX_MOD_* per Direct row */
+	uint8_t directPassiveUnlockedMask;     /* 0x1BF: Bit i == 1 if directRows[i] passive unlocked */
+	uint8_t focusedEffStats[6];            /* 0x1C0: Focused effective base stats [HP,Atk,Def,SpA,SpD,Spe] */
+	uint8_t focusedVanillaStats[6];        /* 0x1C6: Focused vanilla base stats [HP,Atk,Def,SpA,SpD,Spe] */
+	uint8_t focusedTeraType;               /* 0x1CC: Focused Gacha/Direct entry Tera type */
+	uint8_t focusedAbilitySpecModMask;     /* 0x1CD: POKE_DEX_ABSPEC_SLOT0 | _PASSIVE */
+	uint8_t focusedPassiveFlags;           /* 0x1CE: POKE_PASSIVE_FLAG_* for focused species */
+	uint8_t reserved[1];                   /* 0x1CF: Explicit zero padding to exact 464 B */
 };
 
 static_assert(sizeof(struct PoketopiaScoutCard) == 16, "PoketopiaScoutCard ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaScoutCatalogRow) == 16, "PoketopiaScoutCatalogRow ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaScoutPacket) == 464, "PoketopiaScoutPacket ABI size must be 464 B");
 static_assert(offsetof(struct PoketopiaScoutPacket, balanceModeMask) == 0x189, "HPTA balanceModeMask offset must match ROM (0x189)");
+static_assert(offsetof(struct PoketopiaScoutPacket, candidatePassiveAbilities) == 0x18A, "HPTA candidatePassiveAbilities offset must match ROM (0x18A)");
+static_assert(offsetof(struct PoketopiaScoutPacket, directPassiveAbilities) == 0x19C, "HPTA directPassiveAbilities offset must match ROM (0x19C)");
+static_assert(offsetof(struct PoketopiaScoutPacket, candidatePassiveUnlockedMask) == 0x1AC, "HPTA candidatePassiveUnlockedMask offset must match ROM (0x1AC)");
+static_assert(offsetof(struct PoketopiaScoutPacket, candidateModMasks) == 0x1AE, "HPTA candidateModMasks offset must match ROM (0x1AE)");
+static_assert(offsetof(struct PoketopiaScoutPacket, directModMasks) == 0x1B7, "HPTA directModMasks offset must match ROM (0x1B7)");
+static_assert(offsetof(struct PoketopiaScoutPacket, directPassiveUnlockedMask) == 0x1BF, "HPTA directPassiveUnlockedMask offset must match ROM (0x1BF)");
+static_assert(offsetof(struct PoketopiaScoutPacket, focusedEffStats) == 0x1C0, "HPTA focusedEffStats offset must match ROM (0x1C0)");
+static_assert(offsetof(struct PoketopiaScoutPacket, focusedVanillaStats) == 0x1C6, "HPTA focusedVanillaStats offset must match ROM (0x1C6)");
+static_assert(offsetof(struct PoketopiaScoutPacket, focusedTeraType) == 0x1CC, "HPTA focusedTeraType offset must match ROM (0x1CC)");
+static_assert(offsetof(struct PoketopiaScoutPacket, focusedAbilitySpecModMask) == 0x1CD, "HPTA focusedAbilitySpecModMask offset must match ROM (0x1CD)");
+static_assert(offsetof(struct PoketopiaScoutPacket, focusedPassiveFlags) == 0x1CE, "HPTA focusedPassiveFlags offset must match ROM (0x1CE)");
+static_assert(offsetof(struct PoketopiaScoutPacket, reserved) == 0x1CF, "HPTA reserved offset must match ROM (0x1CF)");
 
 struct PoketopiaAiSelectSelfMon {
 	uint16_t species;
