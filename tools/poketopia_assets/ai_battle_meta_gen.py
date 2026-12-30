@@ -530,6 +530,11 @@ def _generate_layer1_npc_sets(
     pools_raw = _read_tsv_dicts(col_dir / "rosters_pools.tsv")
     members_raw = _read_tsv_dicts(col_dir / "rosters_members.tsv")
     overlays_raw = _read_tsv_dicts(col_dir / "rosters_overlays.tsv")
+    sets_path = col_dir / "rosters_sets.tsv"
+    sets_by_id: dict[str, dict[str, str]] = {}
+    if sets_path.is_file():
+        for sr in _read_tsv_dicts(sets_path):
+            sets_by_id[sr["set_id"].strip()] = sr
 
     # Assign deterministic 1-based integer pool IDs across all pools sorted by key.
     pool_keys = sorted(r["pool_id"].strip() for r in pools_raw)
@@ -581,6 +586,8 @@ def _generate_layer1_npc_sets(
         req_mask: int,
         prio: int,
         ov_applied: bool,
+        set_weight_num: int = 1,
+        set_weight_den: int = 1,
     ) -> None:
         nonlocal emitted
         sp_sym = row["species"].strip()
@@ -660,6 +667,11 @@ def _generate_layer1_npc_sets(
             weight = 70
         if ov_applied and weight < 120:
             weight = 120
+        # Scale multi-set variants relative to the slot's primary set weight so
+        # relative draw ratios from rosters_sets.tsv are preserved without
+        # starving multi-set Layer 1 rows below single-set slots or Layer 3.
+        if set_weight_den > 0 and set_weight_num < set_weight_den:
+            weight = max(35, round(weight * set_weight_num / set_weight_den))
 
         slot_num = int(slot_id)
         clamped_prio = max(0, min(255, prio))
@@ -682,45 +694,72 @@ def _generate_layer1_npc_sets(
         pool_num, fmt_mask = active_pools[pkey]
         slot_id = mem["slot_id"].strip()
 
-        # Always emit the unmodified base row (req_mode_mask=0, priority=0).
-        emit_row(mem, idx, pkey, slot_id, pool_num, fmt_mask, 0, 0, False)
+        # Expand set_ids references against rosters_sets.tsv when present; fall back to legacy inline rows.
+        expanded_rows: list[tuple[dict[str, str], int, int]] = []
+        raw_set_ids = mem.get("set_ids", "").strip()
+        if raw_set_ids:
+            sids = [tok.strip() for tok in raw_set_ids.split(",") if tok.strip()]
+            resolved_sets: list[tuple[dict[str, str], int]] = []
+            for sid_key in sids:
+                srec = sets_by_id.get(sid_key)
+                if srec is None:
+                    errors.append(f"member #{idx} ({pkey}:{slot_id}): unknown set_id {sid_key!r}")
+                    continue
+                sw = max(1, int(srec.get("weight", "100").strip() or "100"))
+                merged = dict(srec)
+                for keep_k in ("pool_id", "slot_id", "must_include", "battle_core", "decoy_flag"):
+                    if keep_k in mem:
+                        merged[keep_k] = mem[keep_k]
+                resolved_sets.append((merged, sw))
+            w_max = max((sw for _, sw in resolved_sets), default=1) or 1
+            for merged, sw in resolved_sets:
+                expanded_rows.append((merged, sw, w_max))
+        else:
+            expanded_rows.append((mem, 1, 1))
 
         ov_list = overlays_by_key.get((pkey, slot_id))
-        if not ov_list:
-            continue
-        applied_overlays += len(ov_list)
-        single_masks = {item[2] for item in ov_list}
-
-        # Collect every distinct union mask reachable from non-empty overlay subsets.
-        union_masks: set[int] = set()
-        if len(ov_list) <= 6:
-            for bits in range(1, 1 << len(ov_list)):
-                umask = 0
-                for j, item in enumerate(ov_list):
-                    if bits & (1 << j):
-                        umask |= item[2]
-                union_masks.add(umask)
+        if ov_list:
+            applied_overlays += len(ov_list)
+            single_masks = {item[2] for item in ov_list}
+            union_masks: set[int] = set()
+            if len(ov_list) <= 6:
+                for bits in range(1, 1 << len(ov_list)):
+                    umask = 0
+                    for j, item in enumerate(ov_list):
+                        if bits & (1 << j):
+                            umask |= item[2]
+                    union_masks.add(umask)
+            else:
+                cum = 0
+                for item in ov_list:
+                    union_masks.add(item[2])
+                    cum |= item[2]
+                    union_masks.add(cum)
         else:
-            cum = 0
-            for item in ov_list:
-                union_masks.add(item[2])
-                cum |= item[2]
-                union_masks.add(cum)
+            single_masks = set()
+            union_masks = set()
 
-        for umask in sorted(union_masks, key=lambda m: (m.bit_count(), m)):
-            # Apply every overlay satisfied when mode mask contains all bits of umask.
-            matching = [item for item in ov_list if (item[2] & umask) == item[2]]
-            row = dict(mem)
-            prio_sum = 0
-            for ov_prio, _, _, ov in matching:
-                for field in ov_fields:
-                    val = ov.get(field, "").strip()
-                    if val:
-                        row[field] = val
-                prio_sum += max(0, ov_prio)
-            if umask not in single_masks and len(matching) > 1:
-                stacked_overlays += 1
-            emit_row(row, idx, pkey, slot_id, pool_num, fmt_mask, umask, prio_sum, True)
+        for base_row, sw_num, sw_den in expanded_rows:
+            # Always emit the unmodified base row (req_mode_mask=0, priority=0).
+            emit_row(base_row, idx, pkey, slot_id, pool_num, fmt_mask, 0, 0, False, sw_num, sw_den)
+
+            if not ov_list:
+                continue
+
+            for umask in sorted(union_masks, key=lambda m: (m.bit_count(), m)):
+                # Apply every overlay satisfied when mode mask contains all bits of umask.
+                matching = [item for item in ov_list if (item[2] & umask) == item[2]]
+                row = dict(base_row)
+                prio_sum = 0
+                for ov_prio, _, _, ov in matching:
+                    for field in ov_fields:
+                        val = ov.get(field, "").strip()
+                        if val:
+                            row[field] = val
+                    prio_sum += max(0, ov_prio)
+                if umask not in single_masks and len(matching) > 1:
+                    stacked_overlays += 1
+                emit_row(row, idx, pkey, slot_id, pool_num, fmt_mask, umask, prio_sum, True, sw_num, sw_den)
 
     if errors:
         raise ValueError("Layer 1 NPC set generation failed:\n  " + "\n  ".join(errors[:25]))

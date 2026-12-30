@@ -1765,6 +1765,13 @@ static void AddOrMergeCandidate(
 		if (existing->ability == norm.ability
 				&& existing->item == norm.item
 				&& memcmp(existing->moves, norm.moves, sizeof(norm.moves)) == 0) {
+			/* Keep distinct Layer 1 EV/nature/tera variants separate when both rows are concrete Layer 1 builds. */
+			if (src == POKE_AIB_SRC_LAYER1 && existing->layerMax[POKE_AIB_SRC_LAYER1] > 0u
+					&& (existing->nature != norm.nature
+						|| existing->evPreset != norm.evPreset
+						|| existing->teraType != norm.teraType)) {
+				continue;
+			}
 			/* Keep max per layer so duplicated NPC pools do not drown out archetypes. */
 			if (norm.layerMax[src] > existing->layerMax[src]) {
 				existing->layerMax[src] = norm.layerMax[src];
@@ -1974,7 +1981,13 @@ static int CompareCandidatesDesc(const void* a, const void* b) {
 			return (ca->moves[m] < cb->moves[m]) ? -1 : 1;
 		}
 	}
-	return (ca->teraType > cb->teraType) - (ca->teraType < cb->teraType);
+	if (ca->teraType != cb->teraType) {
+		return (ca->teraType < cb->teraType) ? -1 : 1;
+	}
+	if (ca->nature != cb->nature) {
+		return (ca->nature < cb->nature) ? -1 : 1;
+	}
+	return (ca->evPreset > cb->evPreset) - (ca->evPreset < cb->evPreset);
 }
 
 /*
@@ -2233,12 +2246,14 @@ void PoketopiaAiBattleSessionInit(
 			c.gimmickFlags = ns->gimmickFlags;
 			c.sourcePriority = POKE_AIB_SRC_LAYER1;
 			memcpy(c.moves, ns->moves, sizeof(c.moves));
-			if (req->poolId != POKE_AIB_POOL_ID_UNKNOWN && ns->poolId == req->poolId) {
-				c.rawWeight = (uint32_t) ns->weight * 20u;
-			} else if (req->poolId != POKE_AIB_POOL_ID_UNKNOWN) {
-				c.rawWeight = (uint32_t) ns->weight;
+			if (req->poolId != 0u && req->poolId != POKE_AIB_POOL_ID_UNKNOWN) {
+				c.rawWeight = (ns->poolId == req->poolId)
+					? ((uint32_t) ns->weight * 20u)
+					: (uint32_t) ns->weight;
 			} else {
-				c.rawWeight = (uint32_t) ns->weight;
+				/* Unknown opponent pool (player party, poolId=0 or 0xFFFF): scale curated Layer 1
+				 * above generic Layer 3 fallback (150) while staying below Layer 2 archetypes. */
+				c.rawWeight = (uint32_t) ns->weight * 3u;
 			}
 			AddOrMergeCandidate(candPools[i], &candCounts[i], &c);
 		}
