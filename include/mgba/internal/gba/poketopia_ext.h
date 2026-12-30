@@ -807,6 +807,10 @@ struct PoketopiaColosseumMonSlot {
 	uint16_t heldItem;
 };
 
+#define POKE_COLOSSEUM_IFLAG_CONFIRM_PENDING (1u << 0)
+#define POKE_COLOSSEUM_IFLAG_SPILLED         (1u << 1)
+#define POKE_COLOSSEUM_IFLAG_LOCKED          (1u << 2)
+
 struct PoketopiaColosseumPacket {
 	uint32_t magic;
 	uint16_t version;
@@ -853,7 +857,11 @@ struct PoketopiaColosseumPacket {
 	uint8_t opponentNameUtf8[20];
 	uint8_t opponentThemeUtf8[64];
 	uint8_t teamLabelUtf8[48];
-	uint8_t statusUtf8[96];
+	uint8_t statusUtf8[92];
+	uint8_t cauldronMaxUnlocked;
+	uint8_t cauldronDefaultStep;
+	uint8_t cauldronSpilledFrom;
+	uint8_t intensityUiFlags;
 	uint32_t moneyEarnedInRun;
 	uint32_t lastBattleMoneyAwarded;
 	uint16_t bonusMoneyAwarded;

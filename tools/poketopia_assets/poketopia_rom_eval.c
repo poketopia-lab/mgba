@@ -863,8 +863,14 @@ static bool LaunchColosseumMatch(
 			(unsigned) eligMask, (unsigned) rot);
 	}
 
-	/* Start the run via START from Setup. */
+	/* Start the run via START from Setup (acknowledge rank-band confirmation gate when armed). */
 	TapKey(core, KEY_MASK(GBA_KEY_START));
+	StepFrames(core, 6u, 0u);
+	if (ext->overlayActive && ext->activeScreen == POKE_EXT_CMD_COLOSSEUM_V1
+		&& ext->colosseumPacket.screenMode == POKE_COLOSSEUM_MODE_LOBBY
+		&& (ext->colosseumPacket.intensityUiFlags & POKE_COLOSSEUM_IFLAG_CONFIRM_PENDING) != 0u) {
+		TapKey(core, KEY_MASK(GBA_KEY_START));
+	}
 	return true;
 }
 

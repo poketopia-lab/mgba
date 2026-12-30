@@ -645,7 +645,7 @@ def _generate_layer1_npc_sets(
             ab_sym = ab_choices[0]
         ab_id = ability_ids.get(ab_sym, 0)
 
-        move_syms = [m.strip() for m in row["moves"].split(",") if m.strip()]
+        move_syms = [m.strip() for m in row["moves"].split(",") if m.strip() and m.strip() != "MOVE_NONE"]
         m_ids: list[int] = []
         for ms in move_syms[:4]:
             mid = move_ids.get(ms, 0)
