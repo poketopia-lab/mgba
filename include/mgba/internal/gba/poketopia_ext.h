@@ -2807,6 +2807,7 @@ struct GBAPoketopiaExt {
 	struct mImage* modalCanvas;
 	uint32_t modalCacheKey;
 	bool modalCacheValid;
+	struct PoketopiaBattleRenderCache* battleRenderCache;
 	struct mFont* font;
 	struct mFont* fontBold;
 	struct PoketopiaAssetStore* assets;
