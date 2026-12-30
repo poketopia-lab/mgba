@@ -79,6 +79,24 @@ extern "C" {
 #define POKE_AIB_SELF_FLAG_GMAX_FACTOR   (1u << 0)
 #endif
 
+/* HPTL OP_INIT initFlags bits (byte 0x00B of init payload; bit 0 = FAST_HEADLESS in poketopia_ext.h). */
+#define POKE_AIB_INIT_FLAG_INVERSE       (1u << 1)
+
+/*
+ * Regulation bucket tags for Layer 1 ai_battle_npc_sets.tsv rule_bucket column.
+ * Used to weight cross-regulation priors during unknown-pool opponent inference.
+ */
+enum PoketopiaAiRuleBucket {
+	POKE_AIB_RULE_NONE             = 0, /* Unspecified / legacy 14- or 17-column TSV */
+	POKE_AIB_RULE_NO_GIMMICK       = 1, /* SUNSET_NO_GIMMICK */
+	POKE_AIB_RULE_TERA             = 2, /* GATE_STD / SURVIVAL / NEON / FACTORY_LEADER */
+	POKE_AIB_RULE_GS_TERA          = 3, /* CASTLE_GS */
+	POKE_AIB_RULE_GIMMICK_ALL      = 4, /* Non-restricted 4-gimmick cup (GIMMICK_OPEN) */
+	POKE_AIB_RULE_UNRESTRICTED_ALL = 5, /* STARVIEW_ALL */
+	POKE_AIB_RULE_INVERSE          = 6, /* REVERSE_INVERSE */
+	POKE_AIB_RULE_COUNT            = 7,
+};
+
 /* EV preset identifiers matching ai_battle_npc_sets.tsv ev_preset column (0..9). */
 #define POKE_AIB_EV_BALANCED   0u
 #define POKE_AIB_EV_FAST_ATK   1u
@@ -177,6 +195,7 @@ struct PoketopiaAiNpcSetEntry {
 	uint8_t slotId;
 	uint8_t reqModeMask;
 	uint8_t overlayPriority;
+	uint8_t ruleBucket; /* enum PoketopiaAiRuleBucket (0 = legacy unspecified) */
 };
 
 /* Layer 2 entry parsed from ai_battle_archetypes.tsv (ARCHETYPE / PARTNER_COMBO). */
@@ -393,6 +412,8 @@ struct PoketopiaAiSimAbilityIds {
 	uint16_t trace;
 	uint16_t multitype;
 	uint16_t teraShift;
+	uint16_t unburden;
+	uint16_t gluttony;
 };
 
 /*
@@ -508,6 +529,7 @@ struct PoketopiaAiBattleInitReq {
 	uint8_t policyTier;  /* POKE_AIB_POLICY_* (0 = AUTO_MAX -> OPTIMAL) */
 	uint8_t aiStyleHint; /* 0..5 Colosseum archetype hint */
 	uint8_t policyFlags; /* POKE_AIB_POLICY_FLAG_* (0 = strict non-peeking) */
+	uint8_t initFlags;   /* POKE_AIB_INIT_FLAG_* (0 = normal non-inverse rules) */
 	uint16_t poolId; /* POKE_AIB_POOL_ID_UNKNOWN (0xFFFF) when unknown */
 	uint16_t oppSpecies[POKE_AIB_MAX_PARTY];
 	uint8_t oppLevel[POKE_AIB_MAX_PARTY];
@@ -547,6 +569,7 @@ struct PoketopiaAiBattleSession {
 	uint8_t policyTier;
 	uint8_t aiStyleHint;
 	uint8_t policyFlags;
+	uint8_t initFlags;
 	uint8_t oppGimmickUsedMask;
 	uint8_t selfGimmickUsedMask;
 	uint16_t poolId;
@@ -826,6 +849,11 @@ struct PoketopiaSimMon {
 	uint8_t trapped;         /* Non-zero when trapped from voluntary switch (e.g. G-Max Terror). */
 	uint8_t commanderBoosted;/* Non-zero when Dondozo has Commander +2 all-stat boost active. */
 	uint8_t chargeBoost;     /* Non-zero when Electromorphosis doubles next Electric move. */
+	uint8_t perishTurns;     /* Perish Song countdown (3 -> 2 -> 1 -> faint at EoT); cleared on switch. */
+	uint8_t unburdenActive;  /* Non-zero after held item is lost/consumed while on field (2x Speed). */
+	uint8_t ejectPackPending;/* Deferred self-switch triggered by Eject Pack stat drop. */
+	uint8_t ejectButtonPending;/* Deferred self-switch triggered by Eject Button hit. */
+	uint8_t stockpileCount;  /* Stockpile stacks [0..3]; cleared on switch. */
 };
 
 #define POKE_SIM_GMAX_RESIDUAL_MAX 4u
@@ -861,6 +889,7 @@ struct PoketopiaSimState {
 	uint8_t sideGmaxNonTypeCount[2];
 	uint8_t sideWishTurns[2][POKE_SIM_MAX_FLANKS];
 	uint16_t sideWishHeal[2][POKE_SIM_MAX_FLANKS];
+	uint8_t sideZReplacementHeal[2]; /* Full HP (bit 0) + status (bit 1) heal on next switch-in (Z-Memento/Z-Parting Shot/Healing Wish). */
 	uint8_t faintCount[2];
 	uint8_t gimmickUsedMask[2];
 	uint32_t stellarUsedTypeMask[2];

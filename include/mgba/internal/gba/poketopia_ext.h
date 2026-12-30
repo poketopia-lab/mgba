@@ -114,7 +114,7 @@ struct PoketopiaAiBattleWorker;
 #define POKE_EDITOR_ITEM_VISIBLE     10u
 #define POKE_MOVE_VISIBLE            10u
 #define POKE_COLOSSEUM_CUP_COUNT       5u
-#define POKE_COLOSSEUM_EXTRA_CUP_COUNT 3u
+#define POKE_COLOSSEUM_EXTRA_CUP_COUNT 4u
 #define POKE_COLOSSEUM_TOTAL_CUP_COUNT (POKE_COLOSSEUM_CUP_COUNT + POKE_COLOSSEUM_EXTRA_CUP_COUNT)
 #define POKE_COLOSSEUM_SHOP_COUNT      20u
 #define POKE_COLOSSEUM_SHOP_VISIBLE    9u
@@ -749,6 +749,7 @@ enum PoketopiaColosseumTab {
 #define POKE_COLOSSEUM_NEW_REVERSE  (1u << 3)
 #define POKE_COLOSSEUM_NEW_SURVIVAL (1u << 4)
 #define POKE_COLOSSEUM_NEW_NEON     (1u << 5)
+#define POKE_COLOSSEUM_NEW_PRISM    (1u << 6)
 
 enum PoketopiaColosseumSpecialRule {
 	POKE_COLOSSEUM_RULE_NORMAL     = 0,
@@ -846,7 +847,7 @@ struct PoketopiaColosseumPacket {
 	struct PoketopiaColosseumCupView cups[POKE_COLOSSEUM_CUP_COUNT];
 	struct PoketopiaColosseumMonSlot previewTeam[6];
 	struct PoketopiaColosseumMonSlot oppPreview[6];
-	uint8_t opponentNameUtf8[32];
+	uint8_t opponentNameUtf8[20];
 	uint8_t opponentThemeUtf8[64];
 	uint8_t teamLabelUtf8[48];
 	uint8_t statusUtf8[96];
@@ -872,6 +873,10 @@ struct PoketopiaColosseumPacket {
 static_assert(sizeof(struct PoketopiaColosseumCupView) == 12, "PoketopiaColosseumCupView ABI size must be 12 B");
 static_assert(sizeof(struct PoketopiaColosseumMonSlot) == 4, "PoketopiaColosseumMonSlot ABI size must be 4 B");
 static_assert(sizeof(struct PoketopiaColosseumPacket) == 464, "PoketopiaColosseumPacket ABI size must be 464 B");
+static_assert(offsetof(struct PoketopiaColosseumPacket, opponentThemeUtf8) == 0x0B8, "HPT7 opponentThemeUtf8 offset must match ROM (0x0B8)");
+static_assert(offsetof(struct PoketopiaColosseumPacket, moneyEarnedInRun) == 0x188, "HPT7 moneyEarnedInRun offset must match ROM (0x188)");
+static_assert(offsetof(struct PoketopiaColosseumPacket, extraCups) == 0x198, "HPT7 extraCups offset must match ROM (0x198)");
+static_assert(offsetof(struct PoketopiaColosseumPacket, specialRuleMode) == 0x1C8, "HPT7 specialRuleMode offset must match ROM (0x1C8)");
 
 enum PoketopiaBattleUiPhase {
 	POKE_BATTLE_UI_PHASE_NONE = 0,
@@ -1594,7 +1599,10 @@ struct PoketopiaHomePacket {
 	uint8_t subCursor;
 	uint8_t trainingPickActive;
 	uint8_t trainingPickCursor;
-	uint8_t reserved[249];
+	uint8_t cupsUnlockedMaskHi;      /* 0x0D7: cups[8..15] unlocked mask (bit 0 = Prism) */
+	uint8_t cupsClearedStdMaskHi;    /* 0x0D8: cups[8..15] Standard+ cleared mask */
+	uint8_t cupsClearedMasterMaskHi; /* 0x0D9: cups[8..15] Master cleared mask */
+	uint8_t reserved[246];
 };
 
 static_assert(sizeof(struct PoketopiaHomeMonSlot) == 12, "PoketopiaHomeMonSlot ABI size must be 12 B");
@@ -1602,6 +1610,7 @@ static_assert(sizeof(struct PoketopiaHomePacket) == 464, "PoketopiaHomePacket AB
 static_assert(offsetof(struct PoketopiaHomePacket, pageMode) == 0x0D3, "HPTC pageMode offset must match ROM (0x0D3)");
 static_assert(offsetof(struct PoketopiaHomePacket, subCursor) == 0x0D4, "HPTC subCursor offset must match ROM (0x0D4)");
 static_assert(offsetof(struct PoketopiaHomePacket, trainingPickActive) == 0x0D5, "HPTC trainingPickActive offset must match ROM (0x0D5)");
+static_assert(offsetof(struct PoketopiaHomePacket, cupsUnlockedMaskHi) == 0x0D7, "HPTC cupsUnlockedMaskHi offset must match ROM (0x0D7)");
 
 enum PoketopiaBoxPane {
 	POKE_BOX_PANE_BOX   = 0,

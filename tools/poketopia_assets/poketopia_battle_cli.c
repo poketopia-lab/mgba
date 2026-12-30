@@ -1246,9 +1246,9 @@ static bool CliSampleTeam(
 	if (layerMode == 0u && npcCount > 0u) {
 		/* Layer 1: pick one Colosseum pool uniformly (unbiased by variant row count),
 		 * then draw per-slot variants weighted by ns->weight while honoring Species & Item Clauses. */
-		uint16_t uniquePools[1024];
+		uint16_t uniquePools[2048];
 		uint32_t uniquePoolCount = 0u;
-		for (uint32_t k = 0; k < npcCount && uniquePoolCount < 1024u; ++k) {
+		for (uint32_t k = 0; k < npcCount && uniquePoolCount < 2048u; ++k) {
 			uint16_t pid = bdb->npcSets[npcIdx[k]].poolId;
 			bool seen = false;
 			for (uint32_t u = 0; u < uniquePoolCount; ++u) {
@@ -3162,6 +3162,10 @@ int main(int argc, char** argv) {
 			req.format = (uint8_t) u0;
 		} else if (sscanf(line, "POOL_ID %u", &u0) == 1) {
 			req.poolId = (uint16_t) u0;
+		} else if (sscanf(line, "ALLOWED_GIMMICK_MASK %u", &u0) == 1) {
+			req.allowedGimmickMask = (uint8_t) (u0 & 0xFFu);
+		} else if (sscanf(line, "INIT_FLAGS %u", &u0) == 1) {
+			req.initFlags = (uint8_t) (u0 & 0xFFu);
 		} else if (sscanf(line, "ACTING_SIDE %u", &u0) == 1) {
 			req.actingSide = (uint8_t) u0;
 		} else if (sscanf(line, "OPP %u %u %u %u %u %u", &u0, &u1, &u2, &u3, &u4, &u5) == 6) {

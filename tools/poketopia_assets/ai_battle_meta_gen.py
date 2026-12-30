@@ -90,8 +90,21 @@ _MODE_TOKEN_BITS: dict[str, int] = {
 NPC_SETS_HEADER = (
     "species_id\tpool_id\tformat_mask\tability_id\titem_id\tnature_id\t"
     "tera_type\tev_preset\tmove1\tmove2\tmove3\tmove4\tgimmick_flags\tweight\t"
-    "slot_id\treq_mode_mask\tpriority"
+    "slot_id\treq_mode_mask\tpriority\trule_bucket"
 )
+
+# Regulation bucket identifiers matching enum PoketopiaAiRuleBucket in poketopia_ai_battle.h.
+_POOL_GROUP_RULE_BUCKET: dict[str, int] = {
+    "SUNSET_NO_GIMMICK": 1,
+    "GATE_STD": 2,
+    "SURVIVAL_ENDURANCE": 2,
+    "NEON_TRADE": 2,
+    "FACTORY_LEADER": 2,
+    "CASTLE_GS": 3,
+    "GIMMICK_OPEN": 4,
+    "STARVIEW_ALL": 5,
+    "REVERSE_INVERSE": 6,
+}
 ARCHETYPES_HEADER = (
     "kind\tspecies_id\tpartner_species_id\tformat_mask\tability_id\titem_id\t"
     "tera_type\treq_moves_csv\tflex_moves_csv\tpartner_item_id\tprior_weight\t"
@@ -539,7 +552,7 @@ def _generate_layer1_npc_sets(
     # Assign deterministic 1-based integer pool IDs across all pools sorted by key.
     pool_keys = sorted(r["pool_id"].strip() for r in pools_raw)
     pool_num_map = {key: idx for idx, key in enumerate(pool_keys, 1)}
-    active_pools: dict[str, tuple[int, int]] = {}
+    active_pools: dict[str, tuple[int, int, int]] = {}
     skipped_pools = 0
     for r in pools_raw:
         pkey = r["pool_id"].strip()
@@ -547,7 +560,9 @@ def _generate_layer1_npc_sets(
             skipped_pools += 1
             continue
         fmt_mask = _parse_format_mask(r["format"], f"rosters_pools:{pkey}")
-        active_pools[pkey] = (pool_num_map[pkey], fmt_mask)
+        pgroup = r.get("pool_group", "").strip()
+        rule_bucket = _POOL_GROUP_RULE_BUCKET.get(pgroup, 2)
+        active_pools[pkey] = (pool_num_map[pkey], fmt_mask, rule_bucket)
 
     # Parse ALL conditional overlay rows indexed by (pool_id, slot_id).
     overlays_by_key: dict[tuple[str, str], list[tuple[int, int, int, dict[str, str]]]] = {}
@@ -569,6 +584,7 @@ def _generate_layer1_npc_sets(
         "# req_mode_mask: 0=base, 0x01=BAL_STATS, 0x02=BAL_ABILITY, 0x04=BAL_ITEMS, 0x08=BAL_MOVES, 0x10=BONUS, 0x20=PASSIVE, 0x40=CHAMPIONS",
         "# ev_preset: 0=BALANCED,1=FAST_ATK,2=FAST_SPA,3=BULKY_ATK,4=BULKY_SPA,5=PHYS_WALL,6=SPEC_WALL,7=MIXED_BULK,8=TR_ATK,9=TR_SPA",
         "# gimmick_flags: 1=MEGA,2=ZMOVE,4=DYNAMAX,8=GMAX,16=SPEED_ZERO,32=TERA",
+        "# rule_bucket: 1=NO_GIMMICK,2=TERA,3=GS_TERA,4=GIMMICK_ALL,5=UNRESTRICTED_ALL,6=INVERSE",
         NPC_SETS_HEADER,
     ]
     errors: list[str] = []
@@ -583,6 +599,7 @@ def _generate_layer1_npc_sets(
         slot_id: str,
         pool_num: int,
         fmt_mask: int,
+        rule_bucket: int,
         req_mask: int,
         prio: int,
         ov_applied: bool,
@@ -648,7 +665,7 @@ def _generate_layer1_npc_sets(
         ev_preset = _classify_ev_preset(row["points"], iv_spe_zero)
 
         gflags = item_gimmicks.get(iid, 0)
-        if dmax_lv > 0:
+        if dmax_lv > 0 or (rule_bucket in (4, 5) and (gflags & (GIMMICK_MEGA | GIMMICK_ZMOVE)) == 0):
             gflags |= GIMMICK_DYNAMAX
         if gmax_fac > 0:
             gflags |= GIMMICK_GMAX
@@ -678,7 +695,7 @@ def _generate_layer1_npc_sets(
         lines.append(
             f"{sid}\t{pool_num}\t{fmt_mask}\t{ab_id}\t{iid}\t{nid}\t{tid}\t{ev_preset}\t"
             f"{m_ids[0]}\t{m_ids[1]}\t{m_ids[2]}\t{m_ids[3]}\t{gflags}\t{weight}\t"
-            f"{slot_num}\t{req_mask}\t{clamped_prio}"
+            f"{slot_num}\t{req_mask}\t{clamped_prio}\t{rule_bucket}"
         )
         emitted += 1
 
@@ -691,7 +708,7 @@ def _generate_layer1_npc_sets(
         pkey = mem["pool_id"].strip()
         if pkey not in active_pools:
             continue
-        pool_num, fmt_mask = active_pools[pkey]
+        pool_num, fmt_mask, rule_bucket = active_pools[pkey]
         slot_id = mem["slot_id"].strip()
 
         # Expand set_ids references against rosters_sets.tsv when present; fall back to legacy inline rows.
@@ -741,7 +758,7 @@ def _generate_layer1_npc_sets(
 
         for base_row, sw_num, sw_den in expanded_rows:
             # Always emit the unmodified base row (req_mode_mask=0, priority=0).
-            emit_row(base_row, idx, pkey, slot_id, pool_num, fmt_mask, 0, 0, False, sw_num, sw_den)
+            emit_row(base_row, idx, pkey, slot_id, pool_num, fmt_mask, rule_bucket, 0, 0, False, sw_num, sw_den)
 
             if not ov_list:
                 continue
@@ -759,7 +776,7 @@ def _generate_layer1_npc_sets(
                     prio_sum += max(0, ov_prio)
                 if umask not in single_masks and len(matching) > 1:
                     stacked_overlays += 1
-                emit_row(row, idx, pkey, slot_id, pool_num, fmt_mask, umask, prio_sum, True, sw_num, sw_den)
+                emit_row(row, idx, pkey, slot_id, pool_num, fmt_mask, rule_bucket, umask, prio_sum, True, sw_num, sw_den)
 
     if errors:
         raise ValueError("Layer 1 NPC set generation failed:\n  " + "\n  ".join(errors[:25]))
