@@ -139,7 +139,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
                 scout_eligible += 1
 
         self.assertEqual(len(rows_by_symbol), 1571)
-        self.assertEqual(scout_eligible, 678)
+        self.assertEqual(scout_eligible, 1141)
 
         expected_anchors = {
             "SPECIES_ARCEUS_NORMAL": (38, "EX"),
@@ -432,9 +432,9 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             self.assertGreaterEqual(counts["species"], 97)
             self.assertGreaterEqual(counts["bonus"], 88)
 
-            # Sample rows: Ledian (490 BST, Bug/Fighting), Flutter Mane nerf.
+            # Sample rows: Ledian (460 BST, Bug/Fighting), Flutter Mane nerf.
             ledian = parsed_tables["balance_species.tsv"]["SPECIES_LEDIAN"]
-            self.assertEqual(sum(int(c) for c in ledian[2:8]), 490)
+            self.assertEqual(sum(int(c) for c in ledian[2:8]), 460)
             self.assertEqual((ledian[8], ledian[9]), ("TYPE_BUG", "TYPE_FIGHTING"))
 
             flutter = parsed_tables["balance_species.tsv"]["SPECIES_FLUTTER_MANE"]
@@ -442,7 +442,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
 
             # Newly buffed low-tier final evolutions in balance_species.tsv & bonus_moves.tsv.
             parasect = parsed_tables["balance_species.tsv"]["SPECIES_PARASECT"]
-            self.assertEqual(sum(int(c) for c in parasect[2:8]), 510)
+            self.assertEqual(sum(int(c) for c in parasect[2:8]), 477)
             self.assertEqual((parasect[8], parasect[9]), ("TYPE_BUG", "TYPE_GHOST"))
 
             farfetchd = parsed_tables["balance_species.tsv"]["SPECIES_FARFETCHD"]
@@ -463,7 +463,7 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
             self.assertIn("ABILITY_PUNK_ROCK", chatot[10:13])
 
             wigglytuff = parsed_tables["balance_species.tsv"]["SPECIES_WIGGLYTUFF"]
-            self.assertIn("ABILITY_FUR_COAT", wigglytuff[10:13])
+            self.assertIn("ABILITY_FRIEND_GUARD", wigglytuff[10:13])
 
             for sp_sym in (
                 "SPECIES_PARASECT",

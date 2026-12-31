@@ -1559,12 +1559,12 @@ def main() -> int:
 
     # -----------------------------------------------------------------------
     # 38. Dual type immunity (immuneTypeMask):
-    #     38a: Raichu (Lightning Rod + passive Levitate) + Earthquake ally -> SpreadImmune & walls Elec+Ground
-    #     38b: Magcargo (Air Balloon + passive Water Absorb) walls both Ground & Water
+    #     38a: Chinchou (Volt Absorb + passive Levitate) + Earthquake ally -> SpreadImmune & walls Elec+Ground
+    #     38b: Qwilfish (Air Balloon + passive Water Absorb) walls both Ground & Water
     # -----------------------------------------------------------------------
-    self_dual_imm_raichu = [
-        ("SPECIES_RAICHU", "ITEM_SITRUS_BERRY", "ABILITY_LIGHTNING_ROD",
-         ["MOVE_THUNDERBOLT", "MOVE_FAKE_OUT", "MOVE_GRASS_KNOT", "MOVE_PROTECT"], (135, 110, 75, 142, 100, 178)),
+    self_dual_imm_chinchou = [
+        ("SPECIES_CHINCHOU", "ITEM_SITRUS_BERRY", "ABILITY_VOLT_ABSORB",
+         ["MOVE_THUNDERBOLT", "MOVE_SCALD", "MOVE_ICE_BEAM", "MOVE_PROTECT"], (150, 58, 58, 108, 76, 87)),
         ("SPECIES_KROOKODILE", "ITEM_ASSAULT_VEST", "ABILITY_INTIMIDATE",
          ["MOVE_EARTHQUAKE", "MOVE_KNOCK_OFF", "MOVE_ROCK_SLIDE", "MOVE_CLOSE_COMBAT"], (170, 169, 100, 76, 90, 158)),
     ]
@@ -1574,50 +1574,50 @@ def main() -> int:
     ]
     r38a_off = run_scenario(
         cli_bin, assets_dir, env, fmt="doubles", pick=2,
-        self_mons=self_dual_imm_raichu, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x00,
+        self_mons=self_dual_imm_chinchou, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x00,
     )
     r38a_on = run_scenario(
         cli_bin, assets_dir, env, fmt="doubles", pick=2,
-        self_mons=self_dual_imm_raichu, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
+        self_mons=self_dual_imm_chinchou, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
     )
-    # Also verify Raichu alone still blocks Electric (Lightning Rod) AND blocks Ground (passive Levitate).
-    self_raichu_lr = [self_dual_imm_raichu[0]]
-    self_raichu_st = [
-        ("SPECIES_RAICHU", "ITEM_SITRUS_BERRY", "ABILITY_STATIC",
-         ["MOVE_THUNDERBOLT", "MOVE_FAKE_OUT", "MOVE_GRASS_KNOT", "MOVE_PROTECT"], (135, 110, 75, 142, 100, 178)),
+    # Also verify Chinchou alone still blocks Electric (Volt Absorb) AND blocks Ground (passive Levitate).
+    self_chinchou_va = [self_dual_imm_chinchou[0]]
+    self_chinchou_il = [
+        ("SPECIES_CHINCHOU", "ITEM_SITRUS_BERRY", "ABILITY_ILLUMINATE",
+         ["MOVE_THUNDERBOLT", "MOVE_SCALD", "MOVE_ICE_BEAM", "MOVE_PROTECT"], (150, 58, 58, 108, 76, 87)),
     ]
-    r38a_lr_20 = run_scenario(
+    r38a_va_20 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_raichu_lr, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
+        self_mons=self_chinchou_va, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
     )
-    r38a_st_20 = run_scenario(
+    r38a_il_20 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_raichu_st, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
+        self_mons=self_chinchou_il, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x20,
     )
-    r38a_lr_00 = run_scenario(
+    r38a_va_00 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_raichu_lr, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x00,
+        self_mons=self_chinchou_va, opp_mons=opp_elec_ground, no_overrides=True, balance_mask=0x00,
     )
     check(
-        "38a. Dual type immunity Raichu (Lightning Rod + passive Levitate): SpreadImmune & walls Elec+Ground",
+        "38a. Dual type immunity Chinchou (Volt Absorb + passive Levitate): SpreadImmune & walls Elec+Ground",
         "SpreadImmune" not in r38a_off["detectedSelfCombo"]
         and "SpreadImmune" in r38a_on["detectedSelfCombo"]
-        and r38a_lr_20["topSelfPlans"][0]["defense"] > r38a_lr_00["topSelfPlans"][0]["defense"]
-        and r38a_lr_20["topSelfPlans"][0]["lead"] > r38a_lr_00["topSelfPlans"][0]["lead"]
-        and r38a_lr_20["topSelfPlans"][0]["lead"] > r38a_st_20["topSelfPlans"][0]["lead"],
+        and r38a_va_20["topSelfPlans"][0]["defense"] > r38a_va_00["topSelfPlans"][0]["defense"]
+        and r38a_va_20["topSelfPlans"][0]["lead"] > r38a_va_00["topSelfPlans"][0]["lead"]
+        and r38a_va_20["topSelfPlans"][0]["lead"] > r38a_il_20["topSelfPlans"][0]["lead"],
         f"combo={r38a_off['detectedSelfCombo']}->{r38a_on['detectedSelfCombo']} "
-        f"lr00_lead/def={r38a_lr_00['topSelfPlans'][0]['lead']}/{r38a_lr_00['topSelfPlans'][0]['defense']} "
-        f"lr20_lead/def={r38a_lr_20['topSelfPlans'][0]['lead']}/{r38a_lr_20['topSelfPlans'][0]['defense']} "
-        f"st20_lead={r38a_st_20['topSelfPlans'][0]['lead']}",
+        f"va00_lead/def={r38a_va_00['topSelfPlans'][0]['lead']}/{r38a_va_00['topSelfPlans'][0]['defense']} "
+        f"va20_lead/def={r38a_va_20['topSelfPlans'][0]['lead']}/{r38a_va_20['topSelfPlans'][0]['defense']} "
+        f"il20_lead={r38a_il_20['topSelfPlans'][0]['lead']}",
     )
 
-    self_magcargo_balloon = [
-        ("SPECIES_MAGCARGO", "ITEM_AIR_BALLOON", "ABILITY_FLAME_BODY",
-         ["MOVE_LAVA_PLUME", "MOVE_ANCIENT_POWER", "MOVE_RECOVER", "MOVE_PROTECT"], (167, 63, 140, 110, 100, 50)),
+    self_whiscash_balloon = [
+        ("SPECIES_WHISCASH", "ITEM_AIR_BALLOON", "ABILITY_OBLIVIOUS",
+         ["MOVE_EARTHQUAKE", "MOVE_WATERFALL", "MOVE_ICE_BEAM", "MOVE_PROTECT"], (185, 98, 93, 96, 91, 80)),
     ]
-    self_magcargo_sitrus = [
-        ("SPECIES_MAGCARGO", "ITEM_SITRUS_BERRY", "ABILITY_FLAME_BODY",
-         ["MOVE_LAVA_PLUME", "MOVE_ANCIENT_POWER", "MOVE_RECOVER", "MOVE_PROTECT"], (167, 63, 140, 110, 100, 50)),
+    self_whiscash_sitrus = [
+        ("SPECIES_WHISCASH", "ITEM_SITRUS_BERRY", "ABILITY_OBLIVIOUS",
+         ["MOVE_EARTHQUAKE", "MOVE_WATERFALL", "MOVE_ICE_BEAM", "MOVE_PROTECT"], (185, 98, 93, 96, 91, 80)),
     ]
     opp_water_ground_duo = [
         ("SPECIES_SWAMPERT", "TYPE_NONE", "TYPE_NONE", 0),
@@ -1625,18 +1625,18 @@ def main() -> int:
     ]
     r38b_bal_00 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_magcargo_balloon, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x00,
+        self_mons=self_whiscash_balloon, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x00,
     )
     r38b_bal_20 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_magcargo_balloon, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x20,
+        self_mons=self_whiscash_balloon, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x20,
     )
     r38b_sit_20 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_magcargo_sitrus, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x20,
+        self_mons=self_whiscash_sitrus, opp_mons=opp_water_ground_duo, no_overrides=True, balance_mask=0x20,
     )
     check(
-        "38b. Dual type immunity Magcargo (Air Balloon + passive Water Absorb) walls both Ground & Water",
+        "38b. Dual type immunity Whiscash (Air Balloon + passive Storm Drain) walls both Ground & Water",
         r38b_bal_20["topSelfPlans"][0]["defense"] > r38b_bal_00["topSelfPlans"][0]["defense"]
         and r38b_bal_20["topSelfPlans"][0]["lead"] > r38b_bal_00["topSelfPlans"][0]["lead"] + 50
         and r38b_bal_20["topSelfPlans"][0]["lead"] > r38b_sit_20["topSelfPlans"][0]["lead"] + 50,
@@ -1646,7 +1646,7 @@ def main() -> int:
     )
 
     # -----------------------------------------------------------------------
-    # 39. Opponent passive immunity adaptation: opponent Raichu (passive Levitate + inferred Lightning Rod)
+    # 39. Opponent passive immunity adaptation: opponent Helioptile (passive Levitate + inferred Dry Skin)
     # -----------------------------------------------------------------------
     self_vs_raichu = [
         ("SPECIES_DUGTRIO", "ITEM_FOCUS_SASH", "ABILITY_SAND_VEIL",
@@ -1654,34 +1654,34 @@ def main() -> int:
         ("SPECIES_ESPEON", "ITEM_SITRUS_BERRY", "ABILITY_MAGIC_BOUNCE",
          ["MOVE_PSYCHIC", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (140, 76, 80, 182, 115, 178)),
     ]
-    opp_raichu_only = [
-        ("SPECIES_RAICHU", "TYPE_NONE", "TYPE_NONE", 0),
+    opp_helioptile_only = [
+        ("SPECIES_HELIOPTILE", "TYPE_NONE", "TYPE_NONE", 0),
     ]
     r39_off = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_vs_raichu, opp_mons=opp_raichu_only, no_overrides=True, balance_mask=0x00,
+        self_mons=self_vs_raichu, opp_mons=opp_helioptile_only, no_overrides=True, balance_mask=0x00,
     )
     r39_on = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_vs_raichu, opp_mons=opp_raichu_only, no_overrides=True, balance_mask=0x20,
+        self_mons=self_vs_raichu, opp_mons=opp_helioptile_only, no_overrides=True, balance_mask=0x20,
     )
-    # Also confirm Electric-locked attacker stays walled (dual immunity: Lightning Rod + passive Levitate).
-    self_elec_locked = [
-        ("SPECIES_JOLTEON", "ITEM_LEFTOVERS", "ABILITY_VOLT_ABSORB",
-         ["MOVE_THUNDERBOLT", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (140, 76, 80, 162, 115, 200)),
+    # Also confirm Water-locked attacker stays walled (dual immunity: Dry Skin + passive Levitate).
+    self_water_locked = [
+        ("SPECIES_VAPOREON", "ITEM_LEFTOVERS", "ABILITY_WATER_ABSORB",
+         ["MOVE_SURF", "MOVE_PROTECT", "MOVE_PROTECT", "MOVE_PROTECT"], (205, 85, 80, 162, 115, 85)),
     ]
-    r39_elec_20 = run_scenario(
+    r39_water_20 = run_scenario(
         cli_bin, assets_dir, env, fmt="singles", pick=1,
-        self_mons=self_elec_locked, opp_mons=opp_raichu_only, no_overrides=True, balance_mask=0x20,
+        self_mons=self_water_locked, opp_mons=opp_helioptile_only, no_overrides=True, balance_mask=0x20,
     )
     check(
-        "39. Opponent Raichu passive Levitate avoids Ground-locked counter while keeping Lightning Rod immunity",
+        "39. Opponent Helioptile passive Levitate avoids Ground-locked counter while keeping Dry Skin immunity",
         r39_off["outIndices"] == [0]
         and r39_on["outIndices"] == [1]
-        and r39_on["oppPrimaryAbility"][0] == env["ABILITY_LIGHTNING_ROD"]
-        and r39_elec_20["topSelfPlans"][0]["offense"] < 0,
+        and r39_on["oppPrimaryAbility"][0] == env["ABILITY_DRY_SKIN"]
+        and r39_water_20["topSelfPlans"][0]["offense"] < 0,
         f"pick(00->20)={r39_off['outIndices']}->{r39_on['outIndices']} "
-        f"raichu_ab={r39_on['oppPrimaryAbility'][0]} elec_locked_off={r39_elec_20['topSelfPlans'][0]['offense']}",
+        f"helio_ab={r39_on['oppPrimaryAbility'][0]} water_locked_off={r39_water_20['topSelfPlans'][0]['offense']}",
     )
 
     # -----------------------------------------------------------------------

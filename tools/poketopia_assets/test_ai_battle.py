@@ -895,7 +895,7 @@ int main(int argc, char** argv) {{
         PoketopiaAiGetSpeciesMetaForMask(&db, POKE_AI_BALANCE_MASK_STATS_TYPES | POKE_AI_BALANCE_MASK_ABILITIES, {sp_ids['SPECIES_RATICATE']});
     fails += Check(ratVan && ratBal, "Raticate species meta non-NULL");
     if (ratVan && ratBal) {{
-        fails += Check(ratVan->baseStats[5] != 122u && ratBal->baseStats[5] == 122u, "Raticate balanced Spe=122");
+        fails += Check(ratVan->baseStats[5] != 110u && ratBal->baseStats[5] == 110u, "Raticate balanced Spe=110");
         fails += Check(ratBal->abilities[0] == {ab_ids['ABILITY_STRONG_JAW']}u, "Raticate balanced Strong Jaw");
     }}
 
@@ -1999,7 +1999,7 @@ int main(int argc, char** argv) {{
 
         l3_ok = (
             ls_on.get("effTypes") == [t_bug, t_fight]
-            and ls_on.get("effStats") == [65, 95, 60, 55, 110, 105]
+            and ls_on.get("effStats") == [60, 82, 55, 55, 110, 98]
             and led_samp_on["type1"] == t_bug
             and led_samp_on["type2"] == t_fight
             and led_samp_on["ability"] in bal_led_abs
@@ -7935,7 +7935,7 @@ int main(int argc, char** argv) {{
 
     struct PoketopiaAiBattleSession sess;
     memset(&sess, 0, sizeof(sess));
-    sess.opp[0].species = 20u; /* SPECIES_RATICATE: vanilla Spe 97, balanced Spe 122 */
+    sess.opp[0].species = 20u; /* SPECIES_RATICATE: vanilla Spe 97, balanced Spe 110 */
     sess.opp[0].level = 50u;
     sess.opp[0].hypCount = 1u;
     sess.opp[0].hyps[0].posteriorPermille = 1000u;

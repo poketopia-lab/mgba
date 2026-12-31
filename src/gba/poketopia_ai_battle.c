@@ -1637,6 +1637,55 @@ static uint16_t ResolveFallbackAbility(
 	return 0u;
 }
 
+/*
+ * Resolves a Layer 1 or Layer 2 candidate ability against the active
+ * balanceModeMask so NPC sets authored against vanilla ability slots map
+ * deterministically onto their corresponding Balance Mode ability slot.
+ *
+ * Params:
+ *   bdb              - Loaded battle AI database (must be non-NULL for lookup).
+ *   build            - Optional Layer 3 species build used as fallback.
+ *   species          - Species ID to inspect.
+ *   candidateAbility - Authored vanilla/overlay ability ID (0 means unspecified).
+ *   balanceModeMask  - Active HPTL balanceModeMask bitfield.
+ * Returns:
+ *   Valid ability ID for species under balanceModeMask, or 0 if unavailable.
+ */
+static uint16_t ResolveAbilityForMode(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaAiSpeciesBuildEntry* build,
+	uint16_t species,
+	uint16_t candidateAbility,
+	uint8_t balanceModeMask) {
+	// Unspecified ability falls back directly to species/build default.
+	if (candidateAbility == 0u) {
+		return ResolveFallbackAbility(bdb, build, species, balanceModeMask);
+	}
+	const struct PoketopiaAiDatabase* baseDb = bdb ? bdb->baseDb : NULL;
+	const struct PoketopiaAiSpeciesMeta* effSp = PoketopiaAiGetSpeciesMetaForMask(
+		baseDb, balanceModeMask, species);
+	if ((balanceModeMask & POKE_AI_BALANCE_MASK_ABILITIES) != 0u && effSp) {
+		// Keep candidateAbility directly if it remains legal under Balance Abilities.
+		for (uint8_t i = 0; i < 3u; ++i) {
+			if (effSp->abilities[i] == candidateAbility) {
+				return candidateAbility;
+			}
+		}
+		// Remap vanilla ability slot index onto the corresponding Balance Abilities slot.
+		const struct PoketopiaAiSpeciesMeta* vanSp = PoketopiaAiGetSpeciesMetaForMask(
+			baseDb, 0u, species);
+		if (vanSp) {
+			for (uint8_t i = 0; i < 3u; ++i) {
+				if (vanSp->abilities[i] == candidateAbility && effSp->abilities[i] != 0u) {
+					return effSp->abilities[i];
+				}
+			}
+		}
+		return ResolveFallbackAbility(bdb, build, species, balanceModeMask);
+	}
+	return candidateAbility;
+}
+
 static uint16_t FindMegaStoneForSpecies(const struct PoketopiaAiBattleDatabase* bdb, uint16_t species) {
 	if (!bdb || !bdb->baseDb || species == 0u) {
 		return 0u;
@@ -1850,8 +1899,7 @@ static void ExpandArchetypeCandidates(
 	uint8_t maxVariants,
 	struct HypothesisCandidate* cands,
 	uint8_t* candCount) {
-	uint16_t ab = arch->ability != 0u
-		? arch->ability : ResolveFallbackAbility(bdb, build, arch->species, balanceModeMask);
+	uint16_t ab = ResolveAbilityForMode(bdb, build, arch->species, arch->ability, balanceModeMask);
 	uint16_t it = arch->item != 0u ? arch->item : (build ? build->item : 0u);
 	uint8_t tera = arch->teraType != 0u ? arch->teraType : (build ? build->teraType : 0u);
 	uint8_t gflags = (tera != 0u) ? POKE_AIB_GIMMICK_TERA : 0u;
@@ -2360,8 +2408,7 @@ void PoketopiaAiBattleSessionInit(
 			}
 			struct HypothesisCandidate c;
 			memset(&c, 0, sizeof(c));
-			c.ability = ns->ability != 0u
-				? ns->ability : ResolveFallbackAbility(bdb, build, sp, sess->balanceModeMask);
+			c.ability = ResolveAbilityForMode(bdb, build, sp, ns->ability, sess->balanceModeMask);
 			c.item = ns->item;
 			c.teraType = ns->teraType;
 			c.nature = ns->nature;
