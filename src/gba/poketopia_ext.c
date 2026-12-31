@@ -15830,21 +15830,33 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 		}
 
 	} else {
-		/* Mode 2: Cup Result / Opening Result / Fast Defeat Retry Screen */
+		/* Mode 2: Cup Result / Opening Result / Mid-Run Retry / Fast Defeat Retry Screen */
 		bool isOpening = (pkt->specialBattleKind == POKE_COLOSSEUM_SPECIAL_OPENING);
 		bool cleared = (pkt->runCleared != 0);
+		bool midRunRetry = (!cleared && !isOpening && ((pkt->resultFlags & POKE_COLOSSEUM_RESFLAG_MIDRUN_RETRY) != 0));
+		bool spilled = (!cleared && !isOpening && !midRunRetry && ((pkt->intensityUiFlags & POKE_COLOSSEUM_IFLAG_SPILLED) != 0));
+		uint32_t accentColor = cleared ? 0xFFC57B00u : (midRunRetry ? 0xFFF59E0Bu : 0xFF38BDF8u);
 		DrawBox(&painter, 48, 56, 624, 354, 0xFFF8FAFCu, cleared ? 0xFFF6C038u : 0xFF2A3346u, 2);
 		DrawBox(&painter, 50, 58, 620, 56, cleared ? 0xFFF6C038u : 0xFF161A22u, 0, 0);
-		DrawBox(&painter, 50, 112, 620, 2, cleared ? 0xFFC57B00u : 0xFF38BDF8u, 0, 0);
+		DrawBox(&painter, 50, 112, 620, 2, accentColor, 0, 0);
 		const char* resBanner = cleared
 			? (isOpening ? "★ 開幕エキシビション勝利！おめでとう！ ★" : "★ コロシアム制覇！おめでとう！ ★")
-			: (isOpening ? "ナイスファイト！（開幕エキシビション）" : "チャレンジ終了 — 次の一手を選ぼう");
+			: (isOpening ? "ナイスファイト！（開幕エキシビション）"
+				: (midRunRetry ? "惜敗！ この試合だけ再挑戦できる（残り1回）"
+					: (spilled ? "チャレンジ終了 — 悪魔の釜がこぼれた" : "チャレンジ終了 — 次の一手を選ぼう")));
 		DrawLabelBold(ext, &painter, 12, cleared ? 0xFF161A22u : 0xFFFFFFFFu,
 			resBanner, 360, 78, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		char subLine[80];
+		char subLine[160];
 		if (isOpening) {
 			snprintf(subLine, sizeof(subLine), "ゲートコロシアム  （開幕エキシビション 3v3 シングル）");
+		} else if (midRunRetry) {
+			snprintf(subLine, sizeof(subLine), "%s 第%u戦  （%s / %s / 本気度%s 維持）",
+				cupMeta->name,
+				(unsigned) pkt->battleIndex + 1u,
+				pkt->selectedFormat ? "ダブル 6→4" : "シングル 6→3",
+				pkt->selectedRank ? "マスター" : "スタンダード",
+				CauldronMultLabel(pkt->cauldronLevel));
 		} else {
 			snprintf(subLine, sizeof(subLine), "%s  （%s / %s / 本気度%s）",
 				cupMeta->name,
@@ -15852,7 +15864,7 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				pkt->selectedRank ? "マスター" : "スタンダード",
 				CauldronMultLabel(pkt->cauldronLevel));
 		}
-		DrawLabel(&painter, 8, cleared ? 0xFF422800u : 0xFFCBD5E1u, subLine, 360, 100, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelFit(&painter, 8, 6, 596, cleared ? 0xFF422800u : 0xFFCBD5E1u, subLine, 360, 100, mALIGN_HCENTER | mALIGN_VCENTER);
 
 		/* 4 Summary Boxes */
 		char statA[32], statB[32], statC[32], statD[32], earnedYen[24];
@@ -15904,19 +15916,33 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 			}
 			footerText = "[◀/▶]行動選択  [A]決定  [B]ホームへ進む";
 		} else if (pkt->resultActionCount == 4u) {
-			static const char* const sRetryTitles[4] = {
-				"▶ すぐ再戦",
-				"ボックス整理",
-				"おまかせ再戦",
-				"ロビーへ戻る"
-			};
-			static const char* const sRetrySubs[4] = {
-				"同じ条件で第1戦へ",
-				"HPTDで組み直す",
-				"自動編成で即挑戦",
-				"施設一覧に戻る"
-			};
-			DrawLabelBold(ext, &painter, 8, 0xFF334155u, "クイックリトライ（獲得済みBP・賞金は保持済み）",
+			const char* retryTitles[4];
+			const char* retrySubs[4];
+			const char* barHeader;
+			if (midRunRetry) {
+				retryTitles[0] = "▶ この試合に再挑戦";
+				retryTitles[1] = "第1戦からやり直し";
+				retryTitles[2] = "ボックス整理";
+				retryTitles[3] = "ロビーへ戻る";
+				retrySubs[0] = "残1回・報酬半額・釜維持";
+				retrySubs[1] = (pkt->cauldronLevel > 0u) ? "釜 -50% で第1戦へ" : "第1戦からやり直す";
+				retrySubs[2] = "敗北確定してHPTDへ";
+				retrySubs[3] = "敗北確定・施設一覧へ";
+				barHeader = "道中リトライ（残1回：勝利報酬半額・釜維持 ／ やめると釜 -50% で敗北確定）";
+				footerText = "[◀/▶]行動選択  [A]決定  [B]敗北確定してロビーへ";
+			} else {
+				retryTitles[0] = "▶ 第1戦からやり直し";
+				retryTitles[1] = "ボックス整理";
+				retryTitles[2] = "おまかせ再戦";
+				retryTitles[3] = "ロビーへ戻る";
+				retrySubs[0] = spilled ? "下がった釜で第1戦へ" : "同じ条件で第1戦へ";
+				retrySubs[1] = "HPTDで組み直す";
+				retrySubs[2] = "自動編成で即挑戦";
+				retrySubs[3] = "施設一覧に戻る";
+				barHeader = "クイックリトライ（獲得済みBP・賞金は保持済み）";
+				footerText = "[◀/▶]リトライ選択  [A]即実行  [B]ロビーへ戻る";
+			}
+			DrawLabelBoldFit(ext, &painter, 8, 6, 596, midRunRetry ? 0xFF92400Eu : 0xFF334155u, barHeader,
 				360, 214, mALIGN_HCENTER | mALIGN_VCENTER);
 			for (unsigned a = 0; a < 4u; ++a) {
 				int ax = 72 + (int) a * 146;
@@ -15924,11 +15950,10 @@ static void RenderColosseumOverlay(struct GBAPoketopiaExt* ext) {
 				DrawRoundedRectFill(&painter, ax, 228, 138, 56, 6, sel ? 0xFF0F172Au : 0xFFE2E8F0u);
 				DrawRoundedRectBorder(&painter, ax, 228, 138, 56, 6, sel ? 0xFFF6C038u : 0xFF94A3B8u, sel ? 2 : 1);
 				DrawLabelBoldFit(ext, &painter, 9, 7, 126, sel ? 0xFFFFE57Au : 0xFF161A22u,
-					sRetryTitles[a], ax + 69, 247, mALIGN_HCENTER | mALIGN_VCENTER);
+					retryTitles[a], ax + 69, 247, mALIGN_HCENTER | mALIGN_VCENTER);
 				DrawLabelFit(&painter, 7, 6, 126, sel ? 0xFFE2E8F0u : 0xFF475569u,
-					sRetrySubs[a], ax + 69, 269, mALIGN_HCENTER | mALIGN_VCENTER);
+					retrySubs[a], ax + 69, 269, mALIGN_HCENTER | mALIGN_VCENTER);
 			}
-			footerText = "[◀/▶]リトライ選択  [A]即実行  [B]ロビーへ戻る";
 		} else {
 			/* Newly Unlocked Milestone Banners (up to 7 bits; displays first 4 badges) */
 			if (pkt->newlyUnlockedMask != 0) {
