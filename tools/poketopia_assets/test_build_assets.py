@@ -139,7 +139,19 @@ class TestBuildAssetsPaletteParsing(unittest.TestCase):
                 scout_eligible += 1
 
         self.assertEqual(len(rows_by_symbol), 1571)
-        self.assertEqual(scout_eligible, 1141)
+        self.assertEqual(scout_eligible, 1163)
+        for distinct_sym in (
+            "SPECIES_TATSUGIRI_DROOPY",
+            "SPECIES_TATSUGIRI_STRETCHY",
+            "SPECIES_PIKACHU_LIBRE",
+            "SPECIES_DUDUNSPARCE_THREE_SEGMENT",
+            "SPECIES_MAUSHOLD_FOUR",
+            "SPECIES_SINISTCHA_MASTERPIECE",
+            "SPECIES_MAGEARNA_ORIGINAL",
+        ):
+            self.assertNotEqual(rows_by_symbol[distinct_sym][2] & 1, 0, f"{distinct_sym} must be Scout-eligible")
+        for excluded_sym in ("SPECIES_UNOWN_B", "SPECIES_VIVILLON_POLAR", "SPECIES_PIKACHU_HOENN"):
+            self.assertEqual(rows_by_symbol[excluded_sym][2] & 1, 0, f"{excluded_sym} must stay excluded")
 
         expected_anchors = {
             "SPECIES_ARCEUS_NORMAL": (38, "EX"),
