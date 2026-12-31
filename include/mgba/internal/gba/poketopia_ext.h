@@ -810,6 +810,7 @@ enum PoketopiaColosseumSpecialKind {
 #define POKE_COLOSSEUM_RESFLAG_AUTOSAVING    (1u << 4)
 #define POKE_COLOSSEUM_RESFLAG_AUTOSAVED     (1u << 5)
 #define POKE_COLOSSEUM_RESFLAG_AUTOSAVE_ERR  (1u << 6)
+#define POKE_COLOSSEUM_RESFLAG_MIDRUN_RETRY  (1u << 7)
 
 /* Per-slot multi-violation bitmask (mirrors ROM CUSTOM_SLOT_NG_*). */
 #define POKE_SLOT_NG_NONE               0u
