@@ -1391,10 +1391,24 @@ enum PoketopiaScoutDirectSort {
 	POKE_SCOUT_SORT_COUNT = 6,
 };
 
+enum PoketopiaScoutOwnedFilter {
+	POKE_SCOUT_OWNED_ALL = 0,
+	POKE_SCOUT_OWNED_UNOWNED = 1,
+	POKE_SCOUT_OWNED_ONLY = 2,
+	POKE_SCOUT_OWNED_COUNT = 3,
+};
+
+#define POKE_SCOUT_ROW_GET_RARITY(packed) ((uint8_t) ((packed) & 0x0Fu))
+#define POKE_SCOUT_ROW_GET_TIER(packed)   ((uint8_t) (((packed) >> 4) & 0x0Fu))
+#define POKE_SCOUT_DFILT_OWNED_MASK       0x03u
+#define POKE_SCOUT_DFILT_MODAL_OPEN       (1u << 2)
+#define POKE_SCOUT_DFILT_CURSOR_SHIFT     3u
+#define POKE_SCOUT_DFILT_CURSOR_MASK      (0x03u << POKE_SCOUT_DFILT_CURSOR_SHIFT)
+
 struct PoketopiaScoutCard {
 	uint16_t species;
 	uint16_t ability;
-	uint16_t heldItem;
+	uint16_t ownedCount;
 	uint16_t move0;
 	uint8_t level;
 	uint8_t rarity;
@@ -1411,8 +1425,8 @@ struct PoketopiaScoutCatalogRow {
 	uint16_t species;
 	uint16_t ability;
 	uint16_t catalogIndex;
-	uint8_t rarity;
-	uint8_t requiredTier;
+	uint8_t rarityAndTier;
+	uint8_t ownedCount;
 	uint8_t type1;
 	uint8_t type2;
 	uint8_t unlocked;
@@ -1473,7 +1487,7 @@ struct PoketopiaScoutPacket {
 	uint8_t focusedTeraType;               /* 0x1CC: Focused Gacha/Direct entry Tera type */
 	uint8_t focusedAbilitySpecModMask;     /* 0x1CD: POKE_DEX_ABSPEC_SLOT0 | _PASSIVE */
 	uint8_t focusedPassiveFlags;           /* 0x1CE: POKE_PASSIVE_FLAG_* for focused species */
-	uint8_t reserved[1];                   /* 0x1CF: Explicit zero padding to exact 464 B */
+	uint8_t directFilterPacked;            /* 0x1CF: bits 0..1 ownedFilter, bit 2 [Y] modal open, bits 3..4 cursor */
 };
 
 static_assert(sizeof(struct PoketopiaScoutCard) == 16, "PoketopiaScoutCard ABI size must be 16 B");
@@ -1491,7 +1505,7 @@ static_assert(offsetof(struct PoketopiaScoutPacket, focusedVanillaStats) == 0x1C
 static_assert(offsetof(struct PoketopiaScoutPacket, focusedTeraType) == 0x1CC, "HPTA focusedTeraType offset must match ROM (0x1CC)");
 static_assert(offsetof(struct PoketopiaScoutPacket, focusedAbilitySpecModMask) == 0x1CD, "HPTA focusedAbilitySpecModMask offset must match ROM (0x1CD)");
 static_assert(offsetof(struct PoketopiaScoutPacket, focusedPassiveFlags) == 0x1CE, "HPTA focusedPassiveFlags offset must match ROM (0x1CE)");
-static_assert(offsetof(struct PoketopiaScoutPacket, reserved) == 0x1CF, "HPTA reserved offset must match ROM (0x1CF)");
+static_assert(offsetof(struct PoketopiaScoutPacket, directFilterPacked) == 0x1CF, "HPTA directFilterPacked offset must match ROM (0x1CF)");
 
 struct PoketopiaAiSelectSelfMon {
 	uint16_t species;

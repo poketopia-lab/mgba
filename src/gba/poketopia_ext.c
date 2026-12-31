@@ -3599,7 +3599,7 @@ static bool SnapshotScoutPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt
 		const uint8_t* p = raw + 0x038u + i * 16u;
 		pkt->candidates[i].species = ReadLE16(p + 0);
 		pkt->candidates[i].ability = ReadLE16(p + 2);
-		pkt->candidates[i].heldItem = ReadLE16(p + 4);
+		pkt->candidates[i].ownedCount = ReadLE16(p + 4);
 		pkt->candidates[i].move0 = ReadLE16(p + 6);
 		pkt->candidates[i].level = p[8];
 		pkt->candidates[i].rarity = p[9];
@@ -3617,8 +3617,8 @@ static bool SnapshotScoutPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt
 		pkt->directRows[i].species = ReadLE16(p + 4);
 		pkt->directRows[i].ability = ReadLE16(p + 6);
 		pkt->directRows[i].catalogIndex = ReadLE16(p + 8);
-		pkt->directRows[i].rarity = p[10];
-		pkt->directRows[i].requiredTier = p[11];
+		pkt->directRows[i].rarityAndTier = p[10];
+		pkt->directRows[i].ownedCount = p[11];
 		pkt->directRows[i].type1 = p[12];
 		pkt->directRows[i].type2 = p[13];
 		pkt->directRows[i].unlocked = p[14];
@@ -3644,7 +3644,7 @@ static bool SnapshotScoutPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt
 	pkt->focusedTeraType = raw[0x1CCu];
 	pkt->focusedAbilitySpecModMask = raw[0x1CDu];
 	pkt->focusedPassiveFlags = raw[0x1CEu];
-	pkt->reserved[0] = raw[0x1CFu];
+	pkt->directFilterPacked = raw[0x1CFu];
 	ext->activeBalanceModeMask = (uint8_t) (pkt->balanceModeMask & 0x7Fu);
 
 	ext->validPacketsReceived++;
@@ -18853,10 +18853,10 @@ struct ScoutTierUiMeta {
 };
 
 static const struct ScoutTierUiMeta sScoutTierMeta[4] = {
-	{ "ティア1：ベーシック",   "ランクF〜B 対象（序盤の主力集め向け）",   "初期解放",                               3000u },
-	{ "ティア2：スタンダード", "ランクF〜S 対象（SR: A〜S帯が初解禁）",   "ゲートコロシアム制覇で解放",             6000u },
-	{ "ティア3：エリート",     "全ランク対象（UR: SS〜EX帯が解禁）",       "サンセットまたはファクトリー制覇で解放", 12000u },
-	{ "ティア4：マスター",     "SR/UR 高確率（計45%・マスター時60%）",     "キャッスルまたはスタービュー制覇で解放", 20000u },
+	{ "ティア1：ベーシック",   "ランクF〜B 対象（序盤の主力集め向け）",   "初期解放",                                 3000u },
+	{ "ティア2：スタンダード", "ランクF〜S 対象（SR: A〜S帯が初解禁）",   "ゲートコロシアム制覇で解放",               6000u },
+	{ "ティア3：エリート",     "全ランク対象（UR: SS〜EX帯が解禁）",       "サンセット/ファクトリー/中級施設制覇で解放", 12000u },
+	{ "ティア4：マスター",     "SR/UR 高確率（計45%・マスター時60%）",     "キャッスルまたはスタービュー制覇で解放",   20000u },
 };
 
 static const char* const sScoutRarityRankBands[4] = {
@@ -19015,6 +19015,134 @@ static void DrawScoutFocusedPassiveCard(
 }
 
 /*
+ * Draws a compact ownership status pill on Gacha 3x3 cards and Direct Scout rows.
+ * ownedCount == 0 highlights unowned species in vivid emerald ("未所持");
+ * ownedCount >= 1 shows neutral slate with exact count ("所持×N").
+ */
+static void DrawScoutOwnedPill(
+	struct GBAPoketopiaExt* ext, struct mPainter* p,
+	int x, int y, int w, int h, uint16_t ownedCount, bool capped255) {
+	if (ownedCount == 0u) {
+		DrawRoundedRectFill(p, x, y, w, h, 3, 0xFF059669u);
+		DrawRoundedRectBorder(p, x, y, w, h, 3, 0xFF047857u, 1);
+		DrawLabelBoldFit(ext, p, 6, 5, w - 4, 0xFFFFFFFFu, "未所持",
+			x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		char buf[20];
+		if (capped255 && ownedCount >= 255u) {
+			snprintf(buf, sizeof(buf), "所持×255+");
+		} else {
+			snprintf(buf, sizeof(buf), "所持×%u", (unsigned) ownedCount);
+		}
+		DrawRoundedRectFill(p, x, y, w, h, 3, 0xFFE2E8F0u);
+		DrawRoundedRectBorder(p, x, y, w, h, 3, 0xFF94A3B8u, 1);
+		DrawLabelBoldFit(ext, p, 6, 5, w - 4, 0xFF334155u, buf,
+			x + w / 2, y + h / 2, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+}
+
+/*
+ * Draws a side-by-side ownership status summary card next to the inspector sprite
+ * frame showing unowned vs owned state and exact Party+PC copy count.
+ */
+static void DrawScoutInspectorOwnedCard(
+	struct GBAPoketopiaExt* ext, struct mPainter* p,
+	int x, int y, int w, int h, uint16_t ownedCount, bool capped255) {
+	bool unowned = (ownedCount == 0u);
+	DrawRoundedRectFill(p, x, y, w, h, 6, unowned ? 0xFFECFDF5u : 0xFFF1F5F9u);
+	DrawRoundedRectBorder(p, x, y, w, h, 6, unowned ? 0xFF059669u : 0xFF64748Bu, unowned ? 2 : 1);
+
+	DrawRoundedRectFill(p, x + 6, y + 5, w - 12, 15, 3, unowned ? 0xFF059669u : 0xFF475569u);
+	DrawLabelBoldFit(ext, p, 6, 5, w - 16, 0xFFFFFFFFu,
+		unowned ? "未所持" : "所持済み", x + w / 2, y + 12, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	if (unowned) {
+		DrawLabelBoldFit(ext, p, 10, 7, w - 8, 0xFF047857u, "初獲得",
+			x + w / 2, y + 34, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelFit(p, 6, 5, w - 8, 0xFF475569u, "所持 0体",
+			x + w / 2, y + h - 9, mALIGN_HCENTER | mALIGN_VCENTER);
+	} else {
+		char cntBuf[20];
+		if (capped255 && ownedCount >= 255u) {
+			snprintf(cntBuf, sizeof(cntBuf), "255+体");
+		} else {
+			snprintf(cntBuf, sizeof(cntBuf), "%u体", (unsigned) ownedCount);
+		}
+		DrawLabelBoldFit(ext, p, 11, 8, w - 8, 0xFF161A22u, cntBuf,
+			x + w / 2, y + 34, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawLabelFit(p, 6, 5, w - 8, 0xFF64748Bu, "手持ち+PC",
+			x + w / 2, y + h - 9, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+}
+
+/*
+ * Draws the centered [Y] Unified Filter & Sort modal over the HPTA Direct Scout
+ * browser (matching HPTM ergonomics: Sort / Rank / Ownership / Reset).
+ */
+static void DrawScoutSortFilterModal(
+	struct GBAPoketopiaExt* ext,
+	struct mPainter* painter,
+	const struct PoketopiaScoutPacket* pkt) {
+	static const char* const sSortFull[POKE_SCOUT_SORT_COUNT] = {
+		"ティア順（標準）", "タイプ順", "価格が安い順", "価格が高い順", "コスト高い順", "コスト低い順",
+	};
+	static const char* const sOwnedLabels[POKE_SCOUT_OWNED_COUNT] = {
+		"すべて表示", "未所持のみ", "所持済みのみ",
+	};
+	uint8_t sortIdx = (pkt->directSortMode < POKE_SCOUT_SORT_COUNT) ? pkt->directSortMode : 0u;
+	uint8_t ownedFlt = (uint8_t) (pkt->directFilterPacked & POKE_SCOUT_DFILT_OWNED_MASK);
+	if (ownedFlt >= POKE_SCOUT_OWNED_COUNT) {
+		ownedFlt = 0u;
+	}
+	uint8_t cur = (uint8_t) ((pkt->directFilterPacked & POKE_SCOUT_DFILT_CURSOR_MASK) >> POKE_SCOUT_DFILT_CURSOR_SHIFT);
+
+	char rankVal[32];
+	if (pkt->directRankFilter >= 1u && pkt->directRankFilter <= POKE_SPECIES_MACRO_TIER_COUNT) {
+		snprintf(rankVal, sizeof(rankVal), "ランク%s", sSpeciesMacroTierLabels[pkt->directRankFilter - 1u]);
+	} else {
+		snprintf(rankVal, sizeof(rankVal), "全ランク");
+	}
+
+	DrawBox(painter, 0, 42, POKE_EXT_WIDTH, 412, 0xA80C1018u, 0, 0);
+	int dx = 136, dy = 88, dw = 448, dh = 288;
+	DrawRoundedRectFill(painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
+	DrawRoundedRectBorder(painter, dx, dy, dw, dh, 8, 0xFFF6C038u, 2);
+	DrawBox(painter, dx + 2, dy + 2, dw - 4, 38, 0xFF161A22u, 0, 0);
+	DrawBox(painter, dx + 2, dy + 38, dw - 4, 2, 0xFF1E9E76u, 0, 0);
+	DrawLabelBold(ext, painter, 10, 0xFFFFFFFFu, "指名スカウト：並替・絞り込み設定",
+		dx + dw / 2, dy + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+
+	for (unsigned r = 0u; r < 4u; ++r) {
+		int ry = dy + 50 + (int) r * 49;
+		bool sel = (cur == r);
+		DrawRoundedRectFill(painter, dx + 18, ry, dw - 36, 41, 5, sel ? 0xFFFFF7EEu : 0xFFFFFFFFu);
+		DrawRoundedRectBorder(painter, dx + 18, ry, dw - 36, 41, 5, sel ? 0xFFF06824u : 0xFFCBD5E1u, sel ? 2 : 1);
+		if (sel) {
+			DrawBox(painter, dx + 18, ry + 2, 4, 37, 0xFFF06824u, 0, 0);
+		}
+
+		if (r < 3u) {
+			const char* rowTitle = (r == 0u) ? "並び順" : ((r == 1u) ? "ランク絞込" : "所持状態");
+			const char* rowVal = (r == 0u) ? sSortFull[sortIdx] : ((r == 1u) ? rankVal : sOwnedLabels[ownedFlt]);
+			char vBuf[56];
+			snprintf(vBuf, sizeof(vBuf), "◀  %s  ▶", rowVal);
+			DrawLabelBold(ext, painter, 9, 0xFF334155u, rowTitle, dx + 32, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(painter, dx + 186, ry + 7, 232, 27, 4, sel ? 0xFF161A22u : 0xFFEEF3F8u);
+			DrawRoundedRectBorder(painter, dx + 186, ry + 7, 232, 27, 4, sel ? 0xFFF6C038u : 0xFFCBD5E1u, 1);
+			DrawLabelBoldFit(ext, painter, 8, 6, 218, sel ? 0xFFFFE57Au : 0xFF161A22u,
+				vBuf, dx + 302, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			DrawLabelBold(ext, painter, 9, sel ? 0xFFE62845u : 0xFF475569u,
+				"初期設定に戻す（[A]でリセットして閉じる）", dx + dw / 2, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
+	}
+
+	DrawBox(painter, dx + 2, dy + dh - 28, dw - 4, 26, 0xFF222834u, 0, 0);
+	DrawUiChipGuide(painter, "[▲/▼]項目  [◀/▶]切替  [A]切替/リセット  [B/Y]閉じる",
+		dx + 10, dy + dh - 15, dx + dw - 10, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
+}
+
+/*
  * Renders the 720x480 HD Poketopia Scout UI (HPTA v1, command 0x000A) in the
  * Emerald / Scheme C Stadium palette with FreeType Japanese typography,
  * 3x3 rarity-framed Gacha cards, Direct Scout catalog, mode badges (CHP/BAL/
@@ -19054,26 +19182,28 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
 	DrawLabelBold(ext, &painter, 10, 0xFFFFFFFFu, "スカウト", 12, 21, mALIGN_LEFT | mALIGN_VCENTER);
 
-	/* Mode Tabs (Gacha / Direct) */
+	/* Mode Tabs (Gacha / Direct) with visible [L]/[R] shoulder button chips */
 	static const char* const sModeLabels[2] = { "ガチャスカウト", "指名スカウト" };
+	bool lockedTab = (phase == POKE_SCOUT_PHASE_PICK9 || phase == POKE_SCOUT_PHASE_EXIT_CONFIRM);
+	DrawUiButtonChip(&painter, 70, 21, "L", lockedTab ? POKE_UI_CHIP_DISABLED : POKE_UI_CHIP_DEFAULT, true);
 	for (unsigned m = 0; m < 2u; ++m) {
-		int tx = 78 + (int) m * 98;
+		int tx = 95 + (int) m * 90;
 		bool sel = (m == mode);
-		bool lockedTab = (phase == POKE_SCOUT_PHASE_PICK9 || phase == POKE_SCOUT_PHASE_EXIT_CONFIRM);
 		uint32_t bg = sel ? 0xFFF6C038u : (lockedTab ? 0xFF1A202Cu : 0xFF232B3Au);
 		uint32_t border = sel ? 0xFFC57B00u : 0xFF475569u;
-		DrawRoundedRectFill(&painter, tx, 8, 94, 26, 4, bg);
-		DrawRoundedRectBorder(&painter, tx, 8, 94, 26, 4, border, 1);
+		DrawRoundedRectFill(&painter, tx, 8, 86, 26, 4, bg);
+		DrawRoundedRectBorder(&painter, tx, 8, 86, 26, 4, border, 1);
 		if (sel) {
-			DrawLabelBoldFit(ext, &painter, 8, 6, 86, 0xFF161A22u, sModeLabels[m], tx + 47, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 8, 6, 78, 0xFF161A22u, sModeLabels[m], tx + 43, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 		} else {
-			DrawLabelFit(&painter, 8, 6, 86, lockedTab ? 0xFF64748Bu : 0xFFE2E8F0u, sModeLabels[m], tx + 47, 21, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelFit(&painter, 8, 6, 78, lockedTab ? 0xFF64748Bu : 0xFFE2E8F0u, sModeLabels[m], tx + 43, 21, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 	}
+	DrawUiButtonChip(&painter, 274, 21, "R", lockedTab ? POKE_UI_CHIP_DISABLED : POKE_UI_CHIP_DEFAULT, true);
 
 	/* Active Rule / Balance / Passive Mode Pills ([CHP] [BAL] [BONUS] [PAS]) */
 	int modePillRight = scoutFree ? 446 : 504;
-	DrawScoutHeaderModePills(ext, &painter, pkt->balanceModeMask, modePillRight, 12, 18, modePillRight - 276);
+	DrawScoutHeaderModePills(ext, &painter, pkt->balanceModeMask, modePillRight, 12, 18, modePillRight - 300);
 
 	if (scoutFree) {
 		DrawRoundedRectFill(&painter, 452, 8, 52, 26, 4, 0xFFF6C038u);
@@ -19263,11 +19393,8 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 				if (cRk) {
 					DrawRankCostBadge(ext, &painter, cx + 38, cy + 5, 72, 17, cRk, true);
 				}
+				DrawScoutOwnedPill(ext, &painter, cx + 112, cy + 5, 44, 17, card->ownedCount, false);
 			}
-
-			char lvBuf[16];
-			snprintf(lvBuf, sizeof(lvBuf), "Lv.%u", (unsigned) card->level);
-			DrawLabelBold(ext, &painter, 7, 0xFF475569u, lvBuf, cx + cw - 7, cy + 13, mALIGN_RIGHT | mALIGN_VCENTER);
 
 			if (card->species == 0) {
 				continue;
@@ -19353,19 +19480,20 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 		DrawBox(&painter, 528, 50, 178, 24, 0xFF1F6B58u, 0, 0);
 		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "選択中の候補", 617, 62, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		/* Compact Pedestal + Front Sprite (y=78..138) */
-		DrawRoundedRectFill(&painter, 577, 78, 80, 60, 7, 0xFF1B2330u);
-		DrawRoundedRectBorder(&painter, 577, 78, 80, 60, 7, fRv->borderCol, 2);
+		/* Compact Pedestal + Front Sprite (left) & Ownership Summary Card (right) (y=78..138) */
+		DrawRoundedRectFill(&painter, 533, 78, 80, 60, 7, 0xFF1B2330u);
+		DrawRoundedRectBorder(&painter, 533, 78, 80, 60, 7, fRv->borderCol, 2);
 		struct mImage* ped = LoadUiSprite(ext, POKE_UI_MON_PEDESTAL);
 		if (ped) {
-			CompositeImageFitBox(ext->canvas, ped, 579, 76, 76, 62);
+			CompositeImageFitBox(ext->canvas, ped, 535, 76, 76, 62);
 		}
 		if (fCard->species != 0) {
 			struct mImage* fFront = LoadCachedSprite(ext, POKE_SPRITE_FRONT, fCard->species);
 			if (fFront) {
-				CompositeImageFitBox(ext->canvas, fFront, 587, 79, 60, 60);
+				CompositeImageFitBox(ext->canvas, fFront, 543, 79, 60, 60);
 			}
 		}
+		DrawScoutInspectorOwnedCard(ext, &painter, 619, 78, 82, 60, fCard->ownedCount, false);
 
 		/* Rarity + Name (y=143..161) */
 		DrawRoundedRectFill(&painter, 533, 143, 30, 18, 4, fRv->badgeBg);
@@ -19463,31 +19591,46 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 		static const char* const sSortLabels[POKE_SCOUT_SORT_COUNT] = {
 			"ティア順", "タイプ順", "価格安い順", "価格高い順", "コスト高い順", "コスト低い順"
 		};
+		static const char* const sOwnedShort[POKE_SCOUT_OWNED_COUNT] = {
+			"[Y]所持:全", "[Y]未所持のみ", "[Y]所持済のみ"
+		};
 		uint8_t sortIdx = (pkt->directSortMode < POKE_SCOUT_SORT_COUNT) ? pkt->directSortMode : 0u;
+		uint8_t ownedFlt = (uint8_t) (pkt->directFilterPacked & POKE_SCOUT_DFILT_OWNED_MASK);
+		if (ownedFlt >= POKE_SCOUT_OWNED_COUNT) {
+			ownedFlt = 0u;
+		}
 		bool rankFiltActive = (pkt->directRankFilter >= 1u && pkt->directRankFilter <= POKE_SPECIES_MACRO_TIER_COUNT);
 
 		/* Left Pane: Scrollable 8-row Catalog List */
 		DrawBox(&painter, 12, 48, 462, 364, 0xFFF8FAFCu, 0xFF2A3346u, 2);
 		DrawBox(&painter, 14, 50, 458, 30, 0xFF1F6B58u, 0, 0);
 		char sortHdr[48];
-		snprintf(sortHdr, sizeof(sortHdr), "指名カタログ  %s", sSortLabels[sortIdx]);
-		DrawLabelBoldFit(ext, &painter, 8, 6, 248, 0xFFFFFFFFu, sortHdr, 24, 65, mALIGN_LEFT | mALIGN_VCENTER);
+		snprintf(sortHdr, sizeof(sortHdr), "指名 %s", sSortLabels[sortIdx]);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 152, 0xFFFFFFFFu, sortHdr, 22, 65, mALIGN_LEFT | mALIGN_VCENTER);
 
 		char rfHdr[32];
 		if (rankFiltActive) {
-			snprintf(rfHdr, sizeof(rfHdr), "絞込:ランク%s", sSpeciesMacroTierLabels[pkt->directRankFilter - 1u]);
+			snprintf(rfHdr, sizeof(rfHdr), "ランク:%s", sSpeciesMacroTierLabels[pkt->directRankFilter - 1u]);
 		} else {
-			snprintf(rfHdr, sizeof(rfHdr), "絞込:全ランク");
+			snprintf(rfHdr, sizeof(rfHdr), "ランク:全");
 		}
-		DrawRoundedRectFill(&painter, 278, 54, 110, 22, 4, rankFiltActive ? 0xFF0C4A6Eu : 0xFF174F41u);
-		DrawRoundedRectBorder(&painter, 278, 54, 110, 22, 4, rankFiltActive ? 0xFF38BDF8u : 0xFF62B48Bu, rankFiltActive ? 2 : 1);
-		DrawLabelBoldFit(ext, &painter, 7, 5, 102, 0xFFFFFFFFu, rfHdr, 333, 65, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawRoundedRectFill(&painter, 180, 54, 92, 22, 4, rankFiltActive ? 0xFF0C4A6Eu : 0xFF174F41u);
+		DrawRoundedRectBorder(&painter, 180, 54, 92, 22, 4, rankFiltActive ? 0xFF38BDF8u : 0xFF62B48Bu, rankFiltActive ? 2 : 1);
+		DrawLabelBoldFit(ext, &painter, 7, 5, 84, 0xFFFFFFFFu, rfHdr, 226, 65, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		uint32_t ownBg = (ownedFlt == POKE_SCOUT_OWNED_UNOWNED) ? 0xFF047857u
+			: ((ownedFlt == POKE_SCOUT_OWNED_ONLY) ? 0xFF475569u : 0xFF174F41u);
+		uint32_t ownBd = (ownedFlt == POKE_SCOUT_OWNED_UNOWNED) ? 0xFF6EE7B7u
+			: ((ownedFlt == POKE_SCOUT_OWNED_ONLY) ? 0xFFF6C038u : 0xFF62B48Bu);
+		DrawRoundedRectFill(&painter, 276, 54, 114, 22, 4, ownBg);
+		DrawRoundedRectBorder(&painter, 276, 54, 114, 22, 4, ownBd, ownedFlt != 0u ? 2 : 1);
+		DrawLabelBoldFit(ext, &painter, 7, 5, 106, 0xFFFFFFFFu, sOwnedShort[ownedFlt], 333, 65, mALIGN_HCENTER | mALIGN_VCENTER);
 
 		char cntHdr[24];
 		snprintf(cntHdr, sizeof(cntHdr), "%u / %u",
 			(unsigned) (pkt->directTotal > 0 ? pkt->directCursor + 1u : 0u),
 			(unsigned) pkt->directTotal);
-		DrawLabelBoldFit(ext, &painter, 8, 6, 68, 0xFFFFE57Au, cntHdr, 464, 65, mALIGN_RIGHT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 72, 0xFFFFE57Au, cntHdr, 466, 65, mALIGN_RIGHT | mALIGN_VCENTER);
 
 		unsigned visCount = pkt->directVisibleCount;
 		if (visCount > POKE_SCOUT_DIRECT_VISIBLE) {
@@ -19496,6 +19639,12 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 
 		const struct PoketopiaScoutCatalogRow* focusedRow = NULL;
 		unsigned focusedRelIdx = 0u;
+		if (visCount == 0u) {
+			DrawLabelBold(ext, &painter, 9, 0xFF64748Bu, "条件に一致するポケモンがいません",
+				243, 226, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF64748Bu, "[Y]で並替・絞込を変更 / [SELECT]でランク変更",
+				243, 250, mALIGN_HCENTER | mALIGN_VCENTER);
+		}
 		for (unsigned i = 0; i < visCount; ++i) {
 			const struct PoketopiaScoutCatalogRow* row = &pkt->directRows[i];
 			uint16_t absIdx = (uint16_t) (pkt->directScroll + i);
@@ -19504,7 +19653,9 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 				focusedRow = row;
 				focusedRelIdx = i;
 			}
-			uint8_t rar = (row->rarity < 4u) ? row->rarity : 0u;
+			uint8_t rowRarity = POKE_SCOUT_ROW_GET_RARITY(row->rarityAndTier);
+			uint8_t rowReqTier = POKE_SCOUT_ROW_GET_TIER(row->rarityAndTier);
+			uint8_t rar = (rowRarity < 4u) ? rowRarity : 0u;
 			uint8_t rowModMask = pkt->directModMasks[i];
 			uint16_t rowPas = pkt->directPassiveAbilities[i];
 			bool rowPasUnlocked = ((pkt->directPassiveUnlockedMask & (1u << i)) != 0u);
@@ -19564,12 +19715,13 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 				DrawTypeBadge(&painter, 307, ry + 10, 44, 16, t2, NULL, 0);
 			}
 
-			/* Price or Lock tag */
+			/* Right column: top = Ownership badge (未所持 / 所持×N), bottom = Price or Lock tag */
+			DrawScoutOwnedPill(ext, &painter, 408, ry + 3, 50, 14, row->ownedCount, true);
 			if (!open) {
 				char lockTxt[24];
-				snprintf(lockTxt, sizeof(lockTxt), "未解放 T%u", (unsigned) row->requiredTier + 1u);
-				DrawRoundedRectFill(&painter, 360, ry + 7, 98, 22, 4, 0xFFD5DCE6u);
-				DrawLabelBold(ext, &painter, 7, 0xFF526074u, lockTxt, 409, ry + 18, mALIGN_HCENTER | mALIGN_VCENTER);
+				snprintf(lockTxt, sizeof(lockTxt), "未解放 T%u", (unsigned) rowReqTier + 1u);
+				DrawRoundedRectFill(&painter, 370, ry + 19, 88, 14, 3, 0xFFD5DCE6u);
+				DrawLabelBoldFit(ext, &painter, 6, 5, 82, 0xFF526074u, lockTxt, 414, ry + 26, mALIGN_HCENTER | mALIGN_VCENTER);
 			} else {
 				char pTxt[24];
 				if (row->price == 0) {
@@ -19578,9 +19730,9 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 					FormatScoutYen(row->price, pTxt, sizeof(pTxt), true);
 				}
 				bool afford = (pkt->playerMoney >= row->price);
-				DrawLabelBoldFit(ext, &painter, 9, 7, 100,
+				DrawLabelBoldFit(ext, &painter, 8, 6, 100,
 					afford ? 0xFF1F6B58u : 0xFFD91E3Cu,
-					pTxt, 458, ry + 18, mALIGN_RIGHT | mALIGN_VCENTER);
+					pTxt, 458, ry + 26, mALIGN_RIGHT | mALIGN_VCENTER);
 			}
 		}
 
@@ -19589,21 +19741,27 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 		DrawBox(&painter, 486, 50, 220, 24, 0xFF1F6B58u, 0, 0);
 		DrawLabelBold(ext, &painter, 8, 0xFFFFFFFFu, "指名対象プレビュー", 596, 62, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		if (focusedRow != NULL) {
-			uint8_t fr = (focusedRow->rarity < 4u) ? focusedRow->rarity : 0u;
+		if (focusedRow == NULL) {
+			DrawLabelBold(ext, &painter, 9, 0xFF64748Bu, "該当なし", 596, 220, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabel(&painter, 7, 0xFF64748Bu, "[Y]で絞込条件を変更してください", 596, 242, mALIGN_HCENTER | mALIGN_VCENTER);
+		} else {
+			uint8_t fRowRarity = POKE_SCOUT_ROW_GET_RARITY(focusedRow->rarityAndTier);
+			uint8_t fRowReqTier = POKE_SCOUT_ROW_GET_TIER(focusedRow->rarityAndTier);
+			uint8_t fr = (fRowRarity < 4u) ? fRowRarity : 0u;
 			uint8_t fRowModMask = pkt->directModMasks[focusedRelIdx];
 			uint16_t fRowPas = pkt->directPassiveAbilities[focusedRelIdx];
 			const struct ScoutRarityVisual* frv = &sScoutRarityVisuals[fr];
 			bool open = (focusedRow->unlocked != 0);
 			bool afford = (pkt->playerMoney >= focusedRow->price);
 
-			/* Compact Sprite Frame (y=78..138) */
-			DrawRoundedRectFill(&painter, 556, 78, 80, 60, 7, 0xFF1B2330u);
-			DrawRoundedRectBorder(&painter, 556, 78, 80, 60, 7, frv->borderCol, 2);
+			/* Compact Sprite Frame (left) & Ownership Summary Card (right) (y=78..138) */
+			DrawRoundedRectFill(&painter, 494, 78, 80, 60, 7, 0xFF1B2330u);
+			DrawRoundedRectBorder(&painter, 494, 78, 80, 60, 7, frv->borderCol, 2);
 			struct mImage* front = LoadCachedSprite(ext, POKE_SPRITE_FRONT, focusedRow->species);
 			if (front) {
-				CompositeImageFitBox(ext->canvas, front, 566, 79, 60, 60);
+				CompositeImageFitBox(ext->canvas, front, 504, 79, 60, 60);
 			}
+			DrawScoutInspectorOwnedCard(ext, &painter, 582, 78, 116, 60, focusedRow->ownedCount, true);
 
 			/* Rarity + Name (y=143..161) */
 			DrawRoundedRectFill(&painter, 494, 143, 30, 18, 4, frv->badgeBg);
@@ -19673,7 +19831,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 			/* Unlock & Price Box (y=312..359) */
 			DrawRoundedRectFill(&painter, 494, 312, 204, 47, 5, 0xFFFFFFFFu);
 			DrawRoundedRectBorder(&painter, 494, 312, 204, 47, 5, open ? 0xFFA7C7B7u : 0xFFE5B4B4u, 1);
-			uint8_t reqT = (focusedRow->requiredTier < 4u) ? focusedRow->requiredTier : 0u;
+			uint8_t reqT = (fRowReqTier < 4u) ? fRowReqTier : 0u;
 			DrawLabelFit(&painter, 7, 5, 192, open ? 0xFF1E9E76u : 0xFFB91C1Cu,
 				open ? "解放済み（指名可能）" : sScoutTierMeta[reqT].unlockCond,
 				502, 323, mALIGN_LEFT | mALIGN_VCENTER);
@@ -19707,7 +19865,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 				644, 384, mALIGN_HCENTER | mALIGN_VCENTER);
 		}
 
-		footerSpec = "[上下]選択 [左右]頁 [ZL/ZR]5頁 [X/START]図鑑 [Y]並替 [SEL]ランク [A]指名 [L/R]ガチャ [B]終";
+		footerSpec = "[上下]選択 [左右]頁 [ZL/ZR]5頁 [X/START]図鑑 [Y]並替・絞込 [SEL]ランク [A]指名 [L/R]ガチャ [B]終";
 	}
 
 	/* =====================================================================
@@ -19764,15 +19922,20 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 		} else if (phase == POKE_SCOUT_PHASE_CONFIRM) {
 			uint16_t sp = 0;
 			uint8_t rar = 0;
+			uint16_t ownedCnt = 0;
+			bool ownedCap255 = false;
 			if (mode == POKE_SCOUT_MODE_GACHA) {
 				uint8_t cur = (pkt->gachaCursor < POKE_SCOUT_CANDIDATE_COUNT) ? pkt->gachaCursor : 0u;
 				sp = pkt->candidates[cur].species;
 				rar = pkt->candidates[cur].rarity;
+				ownedCnt = pkt->candidates[cur].ownedCount;
 			} else {
 				unsigned rel = (pkt->directCursor >= pkt->directScroll) ? (unsigned) (pkt->directCursor - pkt->directScroll) : 0u;
 				if (rel < pkt->directVisibleCount && rel < POKE_SCOUT_DIRECT_VISIBLE) {
 					sp = pkt->directRows[rel].species;
-					rar = pkt->directRows[rel].rarity;
+					rar = POKE_SCOUT_ROW_GET_RARITY(pkt->directRows[rel].rarityAndTier);
+					ownedCnt = pkt->directRows[rel].ownedCount;
+					ownedCap255 = true;
 				}
 			}
 			const struct ScoutRarityVisual* rv = &sScoutRarityVisuals[(rar < 4u) ? rar : 0u];
@@ -19791,14 +19954,14 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 				sizeof(sSpeciesNamesFallback) / sizeof(sSpeciesNamesFallback[0]),
 				sp, spBuf, sizeof(spBuf), "MON");
 
-			DrawRoundedRectFill(&painter, dx + 114, dy + 60, 34, 20, 4, rv->badgeBg);
-			DrawRoundedRectBorder(&painter, dx + 114, dy + 60, 34, 20, 4, rv->borderCol, 1);
-			DrawLabelBold(ext, &painter, 8, rv->badgeFg, rv->label, dx + 131, dy + 70, mALIGN_HCENTER | mALIGN_VCENTER);
-			DrawLabelBoldFit(ext, &painter, 12, 8, 280, 0xFF161A22u, spName, dx + 156, dy + 70, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(&painter, dx + 114, dy + 58, 34, 20, 4, rv->badgeBg);
+			DrawRoundedRectBorder(&painter, dx + 114, dy + 58, 34, 20, 4, rv->borderCol, 1);
+			DrawLabelBold(ext, &painter, 8, rv->badgeFg, rv->label, dx + 131, dy + 68, mALIGN_HCENTER | mALIGN_VCENTER);
+			DrawLabelBoldFit(ext, &painter, 12, 8, 280, 0xFF161A22u, spName, dx + 156, dy + 68, mALIGN_LEFT | mALIGN_VCENTER);
 
 			if (mode == POKE_SCOUT_MODE_GACHA) {
 				DrawLabel(&painter, 9, 0xFF343836u, "このポケモンを受け取りますか？（Lv.50）",
-					dx + 114, dy + 102, mALIGN_LEFT | mALIGN_VCENTER);
+					dx + 114, dy + 96, mALIGN_LEFT | mALIGN_VCENTER);
 			} else {
 				char pMsg[64];
 				char pVal[24];
@@ -19808,8 +19971,20 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 					FormatScoutYen(pkt->activeCost, pVal, sizeof(pVal), true);
 					snprintf(pMsg, sizeof(pMsg), "%s を支払ってスカウトしますか？", pVal);
 				}
-				DrawLabelBoldFit(ext, &painter, 9, 7, 320, 0xFF1F6B58u, pMsg, dx + 114, dy + 102, mALIGN_LEFT | mALIGN_VCENTER);
+				DrawLabelBoldFit(ext, &painter, 9, 7, 320, 0xFF1F6B58u, pMsg, dx + 114, dy + 96, mALIGN_LEFT | mALIGN_VCENTER);
 			}
+
+			char ownMsg[64];
+			if (ownedCnt == 0u) {
+				snprintf(ownMsg, sizeof(ownMsg), "所持状況：未所持（初獲得！）");
+			} else if (ownedCap255 && ownedCnt >= 255u) {
+				snprintf(ownMsg, sizeof(ownMsg), "所持状況：現在 255体以上所持済み（手持ち＋PC）");
+			} else {
+				snprintf(ownMsg, sizeof(ownMsg), "所持状況：現在 %u体所持済み（手持ち＋PC）", (unsigned) ownedCnt);
+			}
+			DrawLabelBoldFit(ext, &painter, 8, 6, 320,
+				ownedCnt == 0u ? 0xFF059669u : 0xFFB45309u,
+				ownMsg, dx + 114, dy + 120, mALIGN_LEFT | mALIGN_VCENTER);
 
 			int bx0 = dx + 38, bx1 = dx + 242, by = dy + 142, bw = 180, bh = 46;
 			bool yesSel = (pkt->confirmCursor != 0);
@@ -19870,6 +20045,10 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 			DrawUiChipGuide(&painter, "[A/B] スカウト画面へ戻る",
 				dx + 12, dy + dh - 17, dx + dw - 12, 0xFFE2EAF4u, 7, mALIGN_HCENTER, NULL, NULL);
 		}
+	} else if (mode == POKE_SCOUT_MODE_DIRECT
+	        && phase == POKE_SCOUT_PHASE_SETUP
+	        && (pkt->directFilterPacked & POKE_SCOUT_DFILT_MODAL_OPEN) != 0u) {
+		DrawScoutSortFilterModal(ext, &painter, pkt);
 	}
 }
 
