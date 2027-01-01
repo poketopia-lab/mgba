@@ -24186,7 +24186,10 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 33: /* PREVIEW_TIMER_PAUSE */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "許可（盤面を隠して停止）" : "不可（停止なし）");
 		return;
-	case 34: /* CLOSE */
+	case 34: /* BATTLE_TIMER_EXPIRY */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "引き分け（再戦）" : "TOD判定（残数→HP%）");
+		return;
+	case 35: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -24229,7 +24232,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[35] = {
+	static const char* const sOptionLabels[36] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -24264,9 +24267,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"オートセーブ",
 		"選出画面の持ち時間制",
 		"選出タイマーの一時停止",
+		"15分切れ時の判定",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[35] = {
+	static const char* const sOptionDescs[36] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -24297,10 +24301,11 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"種族ごとの追加タマゴ技（最大4種）を技編集・対戦で使用可能にします（既定はOFF）。",
 		"通常特性に加えて全種族へ第2特性（パッシブ特性）を有効化します。OFF時は完全バニラ挙動になります。",
 		"ONにするとパッシブEXPに関わらず全種族のパッシブを即解放します。OFFは対戦勝利で種族ごとに解放します。",
-		"選択60秒（超過で先頭技・味方除外ランダム対象自動選択）・総合15分（切れで降参敗北）。既定ON。",
+		"選択60秒（超過で自動選択）・総合15分（テラス・ダイマ・技演出込み）。15分切れ時は下の判定設定に従います（既定ON）。",
 		"コロシアム参加前・終了後、育成・スカウト完了後にホームへ戻ったタイミングで自動レポートを書きこみます（既定ON）。",
 		"対戦前の選出画面（HPT1）に2分の持ち時間制限を設定します。時間切れ時は先頭から自動補充して確定します（既定ON）。",
 		"選出タイマー稼働中に[ZL]または[L+R]で一時停止できます。停止中は盤面を暗転して非表示にします（既定許可）。",
+		"総合15分切れ時の扱いを「引き分け（同戦を再戦・リトライ消費なし）」か「TOD判定（残数→HP%→実数値）」から選びます（既定：引き分け）。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
@@ -24357,7 +24362,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 34u);
+		bool isClose = (choiceCount == 0u || optId == 35u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -24383,7 +24388,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBoldFit(ext, &painter, 7, 5, 62, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 35u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 36u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -24429,8 +24434,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 35u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 35u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 36u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 36u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];
