@@ -2636,7 +2636,10 @@ static bool SnapshotPacketFromEwram(struct GBA* gba, struct GBAPoketopiaExt* ext
 	pkt->allowedGimmickMask = raw[72];
 	pkt->previewTimerFlags = raw[73];
 	pkt->previewTimerTenths = ReadLE16(raw + 74);
-	memcpy(pkt->reservedMeta, raw + 76, sizeof(pkt->reservedMeta));
+	pkt->roundFlags = raw[76];
+	pkt->roundNumber = raw[77];
+	pkt->roundTotal = raw[78];
+	pkt->roundReserved = raw[79];
 
 	const uint8_t* pBase = raw + 80;
 	const uint8_t* oBase = raw + 80 + 6 * 32;
@@ -8517,14 +8520,51 @@ static void RenderTeamPreviewOverlay(struct GBAPoketopiaExt* ext) {
 
 	/* Scheme C Stadium Backdrop (obsidian header, dark slate, Pokeball watermark, dual trim) */
 	DrawStadiumScreenBackdrop(ext, &painter, ext->canvas);
-	const char* title = (pkt->titleUtf8[0] != 0) ? (const char*) pkt->titleUtf8 : "ポケトピア対戦施設  選出画面";
-	DrawLabelBold(ext, &painter, 12, 0xFFFFFFFFu, title, 16, 21, mALIGN_LEFT | mALIGN_VCENTER);
-
-	/* Pause Curtain: conceals both parties while timer is paused so taking a break stays fair. */
 	bool timerEnabled = ((pkt->previewTimerFlags & POKE_PREVIEW_TIMER_ENABLED) != 0u);
 	bool timerPaused = (timerEnabled && (pkt->previewTimerFlags & POKE_PREVIEW_TIMER_PAUSED) != 0u);
 	bool timerWarn = (timerEnabled && (pkt->previewTimerFlags & POKE_PREVIEW_TIMER_WARN) != 0u);
 	bool timerPauseAllowed = (timerEnabled && (pkt->previewTimerFlags & POKE_PREVIEW_TIMER_PAUSE_ALLOWED) != 0u);
+	bool hasRoundBadge = ((pkt->roundFlags & POKE_PREVIEW_ROUND_ACTIVE) != 0u) && (pkt->roundNumber > 0u);
+	int roundBadgeW = 122;
+	int roundBadgeX = timerEnabled ? 236 : 340;
+	int titleMaxW = hasRoundBadge ? (roundBadgeX - 24) : (timerEnabled ? 342 : 446);
+
+	const char* title = (pkt->titleUtf8[0] != 0) ? (const char*) pkt->titleUtf8 : "ポケトピア対戦施設  選出画面";
+	DrawLabelBoldFit(ext, &painter, 12, 8, titleMaxW, 0xFFFFFFFFu, title, 16, 21, mALIGN_LEFT | mALIGN_VCENTER);
+
+	/* Colosseum round badge (e.g. Battle 3/7, Leader match, Mid-run retry) kept visible even while paused */
+	if (hasRoundBadge) {
+		unsigned roundTotal = (pkt->roundTotal > 0u) ? pkt->roundTotal : 7u;
+		bool isLeader = ((pkt->roundFlags & POKE_PREVIEW_ROUND_LEADER) != 0u);
+		bool isRetry = ((pkt->roundFlags & POKE_PREVIEW_ROUND_RETRY) != 0u);
+		char roundBuf[40];
+		uint32_t roundBg = 0xFF15312Bu;
+		uint32_t roundBorder = 0xFF3AC496u;
+		uint32_t roundFg = 0xFFD1FAE5u;
+		if (isRetry) {
+			roundBg = 0xFF4C1422u;
+			roundBorder = 0xFFFF5C75u;
+			roundFg = 0xFFFFE4E9u;
+			if (isLeader) {
+				snprintf(roundBuf, sizeof(roundBuf), "★第%u戦 再挑戦", (unsigned) pkt->roundNumber);
+			} else {
+				snprintf(roundBuf, sizeof(roundBuf), "第%u/%u戦 再挑戦", (unsigned) pkt->roundNumber, roundTotal);
+			}
+		} else if (isLeader) {
+			roundBg = 0xFF3E2908u;
+			roundBorder = 0xFFF6C038u;
+			roundFg = 0xFFFFE57Au;
+			snprintf(roundBuf, sizeof(roundBuf), "★第%u戦 リーダー", (unsigned) pkt->roundNumber);
+		} else {
+			snprintf(roundBuf, sizeof(roundBuf), "第%u戦 / %u", (unsigned) pkt->roundNumber, roundTotal);
+		}
+		DrawRoundedRectFill(&painter, roundBadgeX, 7, roundBadgeW, 26, 5, roundBg);
+		DrawRoundedRectBorder(&painter, roundBadgeX, 7, roundBadgeW, 26, 5, roundBorder, 1);
+		DrawLabelBoldFit(ext, &painter, 10, 7, roundBadgeW - 10, roundFg, roundBuf,
+			roundBadgeX + roundBadgeW / 2, 20, mALIGN_HCENTER | mALIGN_VCENTER);
+	}
+
+	/* Pause Curtain: conceals both parties while timer is paused so taking a break stays fair. */
 	if (timerPaused) {
 		unsigned remSec = (pkt->previewTimerTenths + 9u) / 10u;
 		char pauseClock[48];

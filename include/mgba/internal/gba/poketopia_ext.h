@@ -221,6 +221,12 @@ struct PoketopiaPreviewMon {
 #define POKE_PREVIEW_TIMER_WARN            (1u << 2)
 #define POKE_PREVIEW_TIMER_PAUSE_ALLOWED   (1u << 3)
 
+/* HPT1 preview round context flags mirrored from ROM CUSTOM_MGBA_PREVIEW_ROUND_*. */
+#define POKE_PREVIEW_ROUND_ACTIVE          (1u << 0)
+#define POKE_PREVIEW_ROUND_LEADER          (1u << 1)
+#define POKE_PREVIEW_ROUND_RETRY           (1u << 2)
+#define POKE_PREVIEW_ROUND_SPECIAL         (1u << 3)
+
 struct PoketopiaExtPacket {
 	uint32_t magic;
 	uint16_t version;
@@ -234,7 +240,10 @@ struct PoketopiaExtPacket {
 	uint8_t allowedGimmickMask;
 	uint8_t previewTimerFlags;
 	uint16_t previewTimerTenths;
-	uint8_t reservedMeta[4];
+	uint8_t roundFlags;
+	uint8_t roundNumber;
+	uint8_t roundTotal;
+	uint8_t roundReserved;
 	struct PoketopiaPreviewMon playerParty[6];
 	struct PoketopiaPreviewMon opponentParty[6];
 };
