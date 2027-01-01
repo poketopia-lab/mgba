@@ -238,6 +238,40 @@ int main(int argc, char** argv) {
 			if (endp != line + 15) {
 				req.selfDecoyMask = (uint8_t) (mask & 0xFFu);
 			}
+		} else if (strncmp(line, "SHEET_FLAGS", 11) == 0 && (line[11] == ' ' || line[11] == '\t')) {
+			char* endp = NULL;
+			unsigned long mask = strtoul(line + 11, &endp, 0);
+			if (endp != line + 11) {
+				req.sheetFlags = (uint8_t) (mask & 0xFFu);
+			}
+		} else if (strncmp(line, "BO3_PREV_PICKED", 15) == 0 && (line[15] == ' ' || line[15] == '\t')) {
+			char* endp = NULL;
+			unsigned long mask = strtoul(line + 15, &endp, 0);
+			if (endp != line + 15) {
+				req.bo3PrevOppPickedMask = (uint8_t) (mask & 0xFFu);
+			}
+		} else if (strncmp(line, "BO3_PREV_LEAD", 13) == 0 && (line[13] == ' ' || line[13] == '\t')) {
+			char* endp = NULL;
+			unsigned long mask = strtoul(line + 13, &endp, 0);
+			if (endp != line + 13) {
+				req.bo3PrevOppLeadMask = (uint8_t) (mask & 0xFFu);
+			}
+		} else if (strncmp(line, "OPP_OTS ", 8) == 0) {
+			int n = sscanf(line + 8, "%u %u %u %u %u %u %u %u %u %x %x",
+				&u1, &u2, &u3, &u4, &u5, &u6, &u7, &u8, &u9, &u10, &u11);
+			if (n >= 7 && u1 < POKE_AI_MAX_PARTY) {
+				struct PoketopiaAiMonOts* ot = &req.oppOts[u1];
+				ot->item = (uint16_t) u2;
+				ot->ability = (uint16_t) u3;
+				ot->moves[0] = (uint16_t) u4;
+				ot->moves[1] = (uint16_t) u5;
+				ot->moves[2] = (uint16_t) u6;
+				ot->moves[3] = (uint16_t) u7;
+				ot->teraType = (uint8_t) (n >= 8 ? u8 : 0u);
+				ot->nature = (uint8_t) (n >= 9 ? u9 : 0u);
+				ot->gimmickFlags = (uint8_t) (n >= 10 ? u10 : 0u);
+				ot->flags = (uint8_t) (n >= 11 ? u11 : POKE_AI_SELECT_OTS_FLAG_VALID);
+			}
 		} else if (strncmp(line, "SELF ", 5) == 0 && req.selfCount < POKE_AI_MAX_PARTY) {
 			int n = sscanf(line + 5, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %x",
 				&u1, &u2, &u3, &u4, &u5, &u6, &u7, &u8, &u9, &u10, &u11, &u12, &u13, &u14, &u15, &u16_flags);

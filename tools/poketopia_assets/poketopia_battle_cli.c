@@ -172,6 +172,8 @@ static void PrintBeliefDumpJson(
 	printf("{\n");
 	printf("  \"ok\": true,\n");
 	printf("  \"balanceModeMask\": %u,\n", sess->balanceModeMask);
+	printf("  \"openSheet\": %s,\n", sess->openSheet ? "true" : "false");
+	printf("  \"bo3VoluntarySwitches\": %u,\n", sess->oppBehavior.voluntarySwitchCount);
 	printf("  \"lastEventSeq\": %u,\n", sess->lastEventSeq);
 	printf("  \"oppGimmickUsedMask\": %u,\n", sess->oppGimmickUsedMask);
 	printf("  \"selfGimmickUsedMask\": %u,\n", sess->selfGimmickUsedMask);
@@ -3179,6 +3181,44 @@ int main(int argc, char** argv) {
 					req.oppCount = (uint8_t) (u0 + 1u);
 				}
 			}
+		} else if (strncmp(line, "OPP_OTS ", 8) == 0) {
+			int n = sscanf(line + 8, "%u %u %u %u %u %u %u %u %u %u %u",
+				&u0, &u1, &u2, &u3, &u4, &u5, &u6, &u7, &u8, &u9, &u10);
+			if (n >= 7 && u0 < POKE_AIB_MAX_PARTY) {
+				struct PoketopiaAiBattleOtsSlot* ot = &req.oppOts[u0];
+				ot->item = (uint16_t) u1;
+				ot->ability = (uint16_t) u2;
+				ot->moves[0] = (uint16_t) u3;
+				ot->moves[1] = (uint16_t) u4;
+				ot->moves[2] = (uint16_t) u5;
+				ot->moves[3] = (uint16_t) u6;
+				ot->teraType = (uint8_t) (n >= 8 ? u7 : 0u);
+				ot->nature = (uint8_t) (n >= 9 ? u8 : 0u);
+				ot->gimmickFlags = (uint8_t) (n >= 10 ? u9 : 0u);
+				ot->flags = (uint8_t) (n >= 11 ? u10 : POKE_AI_SELECT_OTS_FLAG_VALID);
+			}
+		} else if (sscanf(line, "SEED_BEHAVIOR %u %u %u", &u0, &u1, &u2) == 3) {
+			if (!initialized) {
+				PoketopiaAiBattleSessionInit(&sess, &bdb, &req);
+				initialized = true;
+			}
+			sess.oppBehavior.threatProtectOps = (uint8_t) u0;
+			sess.oppBehavior.threatProtectUses = (uint8_t) u1;
+			sess.oppBehavior.voluntarySwitchCount = (uint8_t) u2;
+		} else if (strncmp(line, "REINIT_FRESH", 12) == 0) {
+			if (!initialized) {
+				PoketopiaAiBattleSessionInit(&sess, &bdb, &req);
+			}
+			req.initFlags &= (uint8_t) (~POKE_AIB_INIT_FLAG_BO3_CARRYOVER);
+			PoketopiaAiBattleSessionInit(&sess, &bdb, &req);
+			initialized = true;
+		} else if (strncmp(line, "REINIT_BO3", 10) == 0) {
+			if (!initialized) {
+				PoketopiaAiBattleSessionInit(&sess, &bdb, &req);
+			}
+			req.initFlags |= POKE_AIB_INIT_FLAG_BO3_CARRYOVER;
+			PoketopiaAiBattleSessionInit(&sess, &bdb, &req);
+			initialized = true;
 		} else if (sscanf(line, "SELF_SYNC %u %u", &u0, &u1) == 2) {
 			if (!initialized) {
 				PoketopiaAiBattleSessionInit(&sess, &bdb, &req);

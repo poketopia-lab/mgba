@@ -232,6 +232,13 @@ struct PoketopiaPreviewMon {
 #define POKE_PREVIEW_ROUND_LEADER          (1u << 1)
 #define POKE_PREVIEW_ROUND_RETRY           (1u << 2)
 #define POKE_PREVIEW_ROUND_SPECIAL         (1u << 3)
+#define POKE_PREVIEW_ROUND_OPEN_SHEET      (1u << 4)
+#define POKE_PREVIEW_ROUND_BO3             (1u << 5)
+
+#define POKE_PREVIEW_BO3_PWINS(r)          ((uint8_t) ((r) & 0x03u))
+#define POKE_PREVIEW_BO3_OWINS(r)          ((uint8_t) (((r) >> 2) & 0x03u))
+#define POKE_PREVIEW_BO3_GAME(r)           ((uint8_t) (((r) >> 4) & 0x03u))
+#define POKE_PREVIEW_SHEET_MODE(r)         ((uint8_t) (((r) >> 6) & 0x03u))
 
 struct PoketopiaExtPacket {
 	uint32_t magic;
@@ -901,6 +908,18 @@ struct PoketopiaColosseumMonSlot {
 #define POKE_COLOSSEUM_IFLAG_CONFIRM_PENDING (1u << 0)
 #define POKE_COLOSSEUM_IFLAG_SPILLED         (1u << 1)
 #define POKE_COLOSSEUM_IFLAG_LOCKED          (1u << 2)
+#define POKE_COLOSSEUM_IFLAG_SHEET_SHIFT     3u
+#define POKE_COLOSSEUM_IFLAG_SHEET_MASK      (0x03u << 3)
+#define POKE_COLOSSEUM_IFLAG_MATCH_SHIFT     5u
+#define POKE_COLOSSEUM_IFLAG_MATCH_MASK      (0x03u << 5)
+#define POKE_COLOSSEUM_IFLAG_ROUND_OPEN      (1u << 7)
+
+#define POKE_COLOSSEUM_ECON_BO3_PWINS_SHIFT  2u
+#define POKE_COLOSSEUM_ECON_BO3_OWINS_SHIFT  4u
+#define POKE_COLOSSEUM_ECON_ROUND_BO3        (1u << 6)
+#define POKE_COLOSSEUM_ECON_REC_COMBO_SHIFT  2u
+#define POKE_COLOSSEUM_ECON_REC_COMBO_MASK   (0x0Fu << 2)
+#define POKE_COLOSSEUM_ECON_REC_ALL          (1u << 6)
 
 struct PoketopiaColosseumPacket {
 	uint32_t magic;
@@ -1562,6 +1581,16 @@ struct PoketopiaAiSelectOppMon {
  * outExtFlags/outGimmickPlan back into EWRAM without modifying overlay
  * visibility or activeScreen.
  */
+struct PoketopiaAiOppOtsMon {
+	uint16_t item;
+	uint16_t ability;
+	uint16_t moves[4];
+	uint8_t teraType;
+	uint8_t nature;
+	uint8_t gimmickFlags;
+	uint8_t flags;
+};
+
 struct PoketopiaAiSelectPacket {
 	uint32_t magic;
 	uint16_t version;
@@ -1596,9 +1625,14 @@ struct PoketopiaAiSelectPacket {
 	uint8_t selfPassiveEligibleMask; /* 0x12E: AI-side 6-mon passive mask (bit 7 = explicit valid) */
 	uint8_t oppPassiveEligibleMask;  /* 0x12F: Player-side 6-mon passive mask (bit 7 = explicit valid) */
 	uint8_t selfDecoyMask;           /* 0x130: AI-side 6-mon bluff/decoy mask (bit 7 = explicit valid) */
-	uint8_t reservedTail[159];
+	uint8_t sheetFlags;              /* 0x131: bit 0=OPEN_SHEET, bit 1=BO3, bits 2..3=gameIndex */
+	uint8_t bo3PrevOppPickedMask;    /* 0x132: Publicly observed opp slots brought in prior BO3 game(s) */
+	uint8_t bo3PrevOppLeadMask;      /* 0x133: Publicly observed opp slots led in prior BO3 game */
+	struct PoketopiaAiOppOtsMon oppOts[6]; /* 0x134..0x193: Exact OTS slots (no EV/IV stats) */
+	uint8_t reservedTail[60];
 };
 
+static_assert(sizeof(struct PoketopiaAiOppOtsMon) == 16, "PoketopiaAiOppOtsMon ABI size must be 16 B");
 static_assert(sizeof(struct PoketopiaAiGimmickPlan) == 8, "PoketopiaAiGimmickPlan ABI size must be 8 B");
 static_assert(sizeof(struct PoketopiaAiSelectSelfMon) == 32, "PoketopiaAiSelectSelfMon ABI size must be 32 B");
 static_assert(sizeof(struct PoketopiaAiSelectOppMon) == 8, "PoketopiaAiSelectOppMon ABI size must be 8 B");
@@ -1610,6 +1644,8 @@ static_assert(offsetof(struct PoketopiaAiSelectPacket, outSelectedRank) == 0x12C
 static_assert(offsetof(struct PoketopiaAiSelectPacket, outVariantCount) == 0x12D, "HPTB outVariantCount offset must match ROM (0x12D)");
 static_assert(offsetof(struct PoketopiaAiSelectPacket, selfPassiveEligibleMask) == 0x12E, "HPTB selfPassiveEligibleMask offset must match ROM (0x12E)");
 static_assert(offsetof(struct PoketopiaAiSelectPacket, selfDecoyMask) == 0x130, "HPTB selfDecoyMask offset must match ROM (0x130)");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, sheetFlags) == 0x131, "HPTB sheetFlags offset must match ROM (0x131)");
+static_assert(offsetof(struct PoketopiaAiSelectPacket, oppOts) == 0x134, "HPTB oppOts offset must match ROM (0x134)");
 
 enum PoketopiaHomeItem {
 	POKE_HOME_ITEM_COLOSSEUM = 0,
@@ -2735,7 +2771,11 @@ struct PoketopiaAiBattlePacket {
 			uint8_t oppRevealPolicy[6];
 			uint16_t oppPublicPassive[6];
 			uint8_t oppTrainerClass;
-			uint8_t padInit[335];
+			uint8_t aiStyleHint;
+			uint8_t policyFlags;
+			uint8_t padOtsAlign;
+			struct PoketopiaAiOppOtsMon oppOts[6]; /* 0x044..0x0A3 inside payload.init (96 B) */
+			uint8_t padInit[236];
 		} init;
 
 		struct {

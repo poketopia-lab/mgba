@@ -516,6 +516,21 @@ struct PoketopiaAiMonPublic {
 #define POKE_AI_PASSIVE_MASK_EXPLICIT (1u << 7)
 #define POKE_AI_DECOY_MASK_EXPLICIT   (1u << 7)
 
+#define POKE_AI_SELECT_SHEET_OPEN       (1u << 0)
+#define POKE_AI_SELECT_SHEET_BO3        (1u << 1)
+#define POKE_AI_SELECT_SHEET_GAME_SHIFT 2u
+#define POKE_AI_SELECT_OTS_FLAG_VALID   (1u << 0)
+
+struct PoketopiaAiMonOts {
+	uint16_t item;
+	uint16_t ability;
+	uint16_t moves[POKE_AI_MAX_MOVES];
+	uint8_t teraType;
+	uint8_t nature;
+	uint8_t gimmickFlags;
+	uint8_t flags;
+};
+
 struct PoketopiaAiSelectRequest {
 	uint8_t format;                  /* POKE_AI_FORMAT_SINGLES or POKE_AI_FORMAT_DOUBLES */
 	uint8_t selfCount;               /* 1..6 valid entries in selfParty[] */
@@ -529,9 +544,13 @@ struct PoketopiaAiSelectRequest {
 	uint8_t selfPassiveEligibleMask; /* Bit 7 = explicit mask active; bits 0..5 = eligible AI passive slots */
 	uint8_t oppPassiveEligibleMask;  /* Bit 7 = explicit mask active; bits 0..5 = eligible player passive slots */
 	uint8_t selfDecoyMask;           /* Bit 7 = explicit mask active; bits 0..5 = bluff/decoy AI slots */
+	uint8_t sheetFlags;              /* POKE_AI_SELECT_SHEET_* (0 = Closed BO1) */
+	uint8_t bo3PrevOppPickedMask;    /* Publicly observed opp slots brought in prior BO3 game(s) */
+	uint8_t bo3PrevOppLeadMask;      /* Publicly observed opp slots led in prior BO3 game */
 	uint32_t selectionSeed;          /* Non-zero RNG seed for close-margin top-3 weighted pick; 0 = rank-1 */
 	struct PoketopiaAiMonFull selfParty[POKE_AI_MAX_PARTY];
 	struct PoketopiaAiMonPublic oppParty[POKE_AI_MAX_PARTY];
+	struct PoketopiaAiMonOts oppOts[POKE_AI_MAX_PARTY];
 };
 
 struct PoketopiaAiPlanSummary {

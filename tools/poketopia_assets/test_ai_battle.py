@@ -2495,6 +2495,68 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("14. Regulation-aware rule_bucket prior weighting", False, str(exc))
 
+    # Test 15: Open Team Sheet exact belief locking (zero phantom Protect, 3 nature-consistent EV presets) + BO3 carryover.
+    try:
+        sp_incin = sp["SPECIES_INCINEROAR"]
+        it_av = it["ITEM_ASSAULT_VEST"]
+        ab_intim = ab["ABILITY_INTIMIDATE"]
+        mv_fo = mv["MOVE_FAKE_OUT"]
+        mv_fb = mv["MOVE_FLARE_BLITZ"]
+        mv_ko = mv["MOVE_KNOCK_OFF"]
+        mv_ut = mv["MOVE_U_TURN"]
+        mv_prot = mv["MOVE_PROTECT"]
+        t_fire = ty["TYPE_FIRE"]
+        t_dark = ty["TYPE_DARK"]
+        t_grass = ty["TYPE_GRASS"]
+        ots_lines = [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            "INIT_FLAGS 4",  # POKE_AIB_INIT_FLAG_OPEN_SHEET
+            f"OPP 0 {sp_incin} 50 {t_fire} {t_dark} 0",
+            f"OPP_OTS 0 {it_av} {ab_intim} {mv_fo} {mv_fb} {mv_ko} {mv_ut} {t_grass} 3 0 1",
+            "SEED_BEHAVIOR 3 2 2",
+            "REINIT_BO3",
+            "SAMPLE 42",
+        ]
+        ots_out = _run_belief_dump(cli_bin, assets_dir, ots_lines)
+        fresh_lines = [
+            "FORMAT 1",
+            "POOL_ID 65535",
+            "INIT_FLAGS 4",
+            f"OPP 0 {sp_incin} 50 {t_fire} {t_dark} 0",
+            f"OPP_OTS 0 {it_av} {ab_intim} {mv_fo} {mv_fb} {mv_ko} {mv_ut} {t_grass} 3 0 1",
+            "SEED_BEHAVIOR 3 2 2",
+            "REINIT_FRESH",
+        ]
+        fresh_out = _run_belief_dump(cli_bin, assets_dir, fresh_lines)
+        s0 = _slot_by_idx(ots_out, 0)
+        hyps = s0["hypotheses"]
+        all_moves_exact = all(h["moves"] == [mv_fo, mv_fb, mv_ko, mv_ut] for h in hyps)
+        no_phantom_protect = all(mv_prot not in h["moves"] for h in hyps)
+        distinct_ev_presets = len({h["evPreset"] for h in hyps})
+        ots_ok = (
+            ots_out.get("openSheet") is True
+            and s0["revealedItem"] == it_av
+            and s0["revealedAbility"] == ab_intim
+            and s0["revealedTeraType"] == t_grass
+            and len(hyps) == 3
+            and s0["posteriorSum"] == 1000
+            and all_moves_exact
+            and no_phantom_protect
+            and distinct_ev_presets == 3
+            and ots_out.get("bo3VoluntarySwitches", 0) == 2
+            and fresh_out.get("bo3VoluntarySwitches", 0) == 0
+        )
+        check(
+            "15. Open Team Sheet exact belief locking (0% phantom Protect, 3 EV presets) + BO3 behavior carryover",
+            ots_ok,
+            f"open={ots_out.get('openSheet')} hyps={len(hyps)} evs={[h['evPreset'] for h in hyps]} "
+            f"post={[h['posteriorPermille'] for h in hyps]} bo3Sw={ots_out.get('bo3VoluntarySwitches')} "
+            f"freshSw={fresh_out.get('bo3VoluntarySwitches')}",
+        )
+    except Exception as exc:
+        check("15. Open Team Sheet exact belief locking + BO3 carryover", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 

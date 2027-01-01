@@ -3506,6 +3506,83 @@ static void AnalyzeOpponentParty(struct RosterContext* ctx) {
 
 	/* Infer contextual ability priorities and comparative Mega/DMax/Z deltas before pairing edges. */
 	InferOpponentContextualAbilities(ctx);
+
+	/* Open Team Sheet override: replace probabilistic move/ability/item/nature guesses
+	 * with exact disclosed OTS data while keeping EV/IV spreads strictly unknown. */
+	if ((req->sheetFlags & POKE_AI_SELECT_SHEET_OPEN) != 0u) {
+		static const uint8_t kSelNatureStatIdx[5] = { 1u, 2u, 5u, 3u, 4u }; /* Atk, Def, Spe, SpA, SpD */
+		for (uint8_t i = 0; i < req->oppCount && i < POKE_AI_MAX_PARTY; ++i) {
+			struct OppMonProfile* o = &ctx->opp[i];
+			const struct PoketopiaAiMonOts* ots = &req->oppOts[i];
+			if (!o->valid || (ots->flags & POKE_AI_SELECT_OTS_FLAG_VALID) == 0u) {
+				continue;
+			}
+
+			/* Exact 4 disclosed moves replace species meta projections. */
+			o->projMoveCount = 0u;
+			memset(o->projMoves, 0, sizeof(o->projMoves));
+			for (uint8_t m = 0; m < POKE_AI_MAX_MOVES; ++m) {
+				uint16_t mv = ots->moves[m];
+				if (mv == 0u) {
+					continue;
+				}
+				o->projMoves[o->projMoveCount++] = mv;
+				const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(db, ctx->balanceModeMask, mv);
+				if (mm) {
+					if (mm->flags & POKE_AI_MFLAG_TRICK_ROOM) o->roleFlags |= POKE_AI_RFLAG_TR_SETTER;
+					if (mm->flags & POKE_AI_MFLAG_TAILWIND) o->roleFlags |= POKE_AI_RFLAG_TW_SETTER;
+					if (mm->flags & POKE_AI_MFLAG_FAKE_OUT) o->roleFlags |= POKE_AI_RFLAG_FAKE_OUT_USER;
+					if (mm->flags & POKE_AI_MFLAG_REDIRECT) o->roleFlags |= POKE_AI_RFLAG_REDIRECTOR;
+					if (mm->flags & POKE_AI_MFLAG_WIDE_GUARD) o->roleFlags |= POKE_AI_RFLAG_WIDE_GUARD_USER;
+					if (mm->flags & POKE_AI_MFLAG_SLEEP) o->roleFlags |= POKE_AI_RFLAG_SLEEP_USER;
+				}
+			}
+
+			/* Exact disclosed ability (plus passive) locks immunity and ability flags. */
+			const struct PoketopiaAiAbilityMeta* am = GetAbilityMeta(db, ots->ability);
+			const struct PoketopiaAiAbilityMeta* pam = GetAbilityMeta(db, o->passiveAbility);
+			o->effAbilityFlags = (am ? am->flags : 0ULL) | (pam ? pam->flags : 0ULL);
+			o->immuneTypeLikelyMask = 0u;
+			if (am && am->immuneType != T_NONE) {
+				o->immuneTypeLikelyMask |= TypeMaskBit(am->immuneType);
+			}
+			if (pam && pam->immuneType != T_NONE) {
+				o->immuneTypeLikelyMask |= TypeMaskBit(pam->immuneType);
+			}
+
+			/* Exact disclosed item replaces generic item affinity guesses. */
+			uint32_t exactItemFlags = GetItemFlags(db, ots->item);
+			o->itemAffFlags = exactItemFlags;
+			if (exactItemFlags & POKE_AI_IFLAG_CHOICE_SCARF) {
+				o->estSpeFast = (uint16_t) ((o->estSpeFast * 3u) / 2u);
+				o->estSpeMid = (uint16_t) ((o->estSpeMid * 3u) / 2u);
+			}
+
+			/* Exact mint-resolved nature adjusts neutral stat estimates (+/-10%, zero EV peeking). */
+			const struct PoketopiaAiSpeciesMeta* sp = PoketopiaAiGetSpeciesMetaForMask(db, ctx->balanceModeMask, o->species);
+			if (sp && ots->nature <= 24u) {
+				uint8_t plusStat = kSelNatureStatIdx[ots->nature / 5u];
+				uint8_t minusStat = kSelNatureStatIdx[ots->nature % 5u];
+				int natMod[6] = { 100, 100, 100, 100, 100, 100 };
+				if (plusStat != minusStat) {
+					natMod[plusStat] = 110;
+					natMod[minusStat] = 90;
+				}
+				o->estAtk = EstimateLv50Stat(sp->baseStats[1], 20u, natMod[1]);
+				o->estDef = EstimateLv50Stat(sp->baseStats[2], 12u, natMod[2]);
+				o->estSpA = EstimateLv50Stat(sp->baseStats[3], 20u, natMod[3]);
+				o->estSpD = EstimateLv50Stat(sp->baseStats[4], 12u, natMod[4]);
+				o->estSpeFast = EstimateLv50Stat(sp->baseStats[5], 32u, natMod[5]);
+				o->estSpeMid = EstimateLv50Stat(sp->baseStats[5], 16u, natMod[5]);
+				o->estSpeSlow = EstimateLv50Stat(sp->baseStats[5], 0u, natMod[5]);
+				if (exactItemFlags & POKE_AI_IFLAG_CHOICE_SCARF) {
+					o->estSpeFast = (uint16_t) ((o->estSpeFast * 3u) / 2u);
+					o->estSpeMid = (uint16_t) ((o->estSpeMid * 3u) / 2u);
+				}
+			}
+		}
+	}
+
 	AnalyzeOpponentGimmickDeltas(ctx);
 
 	/* Infer opponent 6x6 adoption context (combo pairs across minors & staples alike). */
@@ -3859,7 +3936,25 @@ static void GenerateOpponentTopPlans(struct RosterContext* ctx) {
 		return;
 	}
 	for (uint16_t i = 0; i < nPlans; ++i) {
-		rawScores[i] = ScoreOpponentProjectedPlan(ctx, &allPlans[i], &comboMasks[i]);
+		int32_t sc = ScoreOpponentProjectedPlan(ctx, &allPlans[i], &comboMasks[i]);
+		/* BO3 Game 2/3 adaptation: weight opponent plans containing publicly observed prior picks & leads higher. */
+		if ((ctx->req->sheetFlags & POKE_AI_SELECT_SHEET_BO3) != 0u
+		 && (ctx->req->bo3PrevOppPickedMask != 0u || ctx->req->bo3PrevOppLeadMask != 0u)) {
+			uint8_t bo3LeadCnt = ctx->isDoubles ? (allPlans[i].count >= 2u ? 2u : allPlans[i].count) : 1u;
+			for (uint8_t s = 0; s < allPlans[i].count; ++s) {
+				uint8_t slot = allPlans[i].indices[s];
+				if (slot < POKE_AI_MAX_PARTY) {
+					uint8_t bit = (uint8_t) (1u << slot);
+					if (ctx->req->bo3PrevOppPickedMask & bit) {
+						sc += 22;
+					}
+					if (s < bo3LeadCnt && (ctx->req->bo3PrevOppLeadMask & bit)) {
+						sc += 28;
+					}
+				}
+			}
+		}
+		rawScores[i] = sc;
 	}
 
 	uint8_t maxK = (uint8_t) ClampI32(ctx->db->weights.oppTopK, 1, (int32_t) POKE_AI_MAX_OPP_TOP_K);

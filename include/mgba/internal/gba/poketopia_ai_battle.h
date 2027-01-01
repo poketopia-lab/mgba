@@ -83,6 +83,9 @@ extern "C" {
 
 /* HPTL OP_INIT initFlags bits (byte 0x00B of init payload; bit 0 = FAST_HEADLESS in poketopia_ext.h). */
 #define POKE_AIB_INIT_FLAG_INVERSE       (1u << 1)
+#define POKE_AIB_INIT_FLAG_OPEN_SHEET    (1u << 2) /* Symmetric Open Team Sheet (no EV/IV stats) */
+#define POKE_AIB_INIT_FLAG_BO3_CARRYOVER (1u << 3) /* BO3 Game 2/3: preserve prior opp behavior history */
+#define POKE_AIB_OTS_FLAG_VALID          (1u << 0)
 
 /*
  * Regulation bucket tags for Layer 1 ai_battle_npc_sets.tsv rule_bucket column.
@@ -521,6 +524,17 @@ struct PoketopiaAiBattleSelfSlot {
 	uint8_t monFlags;
 };
 
+/* Public Open Team Sheet slot for one opponent mon (strictly NO EV/IV/stats). */
+struct PoketopiaAiBattleOtsSlot {
+	uint16_t item;
+	uint16_t ability;
+	uint16_t moves[POKE_AIB_MAX_MOVES];
+	uint8_t teraType;
+	uint8_t nature;
+	uint8_t gimmickFlags;
+	uint8_t flags;
+};
+
 /* Public session initialization request (no hidden opponent attributes). */
 struct PoketopiaAiBattleInitReq {
 	uint32_t battleSeed;
@@ -541,6 +555,7 @@ struct PoketopiaAiBattleInitReq {
 	uint8_t oppType2[POKE_AIB_MAX_PARTY];
 	uint8_t oppRevealPolicy[POKE_AIB_MAX_PARTY];
 	uint16_t oppPublicPassive[POKE_AIB_MAX_PARTY];
+	struct PoketopiaAiBattleOtsSlot oppOts[POKE_AIB_MAX_PARTY];
 };
 
 /* Public battle event input mirroring HPTL struct PoketopiaAiBattleEvent. */
@@ -593,6 +608,7 @@ struct PoketopiaAiBattleSession {
 	uint8_t aiStyleHint;
 	uint8_t policyFlags;
 	uint8_t initFlags;
+	uint8_t openSheet; /* 1 when initialized from Open Team Sheet (no EV/IV stats) */
 	uint8_t oppGimmickUsedMask;
 	uint8_t selfGimmickUsedMask;
 	uint16_t poolId;
