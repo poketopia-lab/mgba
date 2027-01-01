@@ -19117,7 +19117,7 @@ static void DrawScoutInspectorOwnedCard(
 
 /*
  * Draws the centered [Y] Unified Filter & Sort modal over the HPTA Direct Scout
- * browser (matching HPTM ergonomics: Sort / Rank / Ownership / Reset).
+ * browser (matching HPTM ergonomics: Sort / Rank / Ownership / Evo Stage / Reset).
  */
 static void DrawScoutSortFilterModal(
 	struct GBAPoketopiaExt* ext,
@@ -19129,10 +19129,18 @@ static void DrawScoutSortFilterModal(
 	static const char* const sOwnedLabels[POKE_SCOUT_OWNED_COUNT] = {
 		"すべて表示", "未所持のみ", "所持済みのみ",
 	};
+	static const char* const sEvoLabels[POKE_SCOUT_EVO_COUNT] = {
+		"最終進化＋例外", "すべて表示", "未進化のみ",
+	};
 	uint8_t sortIdx = (pkt->directSortMode < POKE_SCOUT_SORT_COUNT) ? pkt->directSortMode : 0u;
 	uint8_t ownedFlt = (uint8_t) (pkt->directFilterPacked & POKE_SCOUT_DFILT_OWNED_MASK);
 	if (ownedFlt >= POKE_SCOUT_OWNED_COUNT) {
 		ownedFlt = 0u;
+	}
+	bool preEvoOptOn = ((pkt->freeFlags & POKE_SCOUT_FREE_FLAG_PRE_EVO_POOL) != 0u);
+	uint8_t evoFlt = (uint8_t) ((pkt->directFilterPacked & POKE_SCOUT_DFILT_EVO_MASK) >> POKE_SCOUT_DFILT_EVO_SHIFT);
+	if (!preEvoOptOn || evoFlt >= POKE_SCOUT_EVO_COUNT) {
+		evoFlt = POKE_SCOUT_EVO_FINAL_OR_EXC;
 	}
 	uint8_t cur = (uint8_t) ((pkt->directFilterPacked & POKE_SCOUT_DFILT_CURSOR_MASK) >> POKE_SCOUT_DFILT_CURSOR_SHIFT);
 
@@ -19144,7 +19152,7 @@ static void DrawScoutSortFilterModal(
 	}
 
 	DrawBox(painter, 0, 42, POKE_EXT_WIDTH, 412, 0xA80C1018u, 0, 0);
-	int dx = 136, dy = 88, dw = 448, dh = 288;
+	int dx = 128, dy = 66, dw = 464, dh = 336;
 	DrawRoundedRectFill(painter, dx, dy, dw, dh, 8, 0xFFF8FAFCu);
 	DrawRoundedRectBorder(painter, dx, dy, dw, dh, 8, 0xFFF6C038u, 2);
 	DrawBox(painter, dx + 2, dy + 2, dw - 4, 38, 0xFF161A22u, 0, 0);
@@ -19152,25 +19160,44 @@ static void DrawScoutSortFilterModal(
 	DrawLabelBold(ext, painter, 10, 0xFFFFFFFFu, "指名スカウト：並替・絞り込み設定",
 		dx + dw / 2, dy + 20, mALIGN_HCENTER | mALIGN_VCENTER);
 
-	for (unsigned r = 0u; r < 4u; ++r) {
-		int ry = dy + 50 + (int) r * 49;
+	for (unsigned r = 0u; r < 5u; ++r) {
+		int ry = dy + 48 + (int) r * 49;
 		bool sel = (cur == r);
-		DrawRoundedRectFill(painter, dx + 18, ry, dw - 36, 41, 5, sel ? 0xFFFFF7EEu : 0xFFFFFFFFu);
-		DrawRoundedRectBorder(painter, dx + 18, ry, dw - 36, 41, 5, sel ? 0xFFF06824u : 0xFFCBD5E1u, sel ? 2 : 1);
+		bool lockedRow = (r == 3u && !preEvoOptOn);
+		DrawRoundedRectFill(painter, dx + 18, ry, dw - 36, 41, 5,
+			sel ? (lockedRow ? 0xFFF1F5F9u : 0xFFFFF7EEu) : (lockedRow ? 0xFFF8FAFCu : 0xFFFFFFFFu));
+		DrawRoundedRectBorder(painter, dx + 18, ry, dw - 36, 41, 5,
+			sel ? (lockedRow ? 0xFF94A3B8u : 0xFFF06824u) : 0xFFCBD5E1u, sel ? 2 : 1);
 		if (sel) {
-			DrawBox(painter, dx + 18, ry + 2, 4, 37, 0xFFF06824u, 0, 0);
+			DrawBox(painter, dx + 18, ry + 2, 4, 37, lockedRow ? 0xFF94A3B8u : 0xFFF06824u, 0, 0);
 		}
 
-		if (r < 3u) {
-			const char* rowTitle = (r == 0u) ? "並び順" : ((r == 1u) ? "ランク絞込" : "所持状態");
-			const char* rowVal = (r == 0u) ? sSortFull[sortIdx] : ((r == 1u) ? rankVal : sOwnedLabels[ownedFlt]);
-			char vBuf[56];
-			snprintf(vBuf, sizeof(vBuf), "◀  %s  ▶", rowVal);
-			DrawLabelBold(ext, painter, 9, 0xFF334155u, rowTitle, dx + 32, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
-			DrawRoundedRectFill(painter, dx + 186, ry + 7, 232, 27, 4, sel ? 0xFF161A22u : 0xFFEEF3F8u);
-			DrawRoundedRectBorder(painter, dx + 186, ry + 7, 232, 27, 4, sel ? 0xFFF6C038u : 0xFFCBD5E1u, 1);
-			DrawLabelBoldFit(ext, painter, 8, 6, 218, sel ? 0xFFFFE57Au : 0xFF161A22u,
-				vBuf, dx + 302, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
+		if (r < 4u) {
+			const char* rowTitle = (r == 0u) ? "並び順"
+				: ((r == 1u) ? "ランク絞込" : ((r == 2u) ? "所持状態" : "進化段階"));
+			char vBuf[64];
+			if (lockedRow) {
+				snprintf(vBuf, sizeof(vBuf), "最終進化＋例外（オプションOFF）");
+			} else {
+				const char* rowVal = (r == 0u) ? sSortFull[sortIdx]
+					: ((r == 1u) ? rankVal : ((r == 2u) ? sOwnedLabels[ownedFlt] : sEvoLabels[evoFlt]));
+				snprintf(vBuf, sizeof(vBuf), "◀  %s  ▶", rowVal);
+			}
+			uint32_t titleFg = lockedRow ? 0xFF64748Bu : 0xFF334155u;
+			uint32_t pillBg = lockedRow
+				? (sel ? 0xFF334155u : 0xFFE2E8F0u)
+				: (sel ? 0xFF161A22u : 0xFFEEF3F8u);
+			uint32_t pillBd = lockedRow
+				? (sel ? 0xFF94A3B8u : 0xFFCBD5E1u)
+				: (sel ? 0xFFF6C038u : 0xFFCBD5E1u);
+			uint32_t pillFg = lockedRow
+				? (sel ? 0xFFE2E8F0u : 0xFF64748Bu)
+				: (sel ? 0xFFFFE57Au : 0xFF161A22u);
+			DrawLabelBold(ext, painter, 9, titleFg, rowTitle, dx + 32, ry + 20, mALIGN_LEFT | mALIGN_VCENTER);
+			DrawRoundedRectFill(painter, dx + 186, ry + 7, 248, 27, 4, pillBg);
+			DrawRoundedRectBorder(painter, dx + 186, ry + 7, 248, 27, 4, pillBd, 1);
+			DrawLabelBoldFit(ext, painter, 8, 6, 234, pillFg,
+				vBuf, dx + 310, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
 		} else {
 			DrawLabelBold(ext, painter, 9, sel ? 0xFFE62845u : 0xFF475569u,
 				"初期設定に戻す（[A]でリセットして閉じる）", dx + dw / 2, ry + 20, mALIGN_HCENTER | mALIGN_VCENTER);
@@ -19632,12 +19659,20 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 			"ティア順", "タイプ順", "価格安い順", "価格高い順", "コスト高い順", "コスト低い順"
 		};
 		static const char* const sOwnedShort[POKE_SCOUT_OWNED_COUNT] = {
-			"[Y]所持:全", "[Y]未所持のみ", "[Y]所持済のみ"
+			"所持:全", "未所持のみ", "所持済のみ"
+		};
+		static const char* const sEvoShort[POKE_SCOUT_EVO_COUNT] = {
+			"[Y]最終+例外", "[Y]進化前含む", "[Y]未進化のみ"
 		};
 		uint8_t sortIdx = (pkt->directSortMode < POKE_SCOUT_SORT_COUNT) ? pkt->directSortMode : 0u;
 		uint8_t ownedFlt = (uint8_t) (pkt->directFilterPacked & POKE_SCOUT_DFILT_OWNED_MASK);
 		if (ownedFlt >= POKE_SCOUT_OWNED_COUNT) {
 			ownedFlt = 0u;
+		}
+		bool preEvoOptOn = ((pkt->freeFlags & POKE_SCOUT_FREE_FLAG_PRE_EVO_POOL) != 0u);
+		uint8_t evoFlt = (uint8_t) ((pkt->directFilterPacked & POKE_SCOUT_DFILT_EVO_MASK) >> POKE_SCOUT_DFILT_EVO_SHIFT);
+		if (!preEvoOptOn || evoFlt >= POKE_SCOUT_EVO_COUNT) {
+			evoFlt = POKE_SCOUT_EVO_FINAL_OR_EXC;
 		}
 		bool rankFiltActive = (pkt->directRankFilter >= 1u && pkt->directRankFilter <= POKE_SPECIES_MACRO_TIER_COUNT);
 
@@ -19646,7 +19681,7 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 		DrawBox(&painter, 14, 50, 458, 30, 0xFF1F6B58u, 0, 0);
 		char sortHdr[48];
 		snprintf(sortHdr, sizeof(sortHdr), "指名 %s", sSortLabels[sortIdx]);
-		DrawLabelBoldFit(ext, &painter, 8, 6, 152, 0xFFFFFFFFu, sortHdr, 22, 65, mALIGN_LEFT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 104, 0xFFFFFFFFu, sortHdr, 22, 65, mALIGN_LEFT | mALIGN_VCENTER);
 
 		char rfHdr[32];
 		if (rankFiltActive) {
@@ -19654,23 +19689,34 @@ static void RenderScoutOverlay(struct GBAPoketopiaExt* ext) {
 		} else {
 			snprintf(rfHdr, sizeof(rfHdr), "ランク:全");
 		}
-		DrawRoundedRectFill(&painter, 180, 54, 92, 22, 4, rankFiltActive ? 0xFF0C4A6Eu : 0xFF174F41u);
-		DrawRoundedRectBorder(&painter, 180, 54, 92, 22, 4, rankFiltActive ? 0xFF38BDF8u : 0xFF62B48Bu, rankFiltActive ? 2 : 1);
-		DrawLabelBoldFit(ext, &painter, 7, 5, 84, 0xFFFFFFFFu, rfHdr, 226, 65, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawRoundedRectFill(&painter, 130, 54, 68, 22, 4, rankFiltActive ? 0xFF0C4A6Eu : 0xFF174F41u);
+		DrawRoundedRectBorder(&painter, 130, 54, 68, 22, 4, rankFiltActive ? 0xFF38BDF8u : 0xFF62B48Bu, rankFiltActive ? 2 : 1);
+		DrawLabelBoldFit(ext, &painter, 7, 5, 62, 0xFFFFFFFFu, rfHdr, 164, 65, mALIGN_HCENTER | mALIGN_VCENTER);
 
 		uint32_t ownBg = (ownedFlt == POKE_SCOUT_OWNED_UNOWNED) ? 0xFF047857u
 			: ((ownedFlt == POKE_SCOUT_OWNED_ONLY) ? 0xFF475569u : 0xFF174F41u);
 		uint32_t ownBd = (ownedFlt == POKE_SCOUT_OWNED_UNOWNED) ? 0xFF6EE7B7u
 			: ((ownedFlt == POKE_SCOUT_OWNED_ONLY) ? 0xFFF6C038u : 0xFF62B48Bu);
-		DrawRoundedRectFill(&painter, 276, 54, 114, 22, 4, ownBg);
-		DrawRoundedRectBorder(&painter, 276, 54, 114, 22, 4, ownBd, ownedFlt != 0u ? 2 : 1);
-		DrawLabelBoldFit(ext, &painter, 7, 5, 106, 0xFFFFFFFFu, sOwnedShort[ownedFlt], 333, 65, mALIGN_HCENTER | mALIGN_VCENTER);
+		DrawRoundedRectFill(&painter, 202, 54, 84, 22, 4, ownBg);
+		DrawRoundedRectBorder(&painter, 202, 54, 84, 22, 4, ownBd, ownedFlt != 0u ? 2 : 1);
+		DrawLabelBoldFit(ext, &painter, 7, 5, 78, 0xFFFFFFFFu, sOwnedShort[ownedFlt], 244, 65, mALIGN_HCENTER | mALIGN_VCENTER);
+
+		uint32_t evoBg = !preEvoOptOn ? 0xFF174F41u
+			: ((evoFlt == POKE_SCOUT_EVO_ALL) ? 0xFF0C4A6Eu
+				: ((evoFlt == POKE_SCOUT_EVO_PRE_EVO_ONLY) ? 0xFF78350Fu : 0xFF047857u));
+		uint32_t evoBd = !preEvoOptOn ? 0xFF62B48Bu
+			: ((evoFlt == POKE_SCOUT_EVO_ALL) ? 0xFF38BDF8u
+				: ((evoFlt == POKE_SCOUT_EVO_PRE_EVO_ONLY) ? 0xFFF6C038u : 0xFF6EE7B7u));
+		const char* evoChipText = preEvoOptOn ? sEvoShort[evoFlt] : "最終+例外";
+		DrawRoundedRectFill(&painter, 290, 54, 96, 22, 4, evoBg);
+		DrawRoundedRectBorder(&painter, 290, 54, 96, 22, 4, evoBd, (preEvoOptOn && evoFlt != POKE_SCOUT_EVO_FINAL_OR_EXC) ? 2 : 1);
+		DrawLabelBoldFit(ext, &painter, 7, 5, 90, 0xFFFFFFFFu, evoChipText, 338, 65, mALIGN_HCENTER | mALIGN_VCENTER);
 
 		char cntHdr[24];
 		snprintf(cntHdr, sizeof(cntHdr), "%u / %u",
 			(unsigned) (pkt->directTotal > 0 ? pkt->directCursor + 1u : 0u),
 			(unsigned) pkt->directTotal);
-		DrawLabelBoldFit(ext, &painter, 8, 6, 72, 0xFFFFE57Au, cntHdr, 466, 65, mALIGN_RIGHT | mALIGN_VCENTER);
+		DrawLabelBoldFit(ext, &painter, 8, 6, 74, 0xFFFFE57Au, cntHdr, 466, 65, mALIGN_RIGHT | mALIGN_VCENTER);
 
 		unsigned visCount = pkt->directVisibleCount;
 		if (visCount > POKE_SCOUT_DIRECT_VISIBLE) {
@@ -24189,7 +24235,10 @@ static void FormatOptionChoiceJa(uint8_t optId, uint8_t choice, char* out, size_
 	case 34: /* BATTLE_TIMER_EXPIRY */
 		snprintf(out, outSize, "%s", (choice == 0u) ? "引き分け（再戦）" : "TOD判定（残数→HP%）");
 		return;
-	case 35: /* CLOSE */
+	case 35: /* SCOUT_INCLUDE_PRE_EVO */
+		snprintf(out, outSize, "%s", (choice == 0u) ? "ON（未進化も含める）" : "OFF（最終進化+例外）");
+		return;
+	case 36: /* CLOSE */
 		snprintf(out, outSize, "保存して戻る");
 		return;
 	default:
@@ -24232,7 +24281,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	const struct PoketopiaOptionPacket* pkt = &ext->optionPacket;
 
-	static const char* const sOptionLabels[36] = {
+	static const char* const sOptionLabels[37] = {
 		"メッセージ速度",
 		"戦闘アニメ",
 		"サウンド出力",
@@ -24268,9 +24317,10 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"選出画面の持ち時間制",
 		"選出タイマーの一時停止",
 		"15分切れ時の判定",
+		"スカウトに未進化を含める",
 		"設定を保存して閉じる",
 	};
-	static const char* const sOptionDescs[36] = {
+	static const char* const sOptionDescs[37] = {
 		"バトルや会話メッセージの表示速度を変更します。「しゅんかん」は最速表示になります。",
 		"バトル中の技アニメーション演出を「みる / みない」で切り替えます。",
 		"音声出力を「モノラル / ステレオ」で切り替えます（変更すると即時反映されます）。",
@@ -24306,6 +24356,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		"対戦前の選出画面（HPT1）に2分の持ち時間制限を設定します。時間切れ時は先頭から自動補充して確定します（既定ON）。",
 		"選出タイマー稼働中に[ZL]または[L+R]で一時停止できます。停止中は盤面を暗転して非表示にします（既定許可）。",
 		"総合15分切れ時の扱いを「引き分け（同戦を再戦・リトライ消費なし）」か「TOD判定（残数→HP%→実数値）」から選びます（既定：引き分け）。",
+		"ONにするとガチャ・指名スカウトに例外外の未進化ポケモンも含めます。指名時は[Y]で「最終進化+例外」への絞り込みも使えます（既定OFF）。",
 		"変更した設定をすべてセーブデータへ反映し、元の画面へ戻ります（B / STARTでも保存して戻れます）。",
 	};
 
@@ -24362,7 +24413,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		uint8_t choiceCount = pkt->choiceCounts[idx];
 		uint8_t entryCat = pkt->categories[idx];
 		bool sel = (idx == pkt->cursor);
-		bool isClose = (choiceCount == 0u || optId == 35u);
+		bool isClose = (choiceCount == 0u || optId == 36u);
 
 		int ry = 58 + (int) r * 38;
 		uint32_t bg = sel ? (isClose ? 0xFF161A22u : 0xFFFFF7EEu) : (isClose ? 0xFFEEF3F8u : 0xFFFFFFFFu);
@@ -24388,7 +24439,7 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 		DrawRoundedRectFill(&painter, 32, ry + 7, 68, 20, 4, catBg);
 		DrawLabelBoldFit(ext, &painter, 7, 5, 62, 0xFFFFFFFFu, catLabel, 66, ry + 17, mALIGN_HCENTER | mALIGN_VCENTER);
 
-		const char* name = (optId < 36u) ? sOptionLabels[optId] : "設定項目";
+		const char* name = (optId < 37u) ? sOptionLabels[optId] : "設定項目";
 		DrawLabelBoldFit(ext, &painter, 9, 7, 340,
 			(sel && isClose) ? 0xFFFFE57Au : 0xFF161A22u,
 			name, 110, ry + 17, mALIGN_LEFT | mALIGN_VCENTER);
@@ -24434,8 +24485,8 @@ static void RenderOptionMenuOverlay(struct GBAPoketopiaExt* ext) {
 
 	uint8_t curOptId = (pkt->cursor < pkt->itemCount && pkt->cursor < POKE_OPTION_MAX_ITEMS)
 		? pkt->entryIds[pkt->cursor] : 0u;
-	const char* curTitle = (curOptId < 36u) ? sOptionLabels[curOptId] : "オプション";
-	const char* curDesc = (curOptId < 36u) ? sOptionDescs[curOptId] : "";
+	const char* curTitle = (curOptId < 37u) ? sOptionLabels[curOptId] : "オプション";
+	const char* curDesc = (curOptId < 37u) ? sOptionDescs[curOptId] : "";
 	DrawLabelBold(ext, &painter, 9, 0xFFFFE57Au, curTitle, 30, 391, mALIGN_LEFT | mALIGN_VCENTER);
 
 	struct DetailLayoutLine dLines[3];

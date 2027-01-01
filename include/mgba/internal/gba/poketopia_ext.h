@@ -1407,12 +1407,22 @@ enum PoketopiaScoutOwnedFilter {
 	POKE_SCOUT_OWNED_COUNT = 3,
 };
 
+enum PoketopiaScoutEvoFilter {
+	POKE_SCOUT_EVO_FINAL_OR_EXC = 0,
+	POKE_SCOUT_EVO_ALL = 1,
+	POKE_SCOUT_EVO_PRE_EVO_ONLY = 2,
+	POKE_SCOUT_EVO_COUNT = 3,
+};
+
 #define POKE_SCOUT_ROW_GET_RARITY(packed) ((uint8_t) ((packed) & 0x0Fu))
 #define POKE_SCOUT_ROW_GET_TIER(packed)   ((uint8_t) (((packed) >> 4) & 0x0Fu))
+#define POKE_SCOUT_FREE_FLAG_PRE_EVO_POOL (1u << 7)
 #define POKE_SCOUT_DFILT_OWNED_MASK       0x03u
 #define POKE_SCOUT_DFILT_MODAL_OPEN       (1u << 2)
 #define POKE_SCOUT_DFILT_CURSOR_SHIFT     3u
-#define POKE_SCOUT_DFILT_CURSOR_MASK      (0x03u << POKE_SCOUT_DFILT_CURSOR_SHIFT)
+#define POKE_SCOUT_DFILT_CURSOR_MASK      (0x07u << POKE_SCOUT_DFILT_CURSOR_SHIFT)
+#define POKE_SCOUT_DFILT_EVO_SHIFT        6u
+#define POKE_SCOUT_DFILT_EVO_MASK         (0x03u << POKE_SCOUT_DFILT_EVO_SHIFT)
 
 struct PoketopiaScoutCard {
 	uint16_t species;
@@ -1496,7 +1506,7 @@ struct PoketopiaScoutPacket {
 	uint8_t focusedTeraType;               /* 0x1CC: Focused Gacha/Direct entry Tera type */
 	uint8_t focusedAbilitySpecModMask;     /* 0x1CD: POKE_DEX_ABSPEC_SLOT0 | _PASSIVE */
 	uint8_t focusedPassiveFlags;           /* 0x1CE: POKE_PASSIVE_FLAG_* for focused species */
-	uint8_t directFilterPacked;            /* 0x1CF: bits 0..1 ownedFilter, bit 2 [Y] modal open, bits 3..4 cursor */
+	uint8_t directFilterPacked;            /* 0x1CF: bits 0..1 ownedFilter, bit 2 [Y] modal open, bits 3..5 cursor, bits 6..7 evoFilter */
 };
 
 static_assert(sizeof(struct PoketopiaScoutCard) == 16, "PoketopiaScoutCard ABI size must be 16 B");
