@@ -79,13 +79,31 @@ EV_PRESET_TR_SPA = 9
 _MODE_TOKEN_BITS: dict[str, int] = {
     "BAL_STATS": 0x01,
     "BAL_ABILITY": 0x02,
+    "BAL_ITEM": 0x04,
     "BAL_ITEMS": 0x04,
+    "BAL_MOVE": 0x08,
     "BAL_MOVES": 0x08,
     "BONUS": 0x10,
     "PASSIVE": 0x20,
     "PASSIVE_SLOT_ACTIVE": 0x20,
     "CHAMPIONS": 0x40,
 }
+
+# Inheritable build fields for V2 rosters_sets.tsv base_set_id sparse inheritance.
+_SET_INHERIT_FIELDS: tuple[str, ...] = (
+    "species",
+    "format",
+    "item",
+    "ability_slot",
+    "nature",
+    "tera_type",
+    "iv_speed_zero",
+    "dmax_level",
+    "gmax_factor",
+    "is_shiny",
+    "points",
+    "moves",
+)
 
 NPC_SETS_HEADER = (
     "species_id\tpool_id\tformat_mask\tability_id\titem_id\tnature_id\t"
@@ -382,22 +400,56 @@ def _parse_item_gimmick_flags(
 
 
 def _parse_overlay_cond_expr(expr: str, ctx: str) -> int:
-    """Parse an ``&``-delimited ``rosters_overlays.tsv`` ``cond_expr`` into a mode mask.
+    """Parse an ``&``-delimited ``cond_expr`` (overlays, sets, or pools) into a mode mask.
+
+    Ignores ``ALWAYS`` and ``CAULDRON>=N`` predicates while validating every flag token.
 
     Raises:
         ValueError: If ``expr`` is empty or contains any unrecognized token.
     """
     raw = expr.strip()
     if not raw:
-        raise ValueError(f"{ctx}: empty overlay cond_expr")
+        raise ValueError(f"{ctx}: empty cond_expr")
+    if raw == "ALWAYS":
+        return 0
     mask = 0
     for tok in raw.split("&"):
         key = tok.strip()
+        if not key or key == "ALWAYS" or key.startswith("CAULDRON>="):
+            continue
         bit = _MODE_TOKEN_BITS.get(key)
         if bit is None:
-            raise ValueError(f"{ctx}: unknown overlay cond_expr token {key!r} in {expr!r}")
+            raise ValueError(f"{ctx}: unknown cond_expr token {key!r} in {expr!r}")
         mask |= bit
     return mask
+
+
+def _resolve_sets_with_inheritance(sets_path: Path) -> dict[str, tuple[dict[str, str], int]]:
+    """Read rosters_sets.tsv, resolve single-level base_set_id inheritance, and parse cond_expr.
+
+    Returns:
+        Dict mapping set_id to ``(resolved_row_dict, req_mode_mask)``.
+    """
+    if not sets_path.is_file():
+        return {}
+    raw_rows = _read_tsv_dicts(sets_path)
+    raw_by_id: dict[str, dict[str, str]] = {r["set_id"].strip(): r for r in raw_rows}
+    resolved: dict[str, tuple[dict[str, str], int]] = {}
+    for sr in raw_rows:
+        sid = sr["set_id"].strip()
+        eff = dict(sr)
+        base_id = sr.get("base_set_id", "").strip()
+        if base_id:
+            parent = raw_by_id.get(base_id)
+            if parent is None:
+                raise ValueError(f"rosters_sets:{sid}: unknown base_set_id {base_id!r}")
+            for field in _SET_INHERIT_FIELDS:
+                if not eff.get(field, "").strip():
+                    eff[field] = parent.get(field, "")
+        cond_raw = eff.get("cond_expr", "").strip() or "ALWAYS"
+        req_mask = _parse_overlay_cond_expr(cond_raw, f"rosters_sets:{sid}")
+        resolved[sid] = (eff, req_mask)
+    return resolved
 
 
 def _parse_layer2_mode_mask(cell: str, ctx: str) -> int:
@@ -544,25 +596,22 @@ def _generate_layer1_npc_sets(
     members_raw = _read_tsv_dicts(col_dir / "rosters_members.tsv")
     overlays_raw = _read_tsv_dicts(col_dir / "rosters_overlays.tsv")
     sets_path = col_dir / "rosters_sets.tsv"
-    sets_by_id: dict[str, dict[str, str]] = {}
-    if sets_path.is_file():
-        for sr in _read_tsv_dicts(sets_path):
-            sets_by_id[sr["set_id"].strip()] = sr
+    sets_by_id = _resolve_sets_with_inheritance(sets_path)
 
     # Assign deterministic 1-based integer pool IDs across all pools sorted by key.
+    # Include mode-gated pools alongside ALWAYS pools, tagging them with their unlock mode mask.
     pool_keys = sorted(r["pool_id"].strip() for r in pools_raw)
     pool_num_map = {key: idx for idx, key in enumerate(pool_keys, 1)}
-    active_pools: dict[str, tuple[int, int, int]] = {}
+    active_pools: dict[str, tuple[int, int, int, int]] = {}
     skipped_pools = 0
     for r in pools_raw:
         pkey = r["pool_id"].strip()
-        if r["unlock_cond"].strip() != "ALWAYS":
-            skipped_pools += 1
-            continue
+        unlock_raw = r["unlock_cond"].strip() or "ALWAYS"
+        pool_req_mask = _parse_overlay_cond_expr(unlock_raw, f"rosters_pools:{pkey}")
         fmt_mask = _parse_format_mask(r["format"], f"rosters_pools:{pkey}")
         pgroup = r.get("pool_group", "").strip()
         rule_bucket = _POOL_GROUP_RULE_BUCKET.get(pgroup, 2)
-        active_pools[pkey] = (pool_num_map[pkey], fmt_mask, rule_bucket)
+        active_pools[pkey] = (pool_num_map[pkey], fmt_mask, rule_bucket, pool_req_mask)
 
     # Parse ALL conditional overlay rows indexed by (pool_id, slot_id).
     overlays_by_key: dict[tuple[str, str], list[tuple[int, int, int, dict[str, str]]]] = {}
@@ -708,31 +757,33 @@ def _generate_layer1_npc_sets(
         pkey = mem["pool_id"].strip()
         if pkey not in active_pools:
             continue
-        pool_num, fmt_mask, rule_bucket = active_pools[pkey]
+        pool_num, fmt_mask, rule_bucket, pool_req_mask = active_pools[pkey]
         slot_id = mem["slot_id"].strip()
 
         # Expand set_ids references against rosters_sets.tsv when present; fall back to legacy inline rows.
-        expanded_rows: list[tuple[dict[str, str], int, int]] = []
+        # Each tuple carries (row_dict, set_weight, max_weight_in_slot, set_req_mode_mask).
+        expanded_rows: list[tuple[dict[str, str], int, int, int]] = []
         raw_set_ids = mem.get("set_ids", "").strip()
         if raw_set_ids:
             sids = [tok.strip() for tok in raw_set_ids.split(",") if tok.strip()]
-            resolved_sets: list[tuple[dict[str, str], int]] = []
+            resolved_sets: list[tuple[dict[str, str], int, int]] = []
             for sid_key in sids:
-                srec = sets_by_id.get(sid_key)
-                if srec is None:
+                srec_pair = sets_by_id.get(sid_key)
+                if srec_pair is None:
                     errors.append(f"member #{idx} ({pkey}:{slot_id}): unknown set_id {sid_key!r}")
                     continue
+                srec, set_req_mask = srec_pair
                 sw = max(1, int(srec.get("weight", "100").strip() or "100"))
                 merged = dict(srec)
                 for keep_k in ("pool_id", "slot_id", "must_include", "battle_core", "decoy_flag"):
                     if keep_k in mem:
                         merged[keep_k] = mem[keep_k]
-                resolved_sets.append((merged, sw))
-            w_max = max((sw for _, sw in resolved_sets), default=1) or 1
-            for merged, sw in resolved_sets:
-                expanded_rows.append((merged, sw, w_max))
+                resolved_sets.append((merged, sw, pool_req_mask | set_req_mask))
+            w_max = max((sw for _, sw, _ in resolved_sets), default=1) or 1
+            for merged, sw, eff_req_mask in resolved_sets:
+                expanded_rows.append((merged, sw, w_max, eff_req_mask))
         else:
-            expanded_rows.append((mem, 1, 1))
+            expanded_rows.append((mem, 1, 1, pool_req_mask))
 
         ov_list = overlays_by_key.get((pkey, slot_id))
         if ov_list:
@@ -756,9 +807,9 @@ def _generate_layer1_npc_sets(
             single_masks = set()
             union_masks = set()
 
-        for base_row, sw_num, sw_den in expanded_rows:
-            # Always emit the unmodified base row (req_mode_mask=0, priority=0).
-            emit_row(base_row, idx, pkey, slot_id, pool_num, fmt_mask, rule_bucket, 0, 0, False, sw_num, sw_den)
+        for base_row, sw_num, sw_den, base_req_mask in expanded_rows:
+            # Emit each set variant with its own req_mode_mask (priority=0 so weighted variants coexist).
+            emit_row(base_row, idx, pkey, slot_id, pool_num, fmt_mask, rule_bucket, base_req_mask, 0, False, sw_num, sw_den)
 
             if not ov_list:
                 continue
@@ -776,7 +827,10 @@ def _generate_layer1_npc_sets(
                     prio_sum += max(0, ov_prio)
                 if umask not in single_masks and len(matching) > 1:
                     stacked_overlays += 1
-                emit_row(row, idx, pkey, slot_id, pool_num, fmt_mask, rule_bucket, umask, prio_sum, True, sw_num, sw_den)
+                emit_row(
+                    row, idx, pkey, slot_id, pool_num, fmt_mask, rule_bucket,
+                    base_req_mask | umask, prio_sum, True, sw_num, sw_den,
+                )
 
     if errors:
         raise ValueError("Layer 1 NPC set generation failed:\n  " + "\n  ".join(errors[:25]))
@@ -1437,6 +1491,10 @@ def _load_layer1_modal_abilities(
     _, alias_map = parse_species_aliases(emerald_root / "include" / "constants" / "species.h")
     rows = _read_tsv_dicts(sets_path)
     for row in rows:
+        # Exclude mode-conditional variants so vanilla Layer 3 fallback abilities stay unpolluted.
+        cond_raw = row.get("cond_expr", "").strip()
+        if cond_raw and cond_raw != "ALWAYS":
+            continue
         sp_raw = row.get("species", "").strip()
         sp_sym = alias_map.get(sp_raw, sp_raw)
         sid = species_ids.get(sp_sym, 0)
@@ -1458,7 +1516,7 @@ def _load_layer1_modal_abilities(
             weight = max(1, int(row.get("weight", "1")))
         except ValueError:
             weight = 1
-        fmt_str = row.get("format_scope", "ALL").strip().upper()
+        fmt_str = (row.get("format") or row.get("format_scope") or "ALL").strip().upper()
         fmts = (FMT_SINGLES,) if fmt_str == "SINGLES" else ((FMT_DOUBLES,) if fmt_str == "DOUBLES" else (FMT_SINGLES, FMT_DOUBLES))
         for fm in fmts:
             bucket = counts.setdefault((sid, fm), {})

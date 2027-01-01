@@ -398,6 +398,25 @@ struct PoketopiaAiSimAbilityIds {
 	uint16_t soundproof;
 	uint16_t immunity;
 	uint16_t limber;
+	/* Mode-aware offensive/defensive parity abilities (Mega Launcher, Punk Rock, -ate, etc.). */
+	uint16_t megaLauncher;
+	uint16_t punkRock;
+	uint16_t tintedLens;
+	uint16_t reckless;
+	uint16_t sniper;
+	uint16_t merciless;
+	uint16_t pixilate;
+	uint16_t galvanize;
+	uint16_t aerilate;
+	uint16_t refrigerate;
+	uint16_t liquidVoice;
+	uint16_t flareBoost;
+	uint16_t waterBubble;
+	uint16_t steelworker;
+	uint16_t steelySpirit;
+	uint16_t transistor;
+	uint16_t dragonsMaw;
+	uint16_t rockyPayload;
 	uint16_t waterVeil;
 	uint16_t heatproof;
 	uint16_t pastelVeil;
