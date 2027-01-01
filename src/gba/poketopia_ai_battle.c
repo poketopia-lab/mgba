@@ -2310,6 +2310,16 @@ void PoketopiaAiBattleSessionInit(
 	if (!sess) {
 		return;
 	}
+	bool bo3Carryover = (req != NULL) && ((req->initFlags & POKE_AIB_INIT_FLAG_BO3_CARRYOVER) != 0u);
+	struct PoketopiaAiOppBehaviorHistory carriedBehavior;
+	if (bo3Carryover) {
+		carriedBehavior = sess->oppBehavior;
+		carriedBehavior.pendingThreatMask = 0u;
+		carriedBehavior.pendingStreak1Mask = 0u;
+		carriedBehavior.pendingResolvedMask = 0u;
+		carriedBehavior.pendingActiveSlot[0] = POKE_SIM_SLOT_NONE;
+		carriedBehavior.pendingActiveSlot[1] = POKE_SIM_SLOT_NONE;
+	}
 	memset(sess, 0, sizeof(*sess));
 	if (!req) {
 		return;
@@ -2325,13 +2335,19 @@ void PoketopiaAiBattleSessionInit(
 	sess->aiStyleHint = req->aiStyleHint;
 	sess->policyFlags = req->policyFlags;
 	sess->initFlags = req->initFlags;
+	sess->openSheet = ((req->initFlags & POKE_AIB_INIT_FLAG_OPEN_SHEET) != 0u) ? 1u : 0u;
 	sess->poolId = req->poolId;
 	for (uint8_t s = 0u; s < 2u; ++s) {
 		sess->activePartySlotPrev[s][0] = POKE_SIM_SLOT_NONE;
 		sess->activePartySlotPrev[s][1] = POKE_SIM_SLOT_NONE;
 	}
-	sess->oppBehavior.pendingActiveSlot[0] = POKE_SIM_SLOT_NONE;
-	sess->oppBehavior.pendingActiveSlot[1] = POKE_SIM_SLOT_NONE;
+	if (bo3Carryover) {
+		/* BO3 Game 2/3: preserve observed opponent Protect/switch tendencies across games. */
+		sess->oppBehavior = carriedBehavior;
+	} else {
+		sess->oppBehavior.pendingActiveSlot[0] = POKE_SIM_SLOT_NONE;
+		sess->oppBehavior.pendingActiveSlot[1] = POKE_SIM_SLOT_NONE;
+	}
 
 	uint8_t fmtBit = FormatToMaskBit(req->format);
 
@@ -2362,9 +2378,145 @@ void PoketopiaAiBattleSessionInit(
 	}
 
 	if (!bdb || !bdb->loaded) {
+		/* Even without battle DB, materialize exact OTS slots when provided so unit tests work offline. */
+		if (sess->openSheet) {
+			for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
+				struct PoketopiaAiOppBeliefSlot* slot = &sess->opp[i];
+				const struct PoketopiaAiBattleOtsSlot* ots = &req->oppOts[i];
+				if (slot->species == 0u || (ots->flags & POKE_AIB_OTS_FLAG_VALID) == 0u) {
+					continue;
+				}
+				slot->revealedAbility = ots->ability;
+				slot->revealedItem = ots->item;
+				slot->everRevealedItem = ots->item;
+				slot->revealedTeraType = ots->teraType;
+				slot->revealedMoveCount = 0u;
+				uint8_t kMask = 0u;
+				for (uint8_t m = 0u; m < POKE_AIB_MAX_MOVES; ++m) {
+					if (ots->moves[m] != 0u) {
+						slot->revealedMoves[slot->revealedMoveCount++] = ots->moves[m];
+						kMask |= (uint8_t) (1u << m);
+					}
+				}
+				struct PoketopiaAiSetHypothesis* h = &slot->hyps[0];
+				memset(h, 0, sizeof(*h));
+				h->ability = ots->ability;
+				h->item = ots->item;
+				memcpy(h->moves, ots->moves, sizeof(h->moves));
+				h->teraType = ots->teraType;
+				h->nature = (ots->nature <= 24u) ? ots->nature : 0u;
+				h->evPreset = POKE_AIB_EV_BALANCED;
+				h->gimmickFlags = ots->gimmickFlags;
+				h->knownMoveMask = kMask;
+				h->priorScore = 1000u;
+				h->posteriorPermille = 1000u;
+				slot->hypCount = 1u;
+			}
+		}
 		return;
 	}
 	sess->db = bdb;
+
+	/* Open Team Sheet fast-path: lock item, ability, 4 moves, Tera, nature, gimmickFlags,
+	 * and passive exactly as disclosed, varying ONLY unknown EV spread presets across 3
+	 * nature-consistent hypotheses (zero phantom Protect/move/item guesswork, zero EV peeking). */
+	if (sess->openSheet) {
+		static const uint8_t kOtsNatureStatIdx[5] = { 1u, 2u, 5u, 3u, 4u }; /* Atk, Def, Spe, SpA, SpD */
+		static const uint16_t kOtsSpreadWeights[3] = { 500u, 300u, 200u };
+		for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {
+			struct PoketopiaAiOppBeliefSlot* slot = &sess->opp[i];
+			const struct PoketopiaAiBattleOtsSlot* ots = &req->oppOts[i];
+			if (slot->species == 0u || (ots->flags & POKE_AIB_OTS_FLAG_VALID) == 0u) {
+				continue;
+			}
+			slot->revealedAbility = ots->ability;
+			slot->revealedItem = ots->item;
+			slot->everRevealedItem = ots->item;
+			slot->revealedTeraType = ots->teraType;
+			slot->revealedMoveCount = 0u;
+			uint8_t kMask = 0u;
+			uint8_t physCnt = 0u;
+			uint8_t specCnt = 0u;
+			for (uint8_t m = 0u; m < POKE_AIB_MAX_MOVES; ++m) {
+				uint16_t mv = ots->moves[m];
+				if (mv != 0u) {
+					slot->revealedMoves[slot->revealedMoveCount++] = mv;
+					kMask |= (uint8_t) (1u << m);
+					const struct PoketopiaAiMoveMeta* mm = PoketopiaAiGetMoveMetaForMask(
+						bdb->baseDb, sess->balanceModeMask, mv);
+					if (mm) {
+						if (mm->category == POKE_AI_CAT_PHYSICAL) physCnt++;
+						else if (mm->category == POKE_AI_CAT_SPECIAL) specCnt++;
+					}
+				}
+			}
+
+			const struct PoketopiaAiSpeciesMeta* spm = PoketopiaAiGetSpeciesMetaForMask(
+				bdb->baseDb, sess->balanceModeMask, slot->species);
+			bool preferPhys = (physCnt > specCnt)
+				|| (physCnt == specCnt && spm != NULL && spm->baseStats[1] >= spm->baseStats[3]);
+
+			uint8_t nat = (ots->nature <= 24u) ? ots->nature : 0u;
+			uint8_t plusStat = kOtsNatureStatIdx[nat / 5u];
+			uint8_t minusStat = kOtsNatureStatIdx[nat % 5u];
+			uint8_t evPresets[3];
+			if (plusStat != minusStat && minusStat == 5u) {
+				evPresets[0] = preferPhys ? POKE_AIB_EV_TR_ATK : POKE_AIB_EV_TR_SPA;
+				evPresets[1] = preferPhys ? POKE_AIB_EV_BULKY_ATK : POKE_AIB_EV_BULKY_SPA;
+				evPresets[2] = (plusStat == 2u) ? POKE_AIB_EV_PHYS_WALL : POKE_AIB_EV_SPEC_WALL;
+			} else if (plusStat != minusStat && plusStat == 5u) {
+				evPresets[0] = preferPhys ? POKE_AIB_EV_FAST_ATK : POKE_AIB_EV_FAST_SPA;
+				evPresets[1] = POKE_AIB_EV_BALANCED;
+				evPresets[2] = preferPhys ? POKE_AIB_EV_BULKY_ATK : POKE_AIB_EV_BULKY_SPA;
+			} else if (plusStat != minusStat && plusStat == 1u) {
+				evPresets[0] = POKE_AIB_EV_BULKY_ATK;
+				evPresets[1] = POKE_AIB_EV_FAST_ATK;
+				evPresets[2] = POKE_AIB_EV_BALANCED;
+			} else if (plusStat != minusStat && plusStat == 3u) {
+				evPresets[0] = POKE_AIB_EV_BULKY_SPA;
+				evPresets[1] = POKE_AIB_EV_FAST_SPA;
+				evPresets[2] = POKE_AIB_EV_BALANCED;
+			} else if (plusStat != minusStat && plusStat == 2u) {
+				evPresets[0] = POKE_AIB_EV_PHYS_WALL;
+				evPresets[1] = POKE_AIB_EV_MIXED_BULK;
+				evPresets[2] = POKE_AIB_EV_BALANCED;
+			} else if (plusStat != minusStat && plusStat == 4u) {
+				evPresets[0] = POKE_AIB_EV_SPEC_WALL;
+				evPresets[1] = POKE_AIB_EV_MIXED_BULK;
+				evPresets[2] = POKE_AIB_EV_BALANCED;
+			} else {
+				evPresets[0] = POKE_AIB_EV_BALANCED;
+				evPresets[1] = preferPhys ? POKE_AIB_EV_FAST_ATK : POKE_AIB_EV_FAST_SPA;
+				evPresets[2] = POKE_AIB_EV_MIXED_BULK;
+			}
+
+			slot->hypCount = 3u;
+			for (uint8_t k = 0u; k < 3u; ++k) {
+				struct PoketopiaAiSetHypothesis* h = &slot->hyps[k];
+				memset(h, 0, sizeof(*h));
+				h->ability = ots->ability;
+				h->item = ots->item;
+				memcpy(h->moves, ots->moves, sizeof(h->moves));
+				h->teraType = ots->teraType;
+				h->nature = nat;
+				h->evPreset = evPresets[k];
+				h->gimmickFlags = ots->gimmickFlags;
+				h->knownMoveMask = kMask;
+				h->priorScore = kOtsSpreadWeights[k];
+				h->posteriorPermille = kOtsSpreadWeights[k];
+			}
+
+			/* Open Sheet passive certainty: 1000 if active passive disclosed, 0 if none. */
+			if ((sess->balanceModeMask & POKE_AI_BALANCE_MASK_PASSIVE) != 0u && req->oppPublicPassive[i] != 0u) {
+				slot->revealedPassiveAbility = req->oppPublicPassive[i];
+				slot->passivePriorPermille = 1000u;
+			} else {
+				slot->revealedPassiveAbility = 0u;
+				slot->passivePriorPermille = 0u;
+			}
+		}
+		return;
+	}
 
 	/* Pass 1: Layer 2 base ARCHETYPE, Layer 1 NPC sets, and Layer 3 baseline per slot. */
 	for (uint8_t i = 0; i < POKE_AIB_MAX_PARTY; ++i) {

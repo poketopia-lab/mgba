@@ -71,9 +71,11 @@
 /* Colosseum setup rows mirrored from emerald-poketopia colosseum_ui.h. */
 #define SETUP_ROW_FORMAT   0u
 #define SETUP_ROW_RANK     1u
-#define SETUP_ROW_PARTY    2u
-#define SETUP_ROW_CAULDRON 3u
-#define SETUP_ROW_START    4u
+#define SETUP_ROW_SHEET    2u
+#define SETUP_ROW_MATCH    3u
+#define SETUP_ROW_PARTY    4u
+#define SETUP_ROW_CAULDRON 5u
+#define SETUP_ROW_START    6u
 
 #define KEY_MASK(k) (1u << (k))
 

@@ -79,6 +79,10 @@ def run_scenario(
     self_passive_mask: int = 0,
     opp_passive_mask: int = 0,
     self_decoy_mask: int = 0,
+    sheet_flags: int = 0,
+    bo3_prev_picked: int = 0,
+    bo3_prev_lead: int = 0,
+    opp_ots: list[tuple[int, str, str, list[str], str, int, int]] | None = None,
     self_tera: list[str] | None = None,
     self_gflags: list[int] | None = None,
 ) -> dict:
@@ -103,6 +107,21 @@ def run_scenario(
         lines.append(f"OPP_PASSIVE_MASK 0x{opp_passive_mask:x}")
     if self_decoy_mask != 0:
         lines.append(f"SELF_DECOY_MASK 0x{self_decoy_mask:x}")
+    if sheet_flags != 0:
+        lines.append(f"SHEET_FLAGS 0x{sheet_flags:x}")
+    if bo3_prev_picked != 0:
+        lines.append(f"BO3_PREV_PICKED 0x{bo3_prev_picked:x}")
+    if bo3_prev_lead != 0:
+        lines.append(f"BO3_PREV_LEAD 0x{bo3_prev_lead:x}")
+    if opp_ots is not None:
+        for slot_i, item_s, ab_s, mvs, tera_s, nat, gfl in opp_ots:
+            om = [env[m] for m in mvs]
+            while len(om) < 4:
+                om.append(0)
+            lines.append(
+                f"OPP_OTS {slot_i} {env[item_s]} {env[ab_s]} "
+                f"{om[0]} {om[1]} {om[2]} {om[3]} {env[tera_s]} {nat} {gfl:x} 1"
+            )
     for i, (sp, item, ab, moves, stats) in enumerate(self_mons):
         mids = [env[m] for m in moves]
         while len(mids) < 4:
@@ -2615,6 +2634,77 @@ def main() -> int:
         and (5 in r53_decoy_counter["outIndices"]),
         f"legacy={r53_no_flag['outIndices']} exp0={r53_explicit_zero['outIndices']} "
         f"decoy_neutral={r53_decoy_neutral['outIndices']} decoy_counter={r53_decoy_counter['outIndices']}",
+    )
+
+    # =========================================================================
+    # 54. Open Team Sheet (HPTB oppOts) locks exact disclosed ability/item/moves/nature + BO3 prior pick boost
+    # =========================================================================
+    # Opponent slot 0 is a Heatran normally weak 4x to Ground; in OTS with Air Balloon + Flash Fire,
+    # Ground immunity is locked in immediately, and in BO3 Game 2 prior observed picks/leads boost opponent plan weight!
+    self_s54 = [
+        ("SPECIES_GARCHOMP", "ITEM_CHOICE_BAND", "ABILITY_ROUGH_SKIN",
+         ["MOVE_EARTHQUAKE", "MOVE_EARTHQUAKE", "MOVE_EARTHQUAKE", "MOVE_EARTHQUAKE"], (183, 200, 115, 90, 105, 154)),
+        ("SPECIES_URSHIFU_RAPID_STRIKE", "ITEM_MYSTIC_WATER", "ABILITY_UNSEEN_FIST",
+         ["MOVE_SURGING_STRIKES", "MOVE_CLOSE_COMBAT", "MOVE_AQUA_JET", "MOVE_DETECT"], (190, 196, 124, 74, 84, 127)),
+        ("SPECIES_INCINEROAR", "ITEM_SITRUS_BERRY", "ABILITY_INTIMIDATE",
+         ["MOVE_FAKE_OUT", "MOVE_FLARE_BLITZ", "MOVE_PARTING_SHOT", "MOVE_KNOCK_OFF"], (202, 136, 120, 90, 125, 81)),
+        ("SPECIES_FLUTTER_MANE", "ITEM_BOOSTER_ENERGY", "ABILITY_PROTOSYNTHESIS",
+         ["MOVE_MOONBLAST", "MOVE_SHADOW_BALL", "MOVE_ICY_WIND", "MOVE_PROTECT"], (140, 67, 85, 175, 155, 195)),
+    ]
+    opp_s54 = [
+        ("SPECIES_HEATRAN", "TYPE_FIRE", "TYPE_STEEL", 0),
+        ("SPECIES_BRONZONG", "TYPE_STEEL", "TYPE_PSYCHIC", 0),
+        ("SPECIES_TORKOAL", "TYPE_FIRE", "TYPE_FIRE", 0),
+        ("SPECIES_VENUSAUR", "TYPE_GRASS", "TYPE_POISON", 0),
+    ]
+    # OTS: Bronzong discloses Levitate + Trick Room + Protect (0x01=OPEN); BO3 Game 2 marks slots 2,3 as prior leads.
+    r54_cts = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s54, opp_mons=opp_s54,
+        sheet_flags=0x00,
+    )
+    r54_ots = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s54, opp_mons=opp_s54,
+        sheet_flags=0x01,
+        opp_ots=[
+            (0, "ITEM_AIR_BALLOON", "ABILITY_FLASH_FIRE",
+             ["MOVE_HEAT_WAVE", "MOVE_EARTH_POWER", "MOVE_FLASH_CANNON", "MOVE_PROTECT"], "TYPE_GRASS", 15, 0),
+            (1, "ITEM_MENTAL_HERB", "ABILITY_LEVITATE",
+             ["MOVE_TRICK_ROOM", "MOVE_GYRO_BALL", "MOVE_PROTECT", "MOVE_HYPNOSIS"], "TYPE_WATER", 2, 0),
+            (2, "ITEM_CHARCOAL", "ABILITY_DROUGHT",
+             ["MOVE_ERUPTION", "MOVE_HEAT_WAVE", "MOVE_EARTH_POWER", "MOVE_PROTECT"], "TYPE_FIRE", 17, 0),
+            (3, "ITEM_FOCUS_SASH", "ABILITY_CHLOROPHYLL",
+             ["MOVE_LEAF_STORM", "MOVE_SLUDGE_BOMB", "MOVE_SLEEP_POWDER", "MOVE_PROTECT"], "TYPE_GHOST", 10, 0),
+        ],
+    )
+    r54_bo3_g2 = run_scenario(
+        cli_bin, assets_dir, env, fmt="doubles", pick=4,
+        self_mons=self_s54, opp_mons=opp_s54,
+        sheet_flags=0x03,
+        bo3_prev_picked=0x0F,
+        bo3_prev_lead=(1 << 2) | (1 << 3),
+        opp_ots=[
+            (0, "ITEM_AIR_BALLOON", "ABILITY_FLASH_FIRE",
+             ["MOVE_HEAT_WAVE", "MOVE_EARTH_POWER", "MOVE_FLASH_CANNON", "MOVE_PROTECT"], "TYPE_GRASS", 15, 0),
+            (1, "ITEM_MENTAL_HERB", "ABILITY_LEVITATE",
+             ["MOVE_TRICK_ROOM", "MOVE_GYRO_BALL", "MOVE_PROTECT", "MOVE_HYPNOSIS"], "TYPE_WATER", 2, 0),
+            (2, "ITEM_CHARCOAL", "ABILITY_DROUGHT",
+             ["MOVE_ERUPTION", "MOVE_HEAT_WAVE", "MOVE_EARTH_POWER", "MOVE_PROTECT"], "TYPE_FIRE", 17, 0),
+            (3, "ITEM_FOCUS_SASH", "ABILITY_CHLOROPHYLL",
+             ["MOVE_LEAF_STORM", "MOVE_SLUDGE_BOMB", "MOVE_SLEEP_POWDER", "MOVE_PROTECT"], "TYPE_GHOST", 10, 0),
+        ],
+    )
+    bo3_top_opp_leads = set(r54_bo3_g2["oppTopPlans"][0]["indices"][:2]) if r54_bo3_g2["oppTopPlans"] else set()
+    check(
+        "54. Open Team Sheet (HPTB oppOts) & BO3 Game 2 prior pick/lead adaptation succeed and promote observed leads",
+        r54_ots["ok"]
+        and r54_bo3_g2["ok"]
+        and (r54_ots["oppTopPlans"][0]["score"] != r54_cts["oppTopPlans"][0]["score"]
+             or r54_ots["topSelfPlans"][0]["final"] != r54_cts["topSelfPlans"][0]["final"])
+        and bool(bo3_top_opp_leads & {2, 3}),
+        f"cts_final={r54_cts['topSelfPlans'][0]['final']} ots_final={r54_ots['topSelfPlans'][0]['final']} "
+        f"bo3_top_opp={r54_bo3_g2['oppTopPlans'][0]['indices']} score={r54_bo3_g2['oppTopPlans'][0]['score']}",
     )
 
     print(f"\nSUMMARY: {passed} PASSED, {failed} FAILED")
