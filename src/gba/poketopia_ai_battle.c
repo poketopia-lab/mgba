@@ -2330,6 +2330,8 @@ void PoketopiaAiBattleSessionInit(
 		sess->activePartySlotPrev[s][0] = POKE_SIM_SLOT_NONE;
 		sess->activePartySlotPrev[s][1] = POKE_SIM_SLOT_NONE;
 	}
+	sess->oppBehavior.pendingActiveSlot[0] = POKE_SIM_SLOT_NONE;
+	sess->oppBehavior.pendingActiveSlot[1] = POKE_SIM_SLOT_NONE;
 
 	uint8_t fmtBit = FormatToMaskBit(req->format);
 
@@ -2942,6 +2944,61 @@ static void RefilterSlotHypotheses(
 	RecomputeKnownMoveMask(slot);
 }
 
+static bool SimIsSingleProtectMove(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint16_t moveId);
+
+/*
+ * Increments a compact behavior counter up to 250 so long battles never wrap
+ * uint8_t arithmetic in beta-smoothed ratios.
+ */
+static void SessionSatIncU8(uint8_t* counter) {
+	if (counter && *counter < 250u) {
+		(*counter)++;
+	}
+}
+
+/*
+ * Records one observed opponent flank action (Protect vs non-Protect) against
+ * the pre-turn threat snapshot captured in PoketopiaAiBattleSessionRecordTurnContext.
+ * Guarantees at most one count per opponent flank per turn via pendingResolvedMask.
+ */
+static void SessionRecordOppFlankAction(
+	struct PoketopiaAiOppBehaviorHistory* h,
+	uint8_t flank,
+	bool usedProtect,
+	bool isVoluntarySwitch) {
+	if (!h || flank >= 2u) {
+		return;
+	}
+	uint8_t bit = (uint8_t) (1u << flank);
+	/* Guard against double-counting repeated or redirected events on the same turn. */
+	if ((h->pendingResolvedMask & bit) != 0u) {
+		return;
+	}
+	h->pendingResolvedMask |= bit;
+	if (isVoluntarySwitch) {
+		SessionSatIncU8(&h->voluntarySwitchCount);
+	}
+	if ((h->pendingStreak1Mask & bit) != 0u) {
+		SessionSatIncU8(&h->doubleProtectOps);
+		if (usedProtect) {
+			SessionSatIncU8(&h->doubleProtectUses);
+		}
+	} else if ((h->pendingThreatMask & bit) != 0u) {
+		SessionSatIncU8(&h->threatProtectOps);
+		if (usedProtect) {
+			SessionSatIncU8(&h->threatProtectUses);
+		}
+	} else {
+		SessionSatIncU8(&h->normalProtectOps);
+		if (usedProtect) {
+			SessionSatIncU8(&h->normalProtectUses);
+		}
+	}
+}
+
 void PoketopiaAiBattleSessionObserve(
 	struct PoketopiaAiBattleSession* sess,
 	const struct PoketopiaAiBattleObsEvent* ev) {
@@ -2987,12 +3044,24 @@ void PoketopiaAiBattleSessionObserve(
 	}
 
 	bool needsRefilter = false;
+	struct PoketopiaAiOppBehaviorHistory* beh = &sess->oppBehavior;
 	switch (ev->eventType) {
 	case POKE_AIB_EVT_SWITCH_IN:
 		slot->seen = 1u;
 		sess->freshlySwitchedMask[1] |= (uint8_t) (1u << ev->partySlot);
 		sess->activeTurnsOnField[1][ev->partySlot] = 0u;
 		sess->activeDynamaxTurns[1][ev->partySlot] = 0u;
+		/* Count a voluntary switch only when a living pre-turn occupant was replaced. */
+		if (ev->battler < 4u) {
+			uint8_t flank = (uint8_t) (ev->battler >> 1);
+			if (flank < 2u && (sess->format == POKE_AI_FORMAT_DOUBLES || flank == 0u)) {
+				uint8_t prevSlot = beh->pendingActiveSlot[flank];
+				if (prevSlot < POKE_AIB_MAX_PARTY && prevSlot != ev->partySlot
+						&& !sess->opp[prevSlot].fainted) {
+					SessionRecordOppFlankAction(beh, flank, false, true);
+				}
+			}
+		}
 		break;
 	case POKE_AIB_EVT_MOVE_USED:
 		slot->seen = 1u;
@@ -3007,6 +3076,27 @@ void PoketopiaAiBattleSessionObserve(
 			if (!already && slot->revealedMoveCount < POKE_AIB_MAX_MOVES) {
 				slot->revealedMoves[slot->revealedMoveCount++] = ev->arg0;
 				needsRefilter = true;
+			}
+			/* Match move observation to the pre-turn active opponent flank (max once per turn). */
+			uint8_t matchedFlank = 0xFFu;
+			if (ev->battler < 4u) {
+				uint8_t hinted = (uint8_t) (ev->battler >> 1);
+				if (hinted < 2u && beh->pendingActiveSlot[hinted] == ev->partySlot) {
+					matchedFlank = hinted;
+				}
+			}
+			if (matchedFlank == 0xFFu) {
+				for (uint8_t f = 0u; f < 2u; ++f) {
+					if (beh->pendingActiveSlot[f] == ev->partySlot
+							&& (beh->pendingResolvedMask & (1u << f)) == 0u) {
+						matchedFlank = f;
+						break;
+					}
+				}
+			}
+			if (matchedFlank < 2u) {
+				bool isProt = SimIsSingleProtectMove(sess->db, NULL, ev->arg0);
+				SessionRecordOppFlankAction(beh, matchedFlank, isProt, false);
 			}
 		}
 		break;
@@ -3075,6 +3165,12 @@ void PoketopiaAiBattleSessionObserve(
 		slot->seen = 1u;
 		slot->fainted = 1u;
 		sess->activeDynamaxTurns[1][ev->partySlot] = 0u;
+		/* Mark fainted flank resolved so the subsequent replacement switch-in is not counted as voluntary. */
+		for (uint8_t f = 0u; f < 2u; ++f) {
+			if (beh->pendingActiveSlot[f] == ev->partySlot) {
+				beh->pendingResolvedMask |= (uint8_t) (1u << f);
+			}
+		}
 		break;
 	default:
 		break;
@@ -8128,6 +8224,15 @@ static void SimTryPinchBerry(
 	}
 }
 
+/*
+ * Explicit per-slot outcome overrides for exact expected-value chance branching
+ * in search. Value contract: 0 = normal RNG, +1 = force success/hit, -1 = force fail/miss.
+ */
+struct PoketopiaSimChanceOverride {
+	int8_t protect2x[2][POKE_SIM_MAX_FLANKS]; /* [simSide][flank] when protectStreak == 1 */
+	int8_t moveHit[2][POKE_SIM_MAX_FLANKS];   /* [simSide][flank] when 0 < effAcc < 100 */
+};
+
 static void SimExecuteStatusMove(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	struct PoketopiaSimState* st,
@@ -8138,15 +8243,15 @@ static void SimExecuteStatusMove(
 	uint16_t moveId,
 	bool isMaxGuard,
 	uint32_t* rng,
-	int8_t forcedSide0Protect2) {
+	const struct PoketopiaSimChanceOverride* chanceOv) {
 	struct PoketopiaSimMon* atk = SimGetActiveMonMut(st, atkSide, atkFlank);
 	if (!atk) {
 		return;
 	}
 	if (isMaxGuard || SimIsSingleProtectMove(bdb, st, moveId)
 			|| moveId == SIM_MOVE_WIDE_GUARD || moveId == SIM_MOVE_QUICK_GUARD) {
-		int8_t forced2x = (atkSide == 0u && !isMaxGuard && SimIsSingleProtectMove(bdb, st, moveId))
-			? forcedSide0Protect2 : 0;
+		int8_t forced2x = (!isMaxGuard && SimIsSingleProtectMove(bdb, st, moveId) && chanceOv)
+			? chanceOv->protect2x[atkSide][atkFlank] : 0;
 		if (SimCheckProtectRoll(atk, rng, forced2x)) {
 			atk->protectedMove = isMaxGuard ? SIM_MOVE_MAX_GUARD : moveId;
 		}
@@ -8579,7 +8684,11 @@ static void SimExecuteStatusMove(
 		if (def && def->protectedMove == 0u && !foeBlockedByAbility && !blockedBySound
 				&& !SimIsImmuneToStatus1(bdb, st, atk, def, 2u, false)) {
 			uint16_t effAcc = SimCalcAccuracyInternal(bdb, st, atkSide, atkFlank, tgtSide, tgtFlank, moveId, false);
-			if (effAcc == 0u || effAcc >= 100u || (NextXorshift32(rng) % 100u) < effAcc) {
+			int8_t ovHit = chanceOv ? chanceOv->moveHit[atkSide][atkFlank] : 0;
+			bool hitOk = (effAcc == 0u || effAcc >= 100u)
+				? true
+				: ((ovHit > 0) ? true : ((ovHit < 0) ? false : ((NextXorshift32(rng) % 100u) < effAcc)));
+			if (hitOk) {
 				def->status1 = 2u;
 				SimTryLumBerry(bdb, st, tgtSide, def);
 			} else if (SimMonHasItem(bdb, st, atk, SIM_ITEM_BLUNDER_POLICY)) {
@@ -8677,7 +8786,8 @@ static bool SimExecuteHitOnTarget(
 	bool defAlreadyActed,
 	uint8_t spreadTargetCount,
 	uint32_t* rng,
-	struct PoketopiaSimStepTrace* trace) {
+	struct PoketopiaSimStepTrace* trace,
+	int8_t forcedHit) {
 	struct PoketopiaSimMon* atk = SimGetActiveMonMut(st, atkSide, atkFlank);
 	struct PoketopiaSimMon* def = SimGetActiveMonMut(st, defSide, defFlank);
 	if (!atk || !def || !mm) {
@@ -8741,7 +8851,10 @@ static bool SimExecuteHitOnTarget(
 	if (!isZMove && !isMaxMove) {
 		uint16_t effAcc = SimCalcAccuracyInternal(bdb, st, atkSide, atkFlank, defSide, defFlank, moveId, defAlreadyActed);
 		if (effAcc > 0u && effAcc < 100u) {
-			if ((NextXorshift32(rng) % 100u) >= effAcc) {
+			bool missed = (forcedHit > 0)
+				? false
+				: ((forcedHit < 0) ? true : ((NextXorshift32(rng) % 100u) >= effAcc));
+			if (missed) {
 				if (SimMonHasItem(bdb, st, atk, SIM_ITEM_BLUNDER_POLICY)) {
 					if (SimApplyStatStageChange(bdb, st, atk, 4u, 2, true)) {
 						SimConsumeMonItem(bdb, st, atk);
@@ -9451,7 +9564,7 @@ static bool PoketopiaSimStepTurnTraceInternal(
 	const struct PoketopiaSimJointAction* act,
 	uint32_t* rngState,
 	struct PoketopiaSimStepTrace* trace,
-	int8_t forcedSide0Protect2) {
+	const struct PoketopiaSimChanceOverride* chanceOv) {
 	if (!bdb || !st || !act) {
 		return false;
 	}
@@ -9770,7 +9883,7 @@ static bool PoketopiaSimStepTurnTraceInternal(
 								if (SimGetActiveMon(st, foeSide, tf)) {
 									SimExecuteHitOnTarget(bdb, st, s, allyFlank, foeSide, tf,
 										ally->lastMove, aType, amm, false, false,
-										hasActed[foeSide][tf], sc, rng, trace);
+										hasActed[foeSide][tf], sc, rng, trace, 0);
 								}
 							}
 						} else {
@@ -9778,7 +9891,7 @@ static bool PoketopiaSimStepTurnTraceInternal(
 								if (SimGetActiveMon(st, foeSide, tf)) {
 									SimExecuteHitOnTarget(bdb, st, s, allyFlank, foeSide, tf,
 										ally->lastMove, aType, amm, false, false,
-										hasActed[foeSide][tf], 1u, rng, trace);
+										hasActed[foeSide][tf], 1u, rng, trace, 0);
 									break;
 								}
 							}
@@ -9787,7 +9900,7 @@ static bool PoketopiaSimStepTurnTraceInternal(
 				}
 				continue;
 			}
-			SimExecuteStatusMove(bdb, st, s, f, sa->targetSide, sa->targetFlank, mvId, isDmax, rng, forcedSide0Protect2);
+			SimExecuteStatusMove(bdb, st, s, f, sa->targetSide, sa->targetFlank, mvId, isDmax, rng, chanceOv);
 			SimFlushPendingEjectSwitches(bdb, st, false, rng);
 			continue;
 		}
@@ -9819,6 +9932,7 @@ static bool PoketopiaSimStepTurnTraceInternal(
 				|| (useZ && exZKind == SIM_EXZ_CLANGOROUS_SOULBLAZE));
 
 		bool anyHitLanded = false;
+		int8_t slotForcedHit = chanceOv ? chanceOv->moveHit[s][f] : 0;
 		if (isSpread) {
 			/* Snapshot living target count once so KOing target 1 preserves 0.75x on target 2. */
 			uint8_t tgtKind = (!useZ && mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY)
@@ -9830,7 +9944,7 @@ static bool PoketopiaSimStepTurnTraceInternal(
 						if (ts == s && tf == f) continue;
 						if (SimGetActiveMon(st, ts, tf)) {
 							if (SimExecuteHitOnTarget(bdb, st, s, f, ts, tf, mvId, moveType, mm,
-									false, false, hasActed[ts][tf], spreadTargetCount, rng, trace)) {
+									false, false, hasActed[ts][tf], spreadTargetCount, rng, trace, slotForcedHit)) {
 								anyHitLanded = true;
 							}
 						}
@@ -9846,7 +9960,7 @@ static bool PoketopiaSimStepTurnTraceInternal(
 							continue;
 						}
 						if (SimExecuteHitOnTarget(bdb, st, s, f, foeSide, tf, mvId, moveType, mm,
-								useZ, false, hasActed[foeSide][tf], spreadTargetCount, rng, trace)) {
+								useZ, false, hasActed[foeSide][tf], spreadTargetCount, rng, trace, slotForcedHit)) {
 							anyHitLanded = true;
 						}
 					}
@@ -9896,7 +10010,7 @@ static bool PoketopiaSimStepTurnTraceInternal(
 				}
 			}
 			anyHitLanded = SimExecuteHitOnTarget(bdb, st, s, f, ts, tf, mvId, moveType, mm,
-				useZ, isDmax, hasActed[ts][tf], 1u, rng, trace);
+				useZ, isDmax, hasActed[ts][tf], 1u, rng, trace, slotForcedHit);
 		}
 
 		/* Explosion / Self-Destruct faints the user when not upgraded to Z-Move or Max Move. */
@@ -9957,7 +10071,7 @@ bool PoketopiaSimStepTurnTrace(
 	const struct PoketopiaSimJointAction* act,
 	uint32_t* rngState,
 	struct PoketopiaSimStepTrace* trace) {
-	return PoketopiaSimStepTurnTraceInternal(bdb, st, act, rngState, trace, 0);
+	return PoketopiaSimStepTurnTraceInternal(bdb, st, act, rngState, trace, NULL);
 }
 
 bool PoketopiaSimStepTurn(
@@ -9984,6 +10098,7 @@ struct SearchClock {
 	uint64_t softDeadlineMs;
 	uint64_t hardDeadlineMs;
 	const volatile bool* cancelRequested;
+	uint32_t softBudgetMs;
 	uint32_t nodesEvaluated;
 	bool timedOut;
 	bool cancelled;
@@ -10725,6 +10840,87 @@ int32_t PoketopiaAiBattleEvalState(
 	return score;
 }
 
+struct SearchLethalThreatInfo {
+	bool lethal;       /* Single attack reaches curHp (or breaks Sash via multi-hit) */
+	bool fasterLethal; /* Lethal single attack outspeeds (TR-aware) or has priority > 0 */
+	bool doubleThreat; /* Doubles: combined max damage from active foes reaches curHp */
+};
+
+/*
+ * Evaluates incoming lethal threat against (side, flank) from living opposing
+ * active mons, accounting for Speed/Trick Room, move priority, and full-HP
+ * Focus Sash / Sturdy (bypassed by multi-hit moves or Mold Breaker).
+ *
+ * Preconditions:
+ *   st != NULL and out != NULL.
+ * Postconditions:
+ *   *out holds zero-initialized flags populated from opposing active moves.
+ */
+static void SearchEvalSlotLethalThreat(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t side,
+	uint8_t flank,
+	struct SearchLethalThreatInfo* out) {
+	if (!out) {
+		return;
+	}
+	memset(out, 0, sizeof(*out));
+	const struct PoketopiaSimMon* mon = SimGetActiveMon(st, side, flank);
+	if (!mon || mon->fainted) {
+		return;
+	}
+	uint8_t oppSide = (uint8_t) (side ^ 1u);
+	uint8_t maxFlanks = (st->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
+	uint16_t mySpe = PoketopiaSimCalcEffectiveSpeed(bdb, st, side, flank);
+	const struct PoketopiaAiSimAbilityIds* sa = bdb ? &bdb->simAbilities : NULL;
+	bool fullHp = (mon->curHp == mon->maxHp && mon->maxHp > 1u);
+	bool hasFocusSash = fullHp && ((SimGetActiveItemFlags(bdb, st, mon) & POKE_AI_IFLAG_FOCUS_SASH) != 0u);
+	uint32_t combinedMax = 0u;
+	uint8_t damagingFoes = 0u;
+
+	for (uint8_t of = 0u; of < maxFlanks; ++of) {
+		const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
+		if (!om) continue;
+		uint16_t oppSpe = PoketopiaSimCalcEffectiveSpeed(bdb, st, oppSide, of);
+		bool oppFaster = st->trickRoomTurns > 0u ? (oppSpe < mySpe) : (oppSpe > mySpe);
+		bool hasSturdyVsOm = fullHp && sa
+			&& (SimDefHasAbility(bdb, st, om, mon, sa->sturdy)
+				|| SimDefHasAbility(bdb, st, om, mon, sa->customLastSpark));
+		bool sashProtected = hasFocusSash || hasSturdyVsOm;
+		uint16_t flankBestEff = 0u;
+		for (uint8_t m = 0u; m < POKE_AIB_MAX_MOVES; ++m) {
+			uint16_t mv = om->moves[m];
+			if (mv == 0u || om->pp[m] == 0u) continue;
+			const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, st, mv);
+			if (!mm || mm->category == POKE_AI_CAT_STATUS || mm->category == POKE_AI_CAT_NONE) continue;
+			struct PoketopiaSimDamageResult dr;
+			PoketopiaSimCalcDamage(bdb, st, oppSide, of, side, flank, mv, POKE_AIB_ROM_GIMMICK_NONE, &dr);
+			if (dr.maxDamage == 0u) continue;
+			uint16_t effMax = dr.maxDamage;
+			if (sashProtected && dr.hits <= 1u && effMax >= mon->curHp) {
+				effMax = (uint16_t) (mon->curHp - 1u);
+			}
+			if (effMax > flankBestEff) {
+				flankBestEff = effMax;
+			}
+			if (effMax >= mon->curHp) {
+				out->lethal = true;
+				if (oppFaster || mm->priority > 0) {
+					out->fasterLethal = true;
+				}
+			}
+		}
+		if (flankBestEff > 0u) {
+			combinedMax += flankBestEff;
+			damagingFoes++;
+		}
+	}
+	if (st->format == POKE_AI_FORMAT_DOUBLES && damagingFoes >= 2u && combinedMax >= mon->curHp) {
+		out->doubleThreat = true;
+	}
+}
+
 /*
  * Evaluates concrete tactical justifications for attempting a consecutive 2x
  * Protect (protectStreak == 1, 1/3 success probability):
@@ -10784,30 +10980,10 @@ static uint8_t SearchGetDoubleProtectJustification(
 	/* 2. Desperation / lethal threat check. */
 	uint8_t aliveSelf = SearchCountAliveParty(st, side);
 	uint8_t aliveOpp = SearchCountAliveParty(st, oppSide);
-	uint16_t mySpe = PoketopiaSimCalcEffectiveSpeed(bdb, st, side, flank);
-	bool lethalThreat = false;
-	bool fasterLethal = false;
-	for (uint8_t of = 0u; of < maxFlanks; ++of) {
-		const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
-		if (!om) continue;
-		uint16_t oppSpe = PoketopiaSimCalcEffectiveSpeed(bdb, st, oppSide, of);
-		bool oppFaster = st->trickRoomTurns > 0u ? (oppSpe < mySpe) : (oppSpe > mySpe);
-		for (uint8_t m = 0u; m < POKE_AIB_MAX_MOVES; ++m) {
-			uint16_t mv = om->moves[m];
-			if (mv == 0u || om->pp[m] == 0u) continue;
-			const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, st, mv);
-			if (!mm || mm->category == POKE_AI_CAT_STATUS || mm->category == POKE_AI_CAT_NONE) continue;
-			struct PoketopiaSimDamageResult dr;
-			PoketopiaSimCalcDamage(bdb, st, oppSide, of, side, flank, mv, POKE_AIB_ROM_GIMMICK_NONE, &dr);
-			if (dr.maxDamage >= mon->curHp) {
-				lethalThreat = true;
-				if (oppFaster || mm->priority > 0) {
-					fasterLethal = true;
-				}
-			}
-		}
-	}
-	if (lethalThreat && (aliveSelf <= 1u || (fasterLethal && aliveSelf <= aliveOpp))) {
+	struct SearchLethalThreatInfo threat;
+	SearchEvalSlotLethalThreat(bdb, st, side, flank, &threat);
+	bool anyLethal = threat.lethal || threat.doubleThreat;
+	if (anyLethal && (aliveSelf <= 1u || ((threat.fasterLethal || threat.doubleThreat) && aliveSelf <= aliveOpp))) {
 		mask |= 0x01u;
 	}
 
@@ -10882,15 +11058,27 @@ static int32_t SearchPreScoreSlotAction(
 
 	int32_t sc = 0;
 	if (SimIsSingleProtectMove(bdb, st, mvId)) {
+		bool isDoubles = (st->format == POKE_AI_FORMAT_DOUBLES);
 		if (mon->protectStreak == 0u) {
+			struct SearchLethalThreatInfo threat;
+			SearchEvalSlotLethalThreat(bdb, st, side, flank, &threat);
 			sc += w->protectReadBonus + 20;
+			/* Elevate Protect into top pruning slots when facing an outspeeding KO (format-separated). */
+			if (threat.fasterLethal) {
+				sc += isDoubles ? 160 : 100;
+				if (isDoubles && SimGetActiveMon(st, side, (uint8_t) (flank ^ 1u)) != NULL) {
+					sc += 60;
+				}
+			} else if (threat.lethal || threat.doubleThreat) {
+				sc += isDoubles ? 80 : 50;
+			}
 		} else if (mon->protectStreak == 1u) {
 			uint8_t justMask = SearchGetDoubleProtectJustification(bdb, st, side, flank);
-			sc += (justMask != 0u) ? 15 : -w->protectWastePenalty;
+			sc += (justMask != 0u) ? 45 : -w->protectWastePenalty;
 		} else {
 			sc -= w->protectWastePenalty * 2;
 		}
-		if (mon->protectStreak == 0u && st->format == POKE_AI_FORMAT_DOUBLES) {
+		if (mon->protectStreak == 0u && isDoubles) {
 			for (uint8_t of = 0; of < maxFlanks; ++of) {
 				const struct PoketopiaSimMon* om = SimGetActiveMon(st, oppSide, of);
 				if (om && om->turnsOnField == 0u && SearchMonHasFakeOut(bdb, st, om)
@@ -10991,11 +11179,56 @@ static int32_t SearchPreScoreSlotAction(
 					mon->activeGimmick == POKE_AIB_ROM_GIMMICK_TERA || sa->gimmickReq == POKE_AIB_ROM_GIMMICK_TERA)))) {
 		return -180;
 	}
+	bool isZPre = (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_Z_MOVE);
+	bool isDmaxPre = (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_DYNAMAX)
+		|| (mon->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX && mon->dynamaxTurns > 0u);
+	uint16_t effAcc = 100u;
+	if (!isZPre && !isDmaxPre) {
+		uint16_t rawAcc = SimCalcAccuracyInternal(bdb, st, side, flank, evalSide, evalFlank, mvId, false);
+		effAcc = (rawAcc == 0u || rawAcc >= 100u) ? 100u : rawAcc;
+	}
+
+	const struct PoketopiaAiSimAbilityIds* saIds = bdb ? &bdb->simAbilities : NULL;
+	bool defFullHp = (def->curHp == def->maxHp && def->maxHp > 1u);
+	bool defHasFullSash = defFullHp && (
+		((SimGetActiveItemFlags(bdb, st, def) & POKE_AI_IFLAG_FOCUS_SASH) != 0u)
+		|| (saIds && (SimDefHasAbility(bdb, st, mon, def, saIds->sturdy)
+			|| SimDefHasAbility(bdb, st, mon, def, saIds->customLastSpark))));
+
 	uint32_t pct = ((uint32_t) dr.expectedDamage * 100u) / (def->maxHp > 0u ? def->maxHp : 1u);
 	if (pct > 150u) pct = 150u;
-	sc += (int32_t) pct * 3;
+	uint32_t effPct = (pct * (uint32_t) effAcc) / 100u;
+	sc += (int32_t) effPct * 3;
 	if (dr.maxDamage >= def->curHp) {
-		sc += 420;
+		/* Full-HP Focus Sash/Sturdy prevents single-hit OHKO; keep full KO credit for multi-hit moves. */
+		uint32_t koBase = (defHasFullSash && dr.hits <= 1u) ? 180u : 420u;
+		sc += (int32_t) ((koBase * (uint32_t) effAcc) / 100u);
+	}
+	/* Protect low-base-power priority chip (e.g., Accelerock) against full-HP Focus Sash/Sturdy from flank pruning. */
+	if (defHasFullSash && evalSide != side && mm->priority > 0 && dr.typeEffX4 > 0u && dr.maxDamage > 0u) {
+		if (st->format == POKE_AI_FORMAT_DOUBLES) {
+			const struct PoketopiaSimMon* ally = SimGetActiveMon(st, side, (uint8_t) (flank ^ 1u));
+			bool allyCanFollowUp = false;
+			if (ally) {
+				for (uint8_t am = 0u; am < POKE_AIB_MAX_MOVES; ++am) {
+					uint16_t amv = ally->moves[am];
+					if (amv == 0u || ally->pp[am] == 0u) continue;
+					const struct PoketopiaAiMoveMeta* amm = SimGetMoveMeta(bdb, st, amv);
+					if (!amm || amm->category == POKE_AI_CAT_STATUS || amm->category == POKE_AI_CAT_NONE) continue;
+					struct PoketopiaSimDamageResult adr;
+					PoketopiaSimCalcDamage(bdb, st, side, (uint8_t) (flank ^ 1u), evalSide, evalFlank,
+						amv, POKE_AIB_ROM_GIMMICK_NONE, &adr);
+					if (adr.maxDamage > 0u) {
+						allyCanFollowUp = true;
+						break;
+					}
+				}
+			}
+			sc += allyCanFollowUp ? 180 : 90;
+		} else {
+			/* Singles: priority chip breaks Sash cleanly and improves follow-up finish lines. */
+			sc += 110;
+		}
 	}
 	if (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_TERA
 			&& mon->teraType == SIM_T_GHOST && st->format == POKE_AI_FORMAT_DOUBLES) {
@@ -11846,13 +12079,153 @@ static bool SolveForcedSwitch(
 	return out->ok;
 }
 
+/* =========================================================================
+ * Opponent Action Priors, Bidirectional Chance EV, and Tied Mixed Selection
+ * ========================================================================= */
+
+#define SEARCH_MIXED_GAP_MAX_DOUBLES 60
+#define SEARCH_MIXED_PAD_DOUBLES     20
+#define SEARCH_MIXED_GAP_MAX_SINGLES 40
+#define SEARCH_MIXED_PAD_SINGLES     15
+#define SEARCH_MIXED_TOP_K           3u
+
 /*
- * Evaluates a single-turn transition for Depth-1 search, computing exact
- * expected value (1/3 success + 2/3 failure) when an AI slot uses single-target
- * Protect on protectStreak == 1 with concrete tactical justification, and
- * forcing failure on unjustified 2x Protect so lucky RNG never induces spam.
+ * Computes beta-smoothed opponent Protect multiplier (1000 = 1.0x) separated
+ * by format (Doubles protects much more frequently than Singles) and threat
+ * context. Clamped to prevent overfitting on 1-2 turns of noisy observations.
  */
-static int32_t SearchEvalTurnWithProtectEv(
+static uint32_t SearchCalcOppProtectMult(
+	uint8_t format,
+	const struct PoketopiaAiOppBehaviorHistory* h,
+	bool isThreat,
+	bool isStreak1) {
+	bool isDoubles = (format == POKE_AI_FORMAT_DOUBLES);
+	if (isStreak1) {
+		uint32_t num = 1u + (h ? (uint32_t) h->doubleProtectUses : 0u);
+		uint32_t den = 6u + (h ? (uint32_t) h->doubleProtectOps  : 0u);
+		uint32_t base = isDoubles ? 350u : 250u;
+		uint32_t mult = base + (1200u * num) / den; /* Doubles prior 0.55x, Singles prior 0.45x */
+		uint32_t lo = isDoubles ? 350u : 250u;
+		uint32_t hi = isDoubles ? 1400u : 1250u;
+		if (mult < lo) mult = lo;
+		if (mult > hi) mult = hi;
+		return mult;
+	}
+	if (isThreat) {
+		if (isDoubles) {
+			uint32_t num = 2u + (h ? (uint32_t) h->threatProtectUses : 0u);
+			uint32_t den = 4u + (h ? (uint32_t) h->threatProtectOps  : 0u);
+			uint32_t mult = 650u + (1500u * num) / den; /* Doubles prior 0.50 -> 1.40x */
+			if (mult < 850u)  mult = 850u;
+			if (mult > 2100u) mult = 2100u;
+			return mult;
+		}
+		uint32_t num = 2u + (h ? (uint32_t) h->threatProtectUses : 0u);
+		uint32_t den = 5u + (h ? (uint32_t) h->threatProtectOps  : 0u);
+		uint32_t mult = 750u + (1000u * num) / den; /* Singles prior 0.40 -> 1.15x */
+		if (mult < 800u)  mult = 800u;
+		if (mult > 1750u) mult = 1750u;
+		return mult;
+	}
+	uint32_t num = 1u + (h ? (uint32_t) h->normalProtectUses : 0u);
+	uint32_t den = 5u + (h ? (uint32_t) h->normalProtectOps  : 0u);
+	uint32_t base = isDoubles ? 850u : 750u;
+	uint32_t mult = base + (750u * num) / den; /* Doubles prior 1.00x, Singles prior 0.90x */
+	uint32_t lo = isDoubles ? 850u : 750u;
+	uint32_t hi = isDoubles ? 1500u : 1400u;
+	if (mult < lo) mult = lo;
+	if (mult > hi) mult = hi;
+	return mult;
+}
+
+/*
+ * Computes an integer prior weight [80..1000] for a single opponent slot action
+ * from its preScore margin, threat state, format, and observed Protect history.
+ */
+static uint32_t SearchComputeOppSlotWeight(
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st,
+	uint8_t oppFlank,
+	int32_t bestPreScore,
+	const struct PoketopiaSimSlotAction* sa,
+	int32_t preScore,
+	const struct PoketopiaAiOppBehaviorHistory* oppHist) {
+	if (!st || !sa || sa->actionType == POKE_SIM_ACT_NONE) {
+		return 100u;
+	}
+	int32_t delta = bestPreScore - preScore;
+	if (delta < 0) delta = 0;
+	/* Keep non-Protect preScore weighting mild [180..260] so coarse static preScore never drowns out switches/setup. */
+	int32_t base = 260 - (delta / 8);
+	if (base < 180) base = 180;
+	if (base > 260) base = 260;
+	uint32_t weight = (uint32_t) base;
+
+	const struct PoketopiaSimMon* om = SimGetActiveMon(st, 1u, oppFlank);
+	if (om && sa->actionType == POKE_SIM_ACT_MOVE && sa->moveSlot < POKE_AIB_MAX_MOVES) {
+		uint16_t mvId = om->moves[sa->moveSlot];
+		if (SimIsSingleProtectMove(bdb, st, mvId)) {
+			struct SearchLethalThreatInfo threat;
+			SearchEvalSlotLethalThreat(bdb, st, 1u, oppFlank, &threat);
+			bool isDoubles = (st->format == POKE_AI_FORMAT_DOUBLES);
+			if (om->protectStreak == 0u) {
+				bool highThreat = threat.fasterLethal || threat.doubleThreat;
+				uint32_t mult = SearchCalcOppProtectMult(st->format, oppHist, highThreat, false);
+				weight = (weight * mult) / 1000u;
+				if (isDoubles && highThreat && SimGetActiveMon(st, 1u, (uint8_t) (oppFlank ^ 1u)) != NULL) {
+					/* Doubles partner present: protecting the pinned flank while partner acts is a standard line. */
+					weight = (weight * 115u) / 100u;
+				} else if (!isDoubles) {
+					/* Singles stall bonus (Leftovers / Poison Heal / Toxic / Burn / Wish / timer). */
+					uint8_t justMask = SearchGetDoubleProtectJustification(bdb, st, 1u, oppFlank);
+					if ((justMask & 0x02u) != 0u) {
+						weight = (weight * 120u) / 100u;
+					}
+				}
+			} else if (om->protectStreak == 1u) {
+				uint32_t mult = SearchCalcOppProtectMult(st->format, oppHist, threat.fasterLethal, true);
+				weight = (weight * mult) / 1000u;
+			} else {
+				weight = 80u;
+			}
+		}
+	}
+
+	if (weight < 80u) weight = 80u;
+	if (weight > 1000u) weight = 1000u;
+	return weight;
+}
+
+enum SearchChanceKind {
+	SEARCH_CHANCE_PROTECT_2X = 1, /* protectStreak == 1: 1/3 succ, 2/3 fail */
+	SEARCH_CHANCE_ACCURACY   = 2, /* 0 < effAcc < 100: effAcc hit, 100-effAcc miss */
+};
+
+struct SearchChanceEvent {
+	uint8_t kind;
+	uint8_t simSide;
+	uint8_t flank;
+	uint8_t targetSide;
+	uint8_t targetFlank;
+	uint8_t isSpread;
+	uint8_t canBypassProtect;
+	uint16_t succWeight;
+	uint16_t failWeight;
+	int32_t priorityScore;
+};
+
+/*
+ * Evaluates a single-turn transition with exact expected-value branching across
+ * bidirectional 2x Protect (both AI and opponent protectStreak == 1, 1/3 vs 2/3)
+ * and sub-100% accuracy moves (both AI and opponent, effAcc vs 100-effAcc).
+ *
+ * Unjustified AI 2x Protect is forced to fail so lucky RNG never induces spam.
+ * Called only at the root turn transition (rollouts stay single-sample), so
+ * expanding up to 2 highest-impact events (max 4 branches, pruned to 3 when a
+ * protected target absorbs a single-target attack) keeps worst-case search
+ * within milliseconds while eliminating root RNG variance on 2x Protect + miss.
+ */
+static int32_t SearchEvalTurnWithChanceEv(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiBattleWeights* w,
 	const struct PoketopiaSimState* ws,
@@ -11863,67 +12236,303 @@ static int32_t SearchEvalTurnWithProtectEv(
 	uint32_t rolloutSeed,
 	struct SearchClock* clk) {
 	uint8_t maxFlanks = (ws->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
-	bool has2xProtect = false;
-	bool hasJustified2x = false;
-	for (uint8_t f = 0u; f < maxFlanks; ++f) {
-		const struct PoketopiaSimSlotAction* sa = &ja->actions[0][f];
-		const struct PoketopiaSimMon* m = SimGetActiveMon(ws, 0u, f);
-		if (m && m->protectStreak == 1u && sa->actionType == POKE_SIM_ACT_MOVE
-				&& sa->moveSlot < POKE_AIB_MAX_MOVES
-				&& SimIsSingleProtectMove(bdb, ws, m->moves[sa->moveSlot])) {
-			has2xProtect = true;
-			if (SearchGetDoubleProtectJustification(bdb, ws, 0u, f) != 0u) {
-				hasJustified2x = true;
+	struct PoketopiaSimChanceOverride baseOv;
+	memset(&baseOv, 0, sizeof(baseOv));
+
+	struct SearchChanceEvent events[4];
+	uint8_t evCount = 0u;
+	const struct PoketopiaAiSimAbilityIds* saIds = bdb ? &bdb->simAbilities : NULL;
+
+	for (uint8_t s = 0u; s < 2u; ++s) {
+		for (uint8_t f = 0u; f < maxFlanks; ++f) {
+			const struct PoketopiaSimSlotAction* sa = &ja->actions[s][f];
+			const struct PoketopiaSimMon* m = SimGetActiveMon(ws, s, f);
+			if (!m || sa->actionType != POKE_SIM_ACT_MOVE || sa->moveSlot >= POKE_AIB_MAX_MOVES) {
+				continue;
 			}
+			uint16_t mvId = m->moves[sa->moveSlot];
+			if (mvId == 0u) {
+				continue;
+			}
+			const struct PoketopiaAiMoveMeta* mm = SimGetMoveMeta(bdb, ws, mvId);
+			if (!mm) {
+				continue;
+			}
+			bool isZ = (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_Z_MOVE);
+			bool isDmax = (sa->gimmickReq == POKE_AIB_ROM_GIMMICK_DYNAMAX)
+				|| (m->activeGimmick == POKE_AIB_ROM_GIMMICK_DYNAMAX && m->dynamaxTurns > 0u);
+
+			if (!isDmax && SimIsSingleProtectMove(bdb, ws, mvId)) {
+				if (m->protectStreak == 1u) {
+					if (s == 0u && SearchGetDoubleProtectJustification(bdb, ws, 0u, f) == 0u) {
+						/* Force failure on unjustified AI 2x Protect to suppress Protect spam. */
+						baseOv.protect2x[0][f] = -1;
+					} else if (evCount < 4u) {
+						struct SearchChanceEvent* e = &events[evCount++];
+						memset(e, 0, sizeof(*e));
+						e->kind = SEARCH_CHANCE_PROTECT_2X;
+						e->simSide = s;
+						e->flank = f;
+						e->succWeight = 1u;
+						e->failWeight = 2u;
+						e->priorityScore = 1000;
+					}
+				}
+				continue;
+			}
+
+			/* Accuracy branching applies to non-Z/non-Dmax attacks and accuracy-checked Sleep moves. */
+			if (isZ || isDmax) {
+				continue;
+			}
+			bool isAttack = (mm->category != POKE_AI_CAT_STATUS && mm->category != POKE_AI_CAT_NONE);
+			bool isAccStatus = (mvId == SIM_MOVE_HYPNOSIS || mvId == SIM_MOVE_SING);
+			if (!isAttack && !isAccStatus) {
+				continue;
+			}
+
+			bool isSpread = isDoubles && isAttack && (
+				mm->targetKind == POKE_AI_MTARGET_ALL_FOES
+				|| mm->targetKind == POKE_AI_MTARGET_FOES_AND_ALLY
+				|| (mm->flags & POKE_AI_MFLAG_SPREAD_ATK) != 0ULL
+				|| (mvId == SIM_MOVE_EXPANDING_FORCE && ws->terrain == POKE_SIM_TERRAIN_PSYCHIC
+					&& SimIsGrounded(bdb, ws, NULL, m)));
+			uint8_t ts = (sa->targetSide < 2u) ? sa->targetSide : (uint8_t) (s ^ 1u);
+			uint8_t tf = (sa->targetFlank < maxFlanks) ? sa->targetFlank : 0u;
+			if (!SimGetActiveMon(ws, ts, tf) && ts != s) {
+				for (uint8_t alt = 0u; alt < maxFlanks; ++alt) {
+					if (SimGetActiveMon(ws, (uint8_t) (s ^ 1u), alt)) {
+						ts = (uint8_t) (s ^ 1u);
+						tf = alt;
+						break;
+					}
+				}
+			}
+			const struct PoketopiaSimMon* def = SimGetActiveMon(ws, ts, tf);
+			if (!def) {
+				continue;
+			}
+			uint16_t effAcc = SimCalcAccuracyInternal(bdb, ws, s, f, ts, tf, mvId, false);
+			if (effAcc == 0u || effAcc >= 100u) {
+				continue;
+			}
+			if (evCount >= 4u) {
+				continue;
+			}
+
+			int32_t prio = (int32_t) (100u - effAcc);
+			bool bypassProt = false;
+			if (isAttack) {
+				struct PoketopiaSimDamageResult dr;
+				PoketopiaSimCalcDamage(bdb, ws, s, f, ts, tf, mvId, sa->gimmickReq, &dr);
+				if (dr.typeEffX4 == 0u) {
+					/* Skip accuracy branching for immune single targets. */
+					if (!isSpread) {
+						continue;
+					}
+				}
+				if (!isSpread && dr.maxDamage >= def->curHp) {
+					prio += 400;
+				} else if (!isSpread) {
+					prio += 150;
+				} else {
+					prio += 60;
+				}
+				bool hasUnseenOrDrill = bdb && (
+					SimMonHasAbilityFlag(bdb, ws, m, POKE_AI_AFLAG_UNSEEN_FIST, true)
+					|| (saIds && (SimMonHasAbility(bdb, ws, m, saIds->unseenFist, true)
+						|| SimMonHasAbility(bdb, ws, m, saIds->piercingDrill, true))));
+				if (hasUnseenOrDrill && ((mm->flags & POKE_AI_MFLAG_CONTACT) != 0ULL)) {
+					bypassProt = true;
+				}
+			} else {
+				prio += 90;
+			}
+
+			struct SearchChanceEvent* e = &events[evCount++];
+			memset(e, 0, sizeof(*e));
+			e->kind = SEARCH_CHANCE_ACCURACY;
+			e->simSide = s;
+			e->flank = f;
+			e->targetSide = ts;
+			e->targetFlank = tf;
+			e->isSpread = isSpread ? 1u : 0u;
+			e->canBypassProtect = bypassProt ? 1u : 0u;
+			e->succWeight = effAcc;
+			e->failWeight = (uint16_t) (100u - effAcc);
+			e->priorityScore = prio;
 		}
 	}
 
-	if (has2xProtect && hasJustified2x) {
-		struct PoketopiaSimState stSucc = *ws;
-		struct PoketopiaSimStepTrace trSucc;
-		memset(&trSucc, 0, sizeof(trSucc));
-		uint32_t rng1 = rngSeed;
-		PoketopiaSimStepTurnTraceInternal(bdb, &stSucc, ja, &rng1, &trSucc, 1);
-		int32_t leafSucc = (rolloutDepthRem == 0u)
-			? (clk->nodesEvaluated++, PoketopiaAiBattleEvalState(bdb, w, &stSucc, 0u))
-			: (isDoubles
-				? SearchRolloutDoubles(bdb, w, &stSucc, rolloutDepthRem, rolloutSeed, clk)
-				: SearchRolloutSingles(bdb, w, &stSucc, rolloutDepthRem, rolloutSeed, clk));
-		int32_t vSucc = SearchComputeTransitionShaping(bdb, w, ws, &stSucc, ja, &trSucc, 0u) + leafSucc;
+	/* Sort chance events descending by impact and cap branch count to protect the time budget. */
+	for (uint8_t a = 0u; a < evCount; ++a) {
+		for (uint8_t b = (uint8_t) (a + 1u); b < evCount; ++b) {
+			if (events[b].priorityScore > events[a].priorityScore) {
+				struct SearchChanceEvent tmp = events[a];
+				events[a] = events[b];
+				events[b] = tmp;
+			}
+		}
+	}
+	/* Cap branch count by budget: full 2-event exact branching at the root turn in normal play,
+	 * leaner branching under tight (< 50 ms) GA self-play budgets so deeper depths still finish cleanly. */
+	uint8_t maxEvents;
+	if (clk && clk->softBudgetMs > 0u && clk->softBudgetMs < 50u) {
+		maxEvents = (rolloutDepthRem == 0u) ? 1u : 0u;
+	} else {
+		maxEvents = 2u;
+	}
+	uint8_t useCount = (evCount < maxEvents) ? evCount : maxEvents;
 
-		struct PoketopiaSimState stFail = *ws;
-		struct PoketopiaSimStepTrace trFail;
-		memset(&trFail, 0, sizeof(trFail));
-		uint32_t rng2 = rngSeed;
-		PoketopiaSimStepTurnTraceInternal(bdb, &stFail, ja, &rng2, &trFail, -1);
-		int32_t leafFail = (rolloutDepthRem == 0u)
-			? (clk->nodesEvaluated++, PoketopiaAiBattleEvalState(bdb, w, &stFail, 0u))
+	if (useCount == 0u) {
+		struct PoketopiaSimState nextSt = *ws;
+		struct PoketopiaSimStepTrace trace;
+		memset(&trace, 0, sizeof(trace));
+		uint32_t rng = rngSeed;
+		PoketopiaSimStepTurnTraceInternal(bdb, &nextSt, ja, &rng, &trace, &baseOv);
+		int32_t leaf = (rolloutDepthRem == 0u)
+			? (clk->nodesEvaluated++, PoketopiaAiBattleEvalState(bdb, w, &nextSt, 0u))
 			: (isDoubles
-				? SearchRolloutDoubles(bdb, w, &stFail, rolloutDepthRem, rolloutSeed + 7u, clk)
-				: SearchRolloutSingles(bdb, w, &stFail, rolloutDepthRem, rolloutSeed + 7u, clk));
-		int32_t vFail = SearchComputeTransitionShaping(bdb, w, ws, &stFail, ja, &trFail, 0u) + leafFail;
-
-		return (vSucc + 2 * vFail) / 3;
+				? SearchRolloutDoubles(bdb, w, &nextSt, rolloutDepthRem, rolloutSeed, clk)
+				: SearchRolloutSingles(bdb, w, &nextSt, rolloutDepthRem, rolloutSeed, clk));
+		return SearchComputeTransitionShaping(bdb, w, ws, &nextSt, ja, &trace, 0u) + leaf;
 	}
 
-	struct PoketopiaSimState nextSt = *ws;
-	struct PoketopiaSimStepTrace trace;
-	memset(&trace, 0, sizeof(trace));
-	uint32_t rng = rngSeed;
-	int8_t forced = has2xProtect ? -1 : 0;
-	PoketopiaSimStepTurnTraceInternal(bdb, &nextSt, ja, &rng, &trace, forced);
-	int32_t leaf = (rolloutDepthRem == 0u)
-		? (clk->nodesEvaluated++, PoketopiaAiBattleEvalState(bdb, w, &nextSt, 0u))
-		: (isDoubles
-			? SearchRolloutDoubles(bdb, w, &nextSt, rolloutDepthRem, rolloutSeed, clk)
-			: SearchRolloutSingles(bdb, w, &nextSt, rolloutDepthRem, rolloutSeed, clk));
-	return SearchComputeTransitionShaping(bdb, w, ws, &nextSt, ja, &trace, 0u) + leaf;
+	/* Check if event 0 (2x Protect success) completely blocks event 1 (non-bypassing single attack into it). */
+	bool collapseBlockedHit = (useCount == 2u
+		&& events[0].kind == SEARCH_CHANCE_PROTECT_2X
+		&& events[1].kind == SEARCH_CHANCE_ACCURACY
+		&& events[1].isSpread == 0u
+		&& events[1].canBypassProtect == 0u
+		&& events[1].targetSide == events[0].simSide
+		&& events[1].targetFlank == events[0].flank);
+
+	uint8_t totalBranches = (uint8_t) (1u << useCount);
+	int64_t weightedValSum = 0;
+	int64_t totalWeight = 0;
+
+	for (uint8_t mask = 0u; mask < totalBranches; ++mask) {
+		if (SearchShouldAbort(clk)) {
+			break;
+		}
+		bool ev0Succ = (mask & 1u) != 0u;
+		bool ev1Succ = (mask & 2u) != 0u;
+		/* When event 0 Protect succeeds, ev1 hit/miss yields an identical blocked board: evaluate once. */
+		if (collapseBlockedHit && ev0Succ && !ev1Succ) {
+			continue;
+		}
+
+		struct PoketopiaSimChanceOverride ov = baseOv;
+		int64_t bWeight = 1;
+		for (uint8_t k = 0u; k < useCount; ++k) {
+			bool succ = ((mask >> k) & 1u) != 0u;
+			const struct SearchChanceEvent* e = &events[k];
+			if (collapseBlockedHit && ev0Succ && k == 1u) {
+				bWeight *= (int64_t) (e->succWeight + e->failWeight);
+				continue;
+			}
+			bWeight *= (int64_t) (succ ? e->succWeight : e->failWeight);
+			if (e->kind == SEARCH_CHANCE_PROTECT_2X) {
+				ov.protect2x[e->simSide][e->flank] = succ ? 1 : -1;
+			} else {
+				ov.moveHit[e->simSide][e->flank] = succ ? 1 : -1;
+			}
+		}
+
+		struct PoketopiaSimState nextSt = *ws;
+		struct PoketopiaSimStepTrace trace;
+		memset(&trace, 0, sizeof(trace));
+		uint32_t rng = rngSeed;
+		PoketopiaSimStepTurnTraceInternal(bdb, &nextSt, ja, &rng, &trace, &ov);
+		int32_t leaf = (rolloutDepthRem == 0u)
+			? (clk->nodesEvaluated++, PoketopiaAiBattleEvalState(bdb, w, &nextSt, 0u))
+			: (isDoubles
+				? SearchRolloutDoubles(bdb, w, &nextSt, rolloutDepthRem, rolloutSeed + (uint32_t) (mask * 7u), clk)
+				: SearchRolloutSingles(bdb, w, &nextSt, rolloutDepthRem, rolloutSeed + (uint32_t) (mask * 7u), clk));
+		int32_t val = SearchComputeTransitionShaping(bdb, w, ws, &nextSt, ja, &trace, 0u) + leaf;
+		weightedValSum += val * bWeight;
+		totalWeight += bWeight;
+	}
+
+	if (totalWeight <= 0) {
+		return PoketopiaAiBattleEvalState(bdb, w, ws, 0u);
+	}
+	return (int32_t) (weightedValSum / totalWeight);
+}
+
+/*
+ * Selects among closely tied top-K candidates using integer quadratic weights
+ * so the AI mixes lines only in genuine coin-flip/read bands without ever
+ * picking clearly inferior moves, delaying a guaranteed win, or mixing into
+ * a consecutive-switch loop. Deterministic for a fixed searchSeed.
+ */
+static uint8_t SearchSelectMixedCandidate(
+	const struct SearchPairAction* sortedCands,
+	uint8_t candCount,
+	uint8_t format,
+	uint8_t effPolicy,
+	uint8_t policyFlags,
+	uint8_t selfConsecSwitches,
+	uint32_t seedBase,
+	uint16_t turnNumber) {
+	if (!sortedCands || candCount < 2u) {
+		return 0u;
+	}
+	if (effPolicy == POKE_AIB_POLICY_OPENING
+			|| (policyFlags & POKE_AIB_POLICY_FLAG_DETERMINISTIC_SELECT) != 0u) {
+		return 0u;
+	}
+	/* Do not randomize when the top line is already a forced/decisive win (e.g. turn-1 KO vs delayed Protect). */
+	if (sortedCands[0].score >= 8000) {
+		return 0u;
+	}
+	int32_t gapMax = (format == POKE_AI_FORMAT_DOUBLES)
+		? SEARCH_MIXED_GAP_MAX_DOUBLES : SEARCH_MIXED_GAP_MAX_SINGLES;
+	int32_t pad = (format == POKE_AI_FORMAT_DOUBLES)
+		? SEARCH_MIXED_PAD_DOUBLES : SEARCH_MIXED_PAD_SINGLES;
+	uint8_t limit = (candCount < SEARCH_MIXED_TOP_K) ? candCount : SEARCH_MIXED_TOP_K;
+	uint32_t weights[SEARCH_MIXED_TOP_K] = { 0u, 0u, 0u };
+	uint32_t totalW = 0u;
+	uint8_t eligible = 0u;
+	for (uint8_t k = 0u; k < limit; ++k) {
+		int32_t gap = sortedCands[0].score - sortedCands[k].score;
+		if (gap < 0 || gap > gapMax) {
+			break;
+		}
+		if (k > 0u && selfConsecSwitches >= 1u
+				&& (sortedCands[k].slot[0].actionType == POKE_SIM_ACT_SWITCH
+					|| (format == POKE_AI_FORMAT_DOUBLES && sortedCands[k].slot[1].actionType == POKE_SIM_ACT_SWITCH))) {
+			continue;
+		}
+		uint32_t d = (uint32_t) (gapMax + pad - gap);
+		weights[k] = d * d;
+		totalW += weights[k];
+		eligible++;
+	}
+	if (eligible < 2u || totalW == 0u) {
+		return 0u;
+	}
+	uint32_t rng = seedBase ^ ((uint32_t) turnNumber * 0x9E3779B1u) ^ 0x51F3A1D7u;
+	if (rng == 0u) rng = 0x51F3A1D7u;
+	uint32_t roll = NextXorshift32(&rng) % totalW;
+	uint32_t acc = 0u;
+	for (uint8_t k = 0u; k < limit; ++k) {
+		if (weights[k] == 0u) {
+			continue;
+		}
+		acc += weights[k];
+		if (roll < acc) {
+			return k;
+		}
+	}
+	return 0u;
 }
 
 static bool SearchSinglesExpectiminimax(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiBattleWeights* w,
 	const struct PoketopiaAiBattleThinkReq* req,
+	const struct PoketopiaAiOppBehaviorHistory* oppHist,
 	const struct SearchPimcWorld worlds[SEARCH_MAX_PIMC_WORLDS],
 	uint8_t worldCount,
 	uint8_t actingSide,
@@ -11978,9 +12587,10 @@ static bool SearchSinglesExpectiminimax(
 			const struct PoketopiaSimState* ws = &worlds[wk].st;
 			struct SearchScoredSlotAction oppBuf[SEARCH_MAX_SLOT_ACTIONS];
 			uint8_t oppCount = GenerateLegalSlotActions(bdb, w, ws, 1u, 0u, false, oppBuf, d1OppLimit);
-			int64_t sum = 0;
+			int32_t oppTopPre = (oppCount > 0u) ? oppBuf[0].preScore : 0;
+			int64_t weightedSum = 0;
+			int64_t weightTotal = 0;
 			int32_t minVal = INT32_MAX;
-			uint8_t doneOpp = 0u;
 			for (uint8_t j = 0; j < oppCount; ++j) {
 				if (SearchShouldAbort(clk)) {
 					depth1Complete = false;
@@ -11991,13 +12601,15 @@ static bool SearchSinglesExpectiminimax(
 				ja.actions[0][0] = cands[i].slot[0];
 				ja.actions[1][0] = oppBuf[j].act;
 				uint32_t rng = seedBase ^ (uint32_t) (wk * 97u);
-				int32_t val = SearchEvalTurnWithProtectEv(bdb, w, ws, &ja, rng, 0u, false, seedBase, clk);
-				sum += val;
+				int32_t val = SearchEvalTurnWithChanceEv(bdb, w, ws, &ja, rng, 0u, false, seedBase, clk);
+				uint32_t ow = SearchComputeOppSlotWeight(
+					bdb, ws, 0u, oppTopPre, &oppBuf[j].act, oppBuf[j].preScore, oppHist);
+				weightedSum += (int64_t) val * (int64_t) ow;
+				weightTotal += (int64_t) ow;
 				if (val < minVal) minVal = val;
-				doneOpp++;
 			}
-			if (doneOpp > 0u) {
-				int32_t avg = (int32_t) (sum / doneOpp);
+			if (weightTotal > 0) {
+				int32_t avg = (int32_t) (weightedSum / weightTotal);
 				int32_t blend = (SEARCH_EV_WEIGHT_PCT * avg + SEARCH_MIN_WEIGHT_PCT * minVal) / 100;
 				worldSum += (int64_t) blend * (int64_t) worlds[wk].weightPermille;
 				worldWeightSum += worlds[wk].weightPermille;
@@ -12046,9 +12658,10 @@ static bool SearchSinglesExpectiminimax(
 				const struct PoketopiaSimState* ws = &worlds[wk].st;
 				struct SearchScoredSlotAction oppBuf[SEARCH_MAX_SLOT_ACTIONS];
 				uint8_t oppCount = GenerateLegalSlotActions(bdb, w, ws, 1u, 0u, false, oppBuf, (depth == 2u) ? 3u : 2u);
-				int64_t sum = 0;
+				int32_t oppTopPre = (oppCount > 0u) ? oppBuf[0].preScore : 0;
+				int64_t weightedSum = 0;
+				int64_t weightTotal = 0;
 				int32_t minVal = INT32_MAX;
-				uint8_t doneOpp = 0u;
 				for (uint8_t j = 0; j < oppCount; ++j) {
 					if (SearchShouldAbort(clk)) {
 						depthComplete = false;
@@ -12059,15 +12672,17 @@ static bool SearchSinglesExpectiminimax(
 					ja.actions[0][0] = nextBeam[i].slot[0];
 					ja.actions[1][0] = oppBuf[j].act;
 					uint32_t rng = seedBase ^ (uint32_t) (wk * 97u);
-					int32_t val = SearchEvalTurnWithProtectEv(
+					int32_t val = SearchEvalTurnWithChanceEv(
 						bdb, w, ws, &ja, rng, (uint8_t) (depth - 1u), false, seedBase + j, clk);
-					sum += val;
+					uint32_t ow = SearchComputeOppSlotWeight(
+						bdb, ws, 0u, oppTopPre, &oppBuf[j].act, oppBuf[j].preScore, oppHist);
+					weightedSum += (int64_t) val * (int64_t) ow;
+					weightTotal += (int64_t) ow;
 					if (val < minVal) minVal = val;
-					doneOpp++;
 				}
 				if (!depthComplete) break;
-				if (doneOpp > 0u) {
-					int32_t avg = (int32_t) (sum / doneOpp);
+				if (weightTotal > 0) {
+					int32_t avg = (int32_t) (weightedSum / weightTotal);
 					int32_t blend = (SEARCH_EV_WEIGHT_PCT * avg + SEARCH_MIN_WEIGHT_PCT * minVal) / 100;
 					worldSum += (int64_t) blend * (int64_t) worlds[wk].weightPermille;
 					worldWeightSum += worlds[wk].weightPermille;
@@ -12091,7 +12706,7 @@ static bool SearchSinglesExpectiminimax(
 		}
 	}
 
-	/* OPENING policy mild deterministic softness: pick close 2nd-best legal move on ~40% of turns (never a blunder). */
+	/* OPENING policy mild deterministic softness; STANDARD/OPTIMAL apply tie-band mixed strategy only. */
 	if (effPolicy == POKE_AIB_POLICY_OPENING && completedDepth >= 1u && aiCount >= 2u) {
 		int32_t gap = cands[0].score - cands[1].score;
 		if (gap <= 450 && cands[1].slot[0].actionType == POKE_SIM_ACT_MOVE
@@ -12099,6 +12714,14 @@ static bool SearchSinglesExpectiminimax(
 				&& ((seedBase ^ (uint32_t) req->turnNumber) % 5u) < 2u) {
 			bestIdxCommitted = 1u;
 			bestScoreCommitted = cands[1].score;
+		}
+	} else if (completedDepth >= 1u && aiCount >= 2u) {
+		uint8_t mixIdx = SearchSelectMixedCandidate(
+			cands, aiCount, POKE_AI_FORMAT_SINGLES, effPolicy, req->policyFlags,
+			root->consecutiveSwitches[0], seedBase, req->turnNumber);
+		if (mixIdx < aiCount) {
+			bestIdxCommitted = mixIdx;
+			bestScoreCommitted = cands[mixIdx].score;
 		}
 	}
 
@@ -12118,6 +12741,7 @@ static bool SearchDoublesExpectiminimax(
 	const struct PoketopiaAiBattleDatabase* bdb,
 	const struct PoketopiaAiBattleWeights* w,
 	const struct PoketopiaAiBattleThinkReq* req,
+	const struct PoketopiaAiOppBehaviorHistory* oppHist,
 	const struct SearchPimcWorld worlds[SEARCH_MAX_PIMC_WORLDS],
 	uint8_t worldCount,
 	uint8_t actingSide,
@@ -12178,9 +12802,11 @@ static bool SearchDoublesExpectiminimax(
 	bool depth1Complete = true;
 	uint32_t seedBase = req->searchSeed ? req->searchSeed : (uint32_t) (req->turnNumber * 2654435761u + 37u);
 
-	/* Pre-build top opponent joint responses per world once to avoid redundant sorting. */
+	/* Pre-build top opponent joint responses sorted by state/history-weighted priors per world. */
 	struct SearchPairAction oppJoints[SEARCH_MAX_PIMC_WORLDS][SEARCH_MAX_OPP_JOINT];
+	uint32_t oppJointWeights[SEARCH_MAX_PIMC_WORLDS][SEARCH_MAX_OPP_JOINT];
 	uint8_t oppJointCount[SEARCH_MAX_PIMC_WORLDS];
+	memset(oppJointWeights, 0, sizeof(oppJointWeights));
 	memset(oppJointCount, 0, sizeof(oppJointCount));
 	for (uint8_t wk = 0; wk < worldCount; ++wk) {
 		if (SearchShouldAbort(clk)) {
@@ -12192,21 +12818,78 @@ static bool SearchDoublesExpectiminimax(
 		struct SearchScoredSlotAction op1[SEARCH_MAX_SLOT_ACTIONS];
 		uint8_t nOp0 = GenerateLegalSlotActions(bdb, w, ws, 1u, 0u, false, op0, 3u);
 		uint8_t nOp1 = GenerateLegalSlotActions(bdb, w, ws, 1u, 1u, false, op1, 3u);
+		int32_t topPre0 = (nOp0 > 0u) ? op0[0].preScore : 0;
+		int32_t topPre1 = (nOp1 > 0u) ? op1[0].preScore : 0;
+		uint32_t wOp0[4] = { 100u, 100u, 100u, 100u };
+		uint32_t wOp1[4] = { 100u, 100u, 100u, 100u };
+		bool protOp0[4] = { false, false, false, false };
+		bool protOp1[4] = { false, false, false, false };
+		const struct PoketopiaSimMon* om0 = SimGetActiveMon(ws, 1u, 0u);
+		const struct PoketopiaSimMon* om1 = SimGetActiveMon(ws, 1u, 1u);
+		for (uint8_t j0 = 0u; j0 < nOp0 && j0 < 4u; ++j0) {
+			wOp0[j0] = SearchComputeOppSlotWeight(bdb, ws, 0u, topPre0, &op0[j0].act, op0[j0].preScore, oppHist);
+			if (om0 && op0[j0].act.actionType == POKE_SIM_ACT_MOVE && op0[j0].act.moveSlot < POKE_AIB_MAX_MOVES) {
+				protOp0[j0] = SimIsSingleProtectMove(bdb, ws, om0->moves[op0[j0].act.moveSlot]);
+			}
+		}
+		for (uint8_t j1 = 0u; j1 < nOp1 && j1 < 4u; ++j1) {
+			wOp1[j1] = SearchComputeOppSlotWeight(bdb, ws, 1u, topPre1, &op1[j1].act, op1[j1].preScore, oppHist);
+			if (om1 && op1[j1].act.actionType == POKE_SIM_ACT_MOVE && op1[j1].act.moveSlot < POKE_AIB_MAX_MOVES) {
+				protOp1[j1] = SimIsSingleProtectMove(bdb, ws, om1->moves[op1[j1].act.moveSlot]);
+			}
+		}
+
 		struct SearchPairAction rawOpp[12];
+		uint32_t rawW[12];
+		uint8_t rawHasProt[12];
 		uint8_t rc = 0u;
 		for (uint8_t j0 = 0; j0 < nOp0 && rc < 12u; ++j0) {
 			for (uint8_t j1 = 0; j1 < nOp1 && rc < 12u; ++j1) {
 				if (!SearchPairLegal(&op0[j0].act, &op1[j1].act)) continue;
+				uint32_t pairW = (op1[j1].act.actionType == POKE_SIM_ACT_NONE)
+					? wOp0[j0]
+					: ((op0[j0].act.actionType == POKE_SIM_ACT_NONE) ? wOp1[j1] : ((wOp0[j0] * wOp1[j1]) / 100u));
+				if (pairW < 80u) pairW = 80u;
 				rawOpp[rc].slot[0] = op0[j0].act;
 				rawOpp[rc].slot[1] = op1[j1].act;
-				rawOpp[rc].score = op0[j0].preScore + op1[j1].preScore;
+				/* Sort primarily by state/history prior weight, breaking ties with static preScore sum. */
+				rawOpp[rc].score = (int32_t) (pairW * 64u) + ((op0[j0].preScore + op1[j1].preScore) / 4);
 				rawOpp[rc].reasonCode = 0u;
+				rawW[rc] = pairW;
+				rawHasProt[rc] = (protOp0[j0] || protOp1[j1]) ? 1u : 0u;
 				rc++;
 			}
 		}
-		qsort(rawOpp, rc, sizeof(rawOpp[0]), ComparePairActionDesc);
+		for (uint8_t a = 0u; a < rc; ++a) {
+			for (uint8_t b = (uint8_t) (a + 1u); b < rc; ++b) {
+				if (rawOpp[b].score > rawOpp[a].score) {
+					struct SearchPairAction tp = rawOpp[a]; rawOpp[a] = rawOpp[b]; rawOpp[b] = tp;
+					uint32_t tw = rawW[a]; rawW[a] = rawW[b]; rawW[b] = tw;
+					uint8_t th = rawHasProt[a]; rawHasProt[a] = rawHasProt[b]; rawHasProt[b] = th;
+				}
+			}
+		}
 		uint8_t keep = (rc < oppJointKeep) ? rc : oppJointKeep;
-		memcpy(oppJoints[wk], rawOpp, keep * sizeof(rawOpp[0]));
+		/* Guarantee Depth 2/3 top-3 opponent responses retain both Protect and non-Protect lines when available. */
+		if (keep >= 3u) {
+			bool top3HasProt = (rawHasProt[0] || rawHasProt[1] || rawHasProt[2]);
+			bool top3HasNonProt = (!rawHasProt[0] || !rawHasProt[1] || !rawHasProt[2]);
+			if (!top3HasProt || !top3HasNonProt) {
+				uint8_t want = top3HasProt ? 0u : 1u;
+				for (uint8_t j = 3u; j < keep; ++j) {
+					if (rawHasProt[j] == want) {
+						struct SearchPairAction tp = rawOpp[2]; rawOpp[2] = rawOpp[j]; rawOpp[j] = tp;
+						uint32_t tw = rawW[2]; rawW[2] = rawW[j]; rawW[j] = tw;
+						uint8_t th = rawHasProt[2]; rawHasProt[2] = rawHasProt[j]; rawHasProt[j] = th;
+						break;
+					}
+				}
+			}
+		}
+		for (uint8_t j = 0u; j < keep; ++j) {
+			oppJoints[wk][j] = rawOpp[j];
+			oppJointWeights[wk][j] = rawW[j];
+		}
 		oppJointCount[wk] = keep;
 	}
 
@@ -12224,9 +12907,9 @@ static bool SearchDoublesExpectiminimax(
 				break;
 			}
 			const struct PoketopiaSimState* ws = &worlds[wk].st;
-			int64_t sum = 0;
+			int64_t weightedSum = 0;
+			int64_t weightTotal = 0;
 			int32_t minVal = INT32_MAX;
-			uint8_t doneOp = 0u;
 			for (uint8_t j = 0; j < oppJointCount[wk]; ++j) {
 				if (SearchShouldAbort(clk)) {
 					depth1Complete = false;
@@ -12239,13 +12922,14 @@ static bool SearchDoublesExpectiminimax(
 				ja.actions[1][0] = oppJoints[wk][j].slot[0];
 				ja.actions[1][1] = oppJoints[wk][j].slot[1];
 				uint32_t rng = seedBase ^ (uint32_t) (wk * 97u);
-				int32_t val = SearchEvalTurnWithProtectEv(bdb, w, ws, &ja, rng, 0u, true, seedBase, clk);
-				sum += val;
+				int32_t val = SearchEvalTurnWithChanceEv(bdb, w, ws, &ja, rng, 0u, true, seedBase, clk);
+				uint32_t ow = oppJointWeights[wk][j] ? oppJointWeights[wk][j] : 100u;
+				weightedSum += (int64_t) val * (int64_t) ow;
+				weightTotal += (int64_t) ow;
 				if (val < minVal) minVal = val;
-				doneOp++;
 			}
-			if (doneOp > 0u) {
-				int32_t avg = (int32_t) (sum / doneOp);
+			if (weightTotal > 0) {
+				int32_t avg = (int32_t) (weightedSum / weightTotal);
 				int32_t blend = (SEARCH_EV_WEIGHT_PCT * avg + SEARCH_MIN_WEIGHT_PCT * minVal) / 100;
 				worldSum += (int64_t) blend * (int64_t) worlds[wk].weightPermille;
 				worldWeightSum += worlds[wk].weightPermille;
@@ -12290,9 +12974,9 @@ static bool SearchDoublesExpectiminimax(
 				}
 				const struct PoketopiaSimState* ws = &worlds[wk].st;
 				uint8_t maxOp = (oppJointCount[wk] < 3u) ? oppJointCount[wk] : 3u;
-				int64_t sum = 0;
+				int64_t weightedSum = 0;
+				int64_t weightTotal = 0;
 				int32_t minVal = INT32_MAX;
-				uint8_t doneOp = 0u;
 				for (uint8_t j = 0; j < maxOp; ++j) {
 					if (SearchShouldAbort(clk)) {
 						depthComplete = false;
@@ -12305,15 +12989,16 @@ static bool SearchDoublesExpectiminimax(
 					ja.actions[1][0] = oppJoints[wk][j].slot[0];
 					ja.actions[1][1] = oppJoints[wk][j].slot[1];
 					uint32_t rng = seedBase ^ (uint32_t) (wk * 97u);
-					int32_t val = SearchEvalTurnWithProtectEv(
+					int32_t val = SearchEvalTurnWithChanceEv(
 						bdb, w, ws, &ja, rng, (uint8_t) (depth - 1u), true, seedBase + j, clk);
-					sum += val;
+					uint32_t ow = oppJointWeights[wk][j] ? oppJointWeights[wk][j] : 100u;
+					weightedSum += (int64_t) val * (int64_t) ow;
+					weightTotal += (int64_t) ow;
 					if (val < minVal) minVal = val;
-					doneOp++;
 				}
 				if (!depthComplete) break;
-				if (doneOp > 0u) {
-					int32_t avg = (int32_t) (sum / doneOp);
+				if (weightTotal > 0) {
+					int32_t avg = (int32_t) (weightedSum / weightTotal);
 					int32_t blend = (SEARCH_EV_WEIGHT_PCT * avg + SEARCH_MIN_WEIGHT_PCT * minVal) / 100;
 					worldSum += (int64_t) blend * (int64_t) worlds[wk].weightPermille;
 					worldWeightSum += worlds[wk].weightPermille;
@@ -12345,6 +13030,14 @@ static bool SearchDoublesExpectiminimax(
 				&& ((seedBase ^ (uint32_t) req->turnNumber) % 5u) < 2u) {
 			chosenJointIdx = 1u;
 			bestScoreCommitted = joints[1].score;
+		}
+	} else if (completedDepth >= 1u && jointCount >= 2u) {
+		uint8_t mixIdx = SearchSelectMixedCandidate(
+			joints, jointCount, POKE_AI_FORMAT_DOUBLES, effPolicy, req->policyFlags,
+			root->consecutiveSwitches[0], seedBase, req->turnNumber);
+		if (mixIdx < jointCount) {
+			chosenJointIdx = mixIdx;
+			bestScoreCommitted = joints[mixIdx].score;
 		}
 	}
 
@@ -12392,6 +13085,7 @@ bool PoketopiaAiBattleDecide(
 	clk.startMs = SearchNowMs();
 	clk.softDeadlineMs = clk.startMs + depthLaunchMs;
 	clk.hardDeadlineMs = clk.startMs + hardMs;
+	clk.softBudgetMs = softMs;
 	clk.cancelRequested = req->cancelRequested;
 
 	struct PoketopiaAiBattleWeights fallbackW;
@@ -12405,10 +13099,13 @@ bool PoketopiaAiBattleDecide(
 
 	struct SearchPimcWorld worlds[SEARCH_MAX_PIMC_WORLDS];
 	uint8_t worldCount = SearchBuildPimcWorlds(bdb, sess, req, softMs, worlds);
+	const struct PoketopiaAiOppBehaviorHistory* oppHist = (sess
+		&& (req->policyFlags & POKE_AIB_POLICY_FLAG_DISABLE_HISTORY) == 0u)
+		? &sess->oppBehavior : NULL;
 	if (req->format == POKE_AI_FORMAT_DOUBLES) {
-		return SearchDoublesExpectiminimax(bdb, wt, req, worlds, worldCount, actingSide, &clk, out);
+		return SearchDoublesExpectiminimax(bdb, wt, req, oppHist, worlds, worldCount, actingSide, &clk, out);
 	}
-	return SearchSinglesExpectiminimax(bdb, wt, req, worlds, worldCount, actingSide, &clk, out);
+	return SearchSinglesExpectiminimax(bdb, wt, req, oppHist, worlds, worldCount, actingSide, &clk, out);
 }
 
 static uint16_t WireReadLE16(const uint8_t* p) {
@@ -12860,6 +13557,39 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 	return true;
 }
 
+void PoketopiaAiBattleSessionRecordTurnContext(
+	struct PoketopiaAiBattleSession* sess,
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st) {
+	if (!sess || !bdb || !st) {
+		return;
+	}
+	struct PoketopiaAiOppBehaviorHistory* h = &sess->oppBehavior;
+	h->pendingActiveSlot[0] = POKE_SIM_SLOT_NONE;
+	h->pendingActiveSlot[1] = POKE_SIM_SLOT_NONE;
+	h->pendingThreatMask = 0u;
+	h->pendingStreak1Mask = 0u;
+	h->pendingResolvedMask = 0u;
+
+	uint8_t maxFlanks = (st->format == POKE_AI_FORMAT_DOUBLES) ? POKE_SIM_MAX_FLANKS : 1u;
+	for (uint8_t f = 0u; f < maxFlanks; ++f) {
+		uint8_t slotIdx = st->activeIdx[1][f];
+		const struct PoketopiaSimMon* om = SimGetActiveMon(st, 1u, f);
+		if (!om || slotIdx >= POKE_AIB_MAX_PARTY) {
+			continue;
+		}
+		h->pendingActiveSlot[f] = slotIdx;
+		struct SearchLethalThreatInfo threat;
+		SearchEvalSlotLethalThreat(bdb, st, 1u, f, &threat);
+		if (threat.fasterLethal || threat.doubleThreat) {
+			h->pendingThreatMask |= (uint8_t) (1u << f);
+		}
+		if (om->protectStreak == 1u) {
+			h->pendingStreak1Mask |= (uint8_t) (1u << f);
+		}
+	}
+}
+
 void PoketopiaAiBattleSessionRecordThinkState(
 	struct PoketopiaAiBattleSession* sess,
 	const struct PoketopiaAiBattlePacket* thinkPkt) {
@@ -12868,8 +13598,19 @@ void PoketopiaAiBattleSessionRecordThinkState(
 	}
 	const uint8_t* tp = ((const uint8_t*) thinkPkt) + 0x010u;
 	uint16_t turnNumber = WireReadLE16(tp + 0x00u);
+	uint8_t promptType = tp[0x04u];
 	uint8_t activeMask = tp[0x05u];
 	uint8_t actingSide = sess->actingSide & 1u;
+
+	/* Refresh pre-turn opponent threat snapshot once per action turn before advancing lastThinkTurn. */
+	if (sess->db && sess->db->loaded && promptType == POKE_AIB_PROMPT_ACTION
+			&& !(sess->lastThinkValid && turnNumber == sess->lastThinkTurn)) {
+		struct PoketopiaAiBattleThinkReq ctxReq;
+		if (PoketopiaAiBattleBuildThinkReqFromPacket(sess->db, sess, thinkPkt, NULL, &ctxReq)) {
+			PoketopiaAiBattleSessionRecordTurnContext(sess, sess->db, &ctxReq.baseState);
+		}
+	}
+
 	uint8_t nextPrev[2][2] = {
 		{ POKE_SIM_SLOT_NONE, POKE_SIM_SLOT_NONE },
 		{ POKE_SIM_SLOT_NONE, POKE_SIM_SLOT_NONE }

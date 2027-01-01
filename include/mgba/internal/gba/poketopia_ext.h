@@ -2609,7 +2609,9 @@ static_assert(offsetof(struct PoketopiaPartyPickerPacket, statusUtf8) == 0x178, 
 #define POKE_AIB_POLICY_OPTIMAL          3u /* Full Expectiminimax+PIMC fair-play strength */
 
 /* Host-side policy flags forwarded in HPTL OP_INIT (0x042). */
-#define POKE_AIB_POLICY_FLAG_NONE        0u /* Strict non-peeking fair-play boundary */
+#define POKE_AIB_POLICY_FLAG_NONE                 0u        /* Strict non-peeking fair-play boundary (tactical EV/history/mixed enabled) */
+#define POKE_AIB_POLICY_FLAG_DETERMINISTIC_SELECT (1u << 0) /* Force argmax selection (disable mixed tie-band sampling) */
+#define POKE_AIB_POLICY_FLAG_DISABLE_HISTORY      (1u << 1) /* Ignore per-battle opponent Protect/switch behavior history */
 
 /* Per-mon self sync flags forwarded in struct PoketopiaAiBattleSelfMon.monFlags (0x2B). */
 #define POKE_AIB_SELF_FLAG_GMAX_FACTOR   (1u << 0)
