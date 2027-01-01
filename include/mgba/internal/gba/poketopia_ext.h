@@ -94,6 +94,12 @@ struct PoketopiaAiBattleWorker;
 #define POKE_DIAG_EVENT_PARTY_PICKER_REJECTED      6u
 #define POKE_DIAG_EVENT_COLOSSEUM_PREVIEW_INIT_FAIL 7u
 #define POKE_DIAG_EVENT_SAVE_STATE                 8u
+#define POKE_DIAG_EVENT_BATTLE_CONFUSION_ROLL      9u
+#define POKE_DIAG_EVENT_BATTLE_CONFUSION_SET       10u
+#define POKE_DIAG_EVENT_BATTLE_PARALYSIS_ROLL      11u
+#define POKE_DIAG_EVENT_BATTLE_FREEZE_ROLL         12u
+#define POKE_DIAG_EVENT_BATTLE_SLEEP_SET           13u
+#define POKE_DIAG_EVENT_BATTLE_START_RULES         14u
 
 /* Detail payloads for POKE_DIAG_EVENT_SAVE_STATE (top-right Report icon indicator). */
 #define POKE_SAVE_IND_MANUAL_WRITING 0u
@@ -2997,6 +3003,14 @@ struct GBAPoketopiaExt {
 	uint32_t lastLoggedPickerStatusHash;
 	uint8_t lastLoggedColosseumSig[11];
 	uint32_t lastLoggedColosseumStatusHash;
+	/* Optional dedicated battle JSONL logger state (activated by POKE_BATTLE_LOG_PATH). */
+	void* battleLogFile;
+	bool battleLogChecked;
+	bool battleLogHeaderWritten;
+	bool battleLogInBattle;
+	uint32_t battleLogId;
+	uint16_t battleLogTurn;
+	uint32_t battleLogEventCount;
 };
 
 static inline bool GBAPoketopiaIsExtAddr(uint32_t address) {
