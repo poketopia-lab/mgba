@@ -1116,6 +1116,24 @@ static void MatchSimAbilitySymbol(struct PoketopiaAiSimAbilityIds* ids, const ch
 	else if (strcmp(sym, "ABILITY_TERA_SHIFT") == 0) ids->teraShift = id;
 	else if (strcmp(sym, "ABILITY_UNBURDEN") == 0) ids->unburden = id;
 	else if (strcmp(sym, "ABILITY_GLUTTONY") == 0) ids->gluttony = id;
+	else if (strcmp(sym, "ABILITY_MEGA_LAUNCHER") == 0) ids->megaLauncher = id;
+	else if (strcmp(sym, "ABILITY_PUNK_ROCK") == 0) ids->punkRock = id;
+	else if (strcmp(sym, "ABILITY_TINTED_LENS") == 0) ids->tintedLens = id;
+	else if (strcmp(sym, "ABILITY_RECKLESS") == 0) ids->reckless = id;
+	else if (strcmp(sym, "ABILITY_SNIPER") == 0) ids->sniper = id;
+	else if (strcmp(sym, "ABILITY_MERCILESS") == 0) ids->merciless = id;
+	else if (strcmp(sym, "ABILITY_PIXILATE") == 0) ids->pixilate = id;
+	else if (strcmp(sym, "ABILITY_GALVANIZE") == 0) ids->galvanize = id;
+	else if (strcmp(sym, "ABILITY_AERILATE") == 0) ids->aerilate = id;
+	else if (strcmp(sym, "ABILITY_REFRIGERATE") == 0) ids->refrigerate = id;
+	else if (strcmp(sym, "ABILITY_LIQUID_VOICE") == 0) ids->liquidVoice = id;
+	else if (strcmp(sym, "ABILITY_FLARE_BOOST") == 0) ids->flareBoost = id;
+	else if (strcmp(sym, "ABILITY_WATER_BUBBLE") == 0) ids->waterBubble = id;
+	else if (strcmp(sym, "ABILITY_STEELWORKER") == 0) ids->steelworker = id;
+	else if (strcmp(sym, "ABILITY_STEELY_SPIRIT") == 0) ids->steelySpirit = id;
+	else if (strcmp(sym, "ABILITY_TRANSISTOR") == 0) ids->transistor = id;
+	else if (strcmp(sym, "ABILITY_DRAGONS_MAW") == 0) ids->dragonsMaw = id;
+	else if (strcmp(sym, "ABILITY_ROCKY_PAYLOAD") == 0) ids->rockyPayload = id;
 }
 
 static bool LoadSimAbilitySymbols(struct PoketopiaAiBattleDatabase* bdb, const char* path) {
@@ -1516,10 +1534,18 @@ static uint8_t PopcountU8(uint8_t x) {
 	return count;
 }
 
-/* Returns true when candidate overlay strictly outranks current by (priority, popcount(reqModeMask)). */
+/*
+ * Returns true when candidate deterministic overlay (overlayPriority > 0) strictly
+ * outranks current by (priority, popcount(reqModeMask)).
+ * Weighted set variants sharing overlayPriority == 0 (e.g. vanilla base set + mode-gated
+ * variant set in the same pool slot) never supersede each other so both remain in belief.
+ */
 static bool NpcOverlayBeats(
 	const struct PoketopiaAiNpcSetEntry* cand,
 	const struct PoketopiaAiNpcSetEntry* cur) {
+	if (cand->overlayPriority == 0u) {
+		return false;
+	}
 	if (cand->overlayPriority != cur->overlayPriority) {
 		return cand->overlayPriority > cur->overlayPriority;
 	}
@@ -3631,6 +3657,42 @@ void PoketopiaAiBattleBuildDeterminizedSample(
 #define SIM_MOVE_STEEL_BEAM       724u
 #define SIM_MOVE_COACHING         739u
 #define SIM_MOVE_SNOWSCAPE        809u
+/* Pulse, complete slicing/biting, recoil/crash, and -ate-exempt moves (ROM constants/moves.h). */
+#define SIM_MOVE_CUT              15u
+#define SIM_MOVE_JUMP_KICK        26u
+#define SIM_MOVE_TAKE_DOWN        36u
+#define SIM_MOVE_SUBMISSION       66u
+#define SIM_MOVE_RAZOR_LEAF       75u
+#define SIM_MOVE_HIGH_JUMP_KICK   136u
+#define SIM_MOVE_HYPER_FANG       158u
+#define SIM_MOVE_SLASH            163u
+#define SIM_MOVE_FURY_CUTTER      210u
+#define SIM_MOVE_POISON_FANG      305u
+#define SIM_MOVE_WEATHER_BALL     311u
+#define SIM_MOVE_AIR_CUTTER       314u
+#define SIM_MOVE_AERIAL_ACE       332u
+#define SIM_MOVE_LEAF_BLADE       348u
+#define SIM_MOVE_WATER_PULSE      352u
+#define SIM_MOVE_NATURAL_GIFT     363u
+#define SIM_MOVE_AURA_SPHERE      396u
+#define SIM_MOVE_DARK_PULSE       399u
+#define SIM_MOVE_DRAGON_PULSE     406u
+#define SIM_MOVE_CROSS_POISON     440u
+#define SIM_MOVE_HEAL_PULSE       505u
+#define SIM_MOVE_HEAD_CHARGE      543u
+#define SIM_MOVE_TECHNO_BLAST     546u
+#define SIM_MOVE_SECRET_SWORD     548u
+#define SIM_MOVE_ORIGIN_PULSE     618u
+#define SIM_MOVE_REVELATION_DANCE 649u
+#define SIM_MOVE_MULTI_ATTACK     672u
+#define SIM_MOVE_JAW_LOCK         692u
+#define SIM_MOVE_BEHEMOTH_BLADE   709u
+#define SIM_MOVE_TERRAIN_PULSE    733u
+#define SIM_MOVE_STONE_AXE        758u
+#define SIM_MOVE_AXE_KICK         781u
+#define SIM_MOVE_PSYBLADE         827u
+#define SIM_MOVE_TACHYON_CUTTER   839u
+#define SIM_MOVE_SUPERCELL_SLAM   844u
 
 /* Specific ROM item IDs not uniquely identified by POKE_AI_IFLAG_* alone. */
 #define SIM_ITEM_FLAME_PLATE      250u
@@ -4129,20 +4191,49 @@ static bool SimIsUnknockableItem(
 	return false;
 }
 
+static bool SimIsPulseMove(uint16_t moveId) {
+	switch (moveId) {
+	case SIM_MOVE_WATER_PULSE:
+	case SIM_MOVE_AURA_SPHERE:
+	case SIM_MOVE_DARK_PULSE:
+	case SIM_MOVE_DRAGON_PULSE:
+	case SIM_MOVE_HEAL_PULSE:
+	case SIM_MOVE_ORIGIN_PULSE:
+	case SIM_MOVE_TERRAIN_PULSE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static bool SimIsSlicingMove(uint16_t moveId) {
 	switch (moveId) {
-	case SIM_MOVE_SACRED_SWORD:
-	case SIM_MOVE_RAZOR_SHELL:
-	case SIM_MOVE_AQUA_CUTTER:
-	case SIM_MOVE_CEASELESS_EDGE:
+	case SIM_MOVE_CUT:
+	case SIM_MOVE_RAZOR_LEAF:
+	case SIM_MOVE_SLASH:
+	case SIM_MOVE_FURY_CUTTER:
+	case SIM_MOVE_AIR_CUTTER:
+	case SIM_MOVE_AERIAL_ACE:
+	case SIM_MOVE_LEAF_BLADE:
 	case SIM_MOVE_NIGHT_SLASH:
-	case SIM_MOVE_PSYCHO_CUT:
 	case SIM_MOVE_AIR_SLASH:
 	case SIM_MOVE_X_SCISSOR:
-	case SIM_MOVE_BITTER_BLADE:
+	case SIM_MOVE_PSYCHO_CUT:
+	case SIM_MOVE_CROSS_POISON:
+	case SIM_MOVE_SACRED_SWORD:
+	case SIM_MOVE_RAZOR_SHELL:
+	case SIM_MOVE_SECRET_SWORD:
+	case SIM_MOVE_SOLAR_BLADE:
+	case SIM_MOVE_BEHEMOTH_BLADE:
+	case SIM_MOVE_STONE_AXE:
+	case SIM_MOVE_CEASELESS_EDGE:
 	case SIM_MOVE_POPULATION_BOMB:
 	case SIM_MOVE_KOWTOW_CLEAVE:
+	case SIM_MOVE_BITTER_BLADE:
+	case SIM_MOVE_AQUA_CUTTER:
+	case SIM_MOVE_PSYBLADE:
 	case SIM_MOVE_MIGHTY_CLEAVE:
+	case SIM_MOVE_TACHYON_CUTTER:
 		return true;
 	default:
 		return false;
@@ -4152,15 +4243,37 @@ static bool SimIsSlicingMove(uint16_t moveId) {
 static bool SimIsBitingMove(uint16_t moveId) {
 	switch (moveId) {
 	case SIM_MOVE_BITE:
+	case SIM_MOVE_HYPER_FANG:
 	case SIM_MOVE_CRUNCH:
+	case SIM_MOVE_POISON_FANG:
 	case SIM_MOVE_THUNDER_FANG:
 	case SIM_MOVE_ICE_FANG:
 	case SIM_MOVE_FIRE_FANG:
 	case SIM_MOVE_PSYCHIC_FANGS:
+	case SIM_MOVE_JAW_LOCK:
 	case SIM_MOVE_FISHIOUS_REND:
 		return true;
 	default:
 		return false;
+	}
+}
+
+static bool SimIsAteConvertibleNormalMove(uint16_t moveId) {
+	switch (moveId) {
+	case SIM_MOVE_HIDDEN_POWER:
+	case SIM_MOVE_WEATHER_BALL:
+	case SIM_MOVE_NATURAL_GIFT:
+	case SIM_MOVE_JUDGMENT:
+	case SIM_MOVE_TECHNO_BLAST:
+	case SIM_MOVE_REVELATION_DANCE:
+	case SIM_MOVE_MULTI_ATTACK:
+	case SIM_MOVE_TERRAIN_PULSE:
+	case SIM_MOVE_TERA_BLAST:
+	case SIM_MOVE_TERA_STARSTORM:
+	case SIM_MOVE_STRUGGLE:
+		return false;
+	default:
+		return true;
 	}
 }
 
@@ -4193,9 +4306,27 @@ static uint8_t SimGetMoveRecoilDiv(uint16_t moveId) {
 	case SIM_MOVE_WAVE_CRASH:
 		return 3u;
 	case SIM_MOVE_WILD_CHARGE:
+	case SIM_MOVE_TAKE_DOWN:
+	case SIM_MOVE_SUBMISSION:
+	case SIM_MOVE_HEAD_CHARGE:
 		return 4u;
 	default:
 		return 0u;
+	}
+}
+
+static bool SimIsRecklessBoostedMove(uint16_t moveId) {
+	if (SimGetMoveRecoilDiv(moveId) > 0u) {
+		return true;
+	}
+	switch (moveId) {
+	case SIM_MOVE_JUMP_KICK:
+	case SIM_MOVE_HIGH_JUMP_KICK:
+	case SIM_MOVE_AXE_KICK:
+	case SIM_MOVE_SUPERCELL_SLAM:
+		return true;
+	default:
+		return false;
 	}
 }
 
@@ -4514,6 +4645,8 @@ static bool SimIsMoldBreakable(const struct PoketopiaAiBattleDatabase* bdb, uint
 		|| abId == sa->thickFat
 		|| abId == sa->furCoat
 		|| abId == sa->iceScales
+		|| abId == sa->punkRock
+		|| abId == sa->waterBubble
 		|| abId == sa->waterAbsorb
 		|| abId == sa->drySkin
 		|| abId == sa->stormDrain
@@ -4959,7 +5092,8 @@ static bool SimIsImmuneToStatus1(
 	if ((statusBit & POKE_SIM_STATUS1_BURN) != 0u) {
 		if (SimMonHasType(def, SIM_T_FIRE)) return true;
 		if (sa && (SimDefHasAbility(bdb, st, atk, def, sa->waterVeil)
-				|| SimDefHasAbility(bdb, st, atk, def, sa->thermalExchange))) {
+				|| SimDefHasAbility(bdb, st, atk, def, sa->thermalExchange)
+				|| SimDefHasAbility(bdb, st, atk, def, sa->waterBubble))) {
 			return true;
 		}
 	}
@@ -5519,6 +5653,24 @@ static uint8_t SimCalcMoveType(
 	if (moveId == SIM_MOVE_JUDGMENT) {
 		uint8_t pt = SimGetPlateType(atk->item);
 		if (pt != SIM_T_NONE) return pt;
+	}
+	if (bdb && st && atk) {
+		const struct PoketopiaAiSimAbilityIds* sa = &bdb->simAbilities;
+		uint16_t atkSlots[2];
+		uint8_t atkAbCount = SimGetActiveAbilitySlots(bdb, st, atk, true, atkSlots);
+		bool isSound = mm && (mm->flags & POKE_AI_MFLAG_SOUND) != 0ULL;
+		for (uint8_t i = 0; i < atkAbCount; ++i) {
+			uint16_t abId = atkSlots[i];
+			if (mvType == SIM_T_NORMAL && SimIsAteConvertibleNormalMove(moveId)) {
+				if (SimIsAbility(abId, sa->pixilate)) return SIM_T_FAIRY;
+				if (SimIsAbility(abId, sa->galvanize)) return SIM_T_ELECTRIC;
+				if (SimIsAbility(abId, sa->aerilate)) return SIM_T_FLYING;
+				if (SimIsAbility(abId, sa->refrigerate)) return SIM_T_ICE;
+			}
+			if (isSound && SimIsAbility(abId, sa->liquidVoice)) {
+				return SIM_T_WATER;
+			}
+		}
 	}
 	return mvType;
 }
@@ -6417,6 +6569,8 @@ static void SimCalcDamageCore(
 	if (sa) {
 		bool isContact = !isZMove && !isDmax && (mm->flags & POKE_AI_MFLAG_CONTACT) != 0ULL
 			&& !SimMonHasItem(bdb, st, atk, SIM_ITEM_PUNCHING_GLOVE);
+		bool isSound = !isZMove && !isDmax && (mm->flags & POKE_AI_MFLAG_SOUND) != 0ULL;
+		bool rawIsAteNormal = !isZMove && !isDmax && (mm->type == SIM_T_NORMAL) && SimIsAteConvertibleNormalMove(moveId);
 		bool sfEligible = !isZMove && !isDmax && SimMoveHasSheerForceBoost(moveId, mm)
 			&& !((st->balanceModeMask & POKE_AI_BALANCE_MASK_CHAMPIONS) != 0u && moveId == SIM_MOVE_FREEZE_DRY);
 		for (uint8_t i = 0; i < atkAbCount; ++i) {
@@ -6429,15 +6583,27 @@ static void SimCalcDamageCore(
 				bpModQ12 = SimMulQ12(bpModQ12, 5325u); /* 1.3x */
 			} else if (sfEligible && SimIsAbility(abId, sa->sheerForce)) {
 				bpModQ12 = SimMulQ12(bpModQ12, 5325u); /* 1.3x */
-			} else if (SimIsPunchingMove(moveId) && SimIsAbility(abId, sa->ironFist)) {
+			} else if (!isZMove && !isDmax && SimIsPunchingMove(moveId) && SimIsAbility(abId, sa->ironFist)) {
 				bpModQ12 = SimMulQ12(bpModQ12, 4915u); /* 1.2x */
+			} else if (!isZMove && !isDmax && SimIsPulseMove(moveId) && SimIsAbility(abId, sa->megaLauncher)) {
+				bpModQ12 = SimMulQ12(bpModQ12, 6144u); /* 1.5x */
+			} else if (isSound && SimIsAbility(abId, sa->punkRock)) {
+				bpModQ12 = SimMulQ12(bpModQ12, 5325u); /* 1.3x */
+			} else if (!isZMove && !isDmax && SimIsRecklessBoostedMove(moveId) && SimIsAbility(abId, sa->reckless)) {
+				bpModQ12 = SimMulQ12(bpModQ12, 4915u); /* 1.2x */
+			} else if (rawIsAteNormal && (
+					(moveType == SIM_T_FAIRY && SimIsAbility(abId, sa->pixilate))
+					|| (moveType == SIM_T_ELECTRIC && SimIsAbility(abId, sa->galvanize))
+					|| (moveType == SIM_T_FLYING && SimIsAbility(abId, sa->aerilate))
+					|| (moveType == SIM_T_ICE && SimIsAbility(abId, sa->refrigerate)))) {
+				bpModQ12 = SimMulQ12(bpModQ12, 4915u); /* 1.2x Gen 7+ -ate boost */
 			} else if (effWeather == POKE_SIM_WEATHER_SAND
 					&& (moveType == SIM_T_ROCK || moveType == SIM_T_GROUND || moveType == SIM_T_STEEL)
 					&& SimIsAbility(abId, sa->sandForce)) {
 				bpModQ12 = SimMulQ12(bpModQ12, 5325u); /* 1.3x */
-			} else if (SimIsSlicingMove(moveId) && SimIsAbility(abId, sa->sharpness)) {
+			} else if (!isZMove && !isDmax && SimIsSlicingMove(moveId) && SimIsAbility(abId, sa->sharpness)) {
 				bpModQ12 = SimMulQ12(bpModQ12, 6144u); /* 1.5x */
-			} else if (SimIsBitingMove(moveId) && SimIsAbility(abId, sa->strongJaw)) {
+			} else if (!isZMove && !isDmax && SimIsBitingMove(moveId) && SimIsAbility(abId, sa->strongJaw)) {
 				bpModQ12 = SimMulQ12(bpModQ12, 6144u); /* 1.5x */
 			} else if (SimIsAbility(abId, sa->supremeOverlord)) {
 				uint8_t fallen = SimCountSideFainted(st, atkSide);
@@ -6558,7 +6724,9 @@ static void SimCalcDamageCore(
 
 	int8_t effPrio = SimCalcMovePriority(bdb, st, atk, moveId, isDmax);
 	uint16_t protScale = SimCalcProtectScale256(bdb, st, atk, def, moveId, mm, effPrio, isZMove, isDmax);
-	bool isCrit = !defBlocksCrit && (forceCrit || ((mm->flags & POKE_AI_MFLAG_ALWAYS_CRIT) != 0ULL) || critStage >= 3);
+	bool mercilessCrit = sa && SimMonHasAbility(bdb, st, atk, sa->merciless, true)
+		&& ((def->status1 & (POKE_SIM_STATUS1_POISON | POKE_SIM_STATUS1_TOXIC_POISON)) != 0u);
+	bool isCrit = !defBlocksCrit && (forceCrit || mercilessCrit || ((mm->flags & POKE_AI_MFLAG_ALWAYS_CRIT) != 0ULL) || critStage >= 3);
 
 	out->typeEffX4 = effX4;
 	out->protectScale256 = protScale;
@@ -6682,6 +6850,18 @@ static void SimCalcDamageCore(
 				/* Champions Mode buffs Toxic Boost to 2.0x (ROM src/battle_util.c:7496); vanilla 1.5x. */
 				atkModQ12 = SimMulQ12(atkModQ12,
 					(st->balanceModeMask & POKE_AI_BALANCE_MASK_CHAMPIONS) ? 8192u : 6144u);
+			} else if (!isPhys && ((atk->status1 & POKE_SIM_STATUS1_BURN) != 0u) && SimIsAbility(abId, sa->flareBoost)) {
+				atkModQ12 = SimMulQ12(atkModQ12, 6144u); /* 1.5x */
+			} else if (moveType == SIM_T_WATER && SimIsAbility(abId, sa->waterBubble)) {
+				atkModQ12 = SimMulQ12(atkModQ12, 8192u); /* 2.0x Water */
+			} else if (moveType == SIM_T_STEEL && (SimIsAbility(abId, sa->steelworker) || SimIsAbility(abId, sa->steelySpirit))) {
+				atkModQ12 = SimMulQ12(atkModQ12, 6144u); /* 1.5x Steel */
+			} else if (moveType == SIM_T_ELECTRIC && SimIsAbility(abId, sa->transistor)) {
+				atkModQ12 = SimMulQ12(atkModQ12, 5325u); /* 1.3x Electric (Gen 9) */
+			} else if (moveType == SIM_T_DRAGON && SimIsAbility(abId, sa->dragonsMaw)) {
+				atkModQ12 = SimMulQ12(atkModQ12, 6144u); /* 1.5x Dragon */
+			} else if (moveType == SIM_T_ROCK && SimIsAbility(abId, sa->rockyPayload)) {
+				atkModQ12 = SimMulQ12(atkModQ12, 6144u); /* 1.5x Rock */
 			} else if (isPhys && atk->slowStartTurns > 0u && SimIsAbility(abId, sa->slowStart)) {
 				atkModQ12 = SimMulQ12(atkModQ12, 2048u);
 			} else if (!isPhys && effWeather == POKE_SIM_WEATHER_SUN && !atkHasUmbrella
@@ -6750,6 +6930,8 @@ static void SimCalcDamageCore(
 			} else if (SimIsAbility(abId, sa->purifyingSalt) && moveType == SIM_T_GHOST) {
 				atkModQ12 = SimMulQ12(atkModQ12, 2048u); /* 0.5x vs Ghost */
 			} else if (SimIsAbility(abId, sa->heatproof) && moveType == SIM_T_FIRE) {
+				atkModQ12 = SimMulQ12(atkModQ12, 2048u); /* 0.5x vs Fire */
+			} else if (SimIsAbility(abId, sa->waterBubble) && moveType == SIM_T_FIRE) {
 				atkModQ12 = SimMulQ12(atkModQ12, 2048u); /* 0.5x vs Fire */
 			} else if (SimIsAbility(abId, sa->customTempestVeil) && moveType == SIM_T_FLYING) {
 				atkModQ12 = SimMulQ12(atkModQ12, 2048u); /* 0.5x vs Flying */
@@ -6890,6 +7072,13 @@ static void SimCalcDamageCore(
 				miscQ12 = SimMulQ12(miscQ12, 3072u); /* 0.75x SE */
 			}
 		}
+		if (effX4 > 0u && effX4 < 4u && SimMonHasAbility(bdb, st, atk, sa->tintedLens, true)) {
+			miscQ12 = SimMulQ12(miscQ12, 8192u); /* 2.0x not-very-effective */
+		}
+		if (!isZMove && !isDmax && (mm->flags & POKE_AI_MFLAG_SOUND) != 0ULL
+				&& !breaksMold && SimMonHasAbility(bdb, st, def, sa->punkRock, true)) {
+			miscQ12 = SimMulQ12(miscQ12, 2048u); /* 0.5x incoming Sound */
+		}
 		if ((moveType == SIM_T_DARK || moveType == SIM_T_GHOST)
 				&& !forceMoldBreak && SimDefHasAbility(bdb, st, atk, def, sa->customLunarGuard)) {
 			miscQ12 = SimMulQ12(miscQ12, 2662u); /* 0.65x */
@@ -6902,10 +7091,14 @@ static void SimCalcDamageCore(
 		}
 	}
 
+	bool hasSniper = sa && SimMonHasAbility(bdb, st, atk, sa->sniper, true);
+	uint32_t critMiscQ12 = hasSniper ? SimMulQ12(miscQ12, 6144u) : miscQ12;
+	uint32_t effMiscQ12 = isCrit ? critMiscQ12 : miscQ12;
+
 	if (sampleRollPct >= 85u && sampleRollPct <= 100u && outRolledDmg) {
 		uint16_t d = SimComputeRollDamage(
 			baseDmg, sampleRollPct, spreadQ12, weatherQ12, isCrit, stabQ12, effX4,
-			applyBurn, screenQ12, terrainQ12, miscQ12, protScale);
+			applyBurn, screenQ12, terrainQ12, effMiscQ12, protScale);
 		*outRolledDmg = d;
 		out->minDamage = d;
 		out->expectedDamage = d;
@@ -6921,14 +7114,14 @@ static void SimCalcDamageCore(
 	for (uint32_t r = 85u; r <= 100u; ++r) {
 		uint16_t d = SimComputeRollDamage(
 			baseDmg, r, spreadQ12, weatherQ12, isCrit, stabQ12, effX4,
-			applyBurn, screenQ12, terrainQ12, miscQ12, protScale);
+			applyBurn, screenQ12, terrainQ12, effMiscQ12, protScale);
 		if (d < minD) minD = d;
 		if (d > maxD) maxD = d;
 		sum += d;
 		if (blendCrit) {
 			critSum += SimComputeRollDamage(
 				baseDmg, r, spreadQ12, weatherQ12, true, stabQ12, effX4,
-				applyBurn, screenQ12, terrainQ12, miscQ12, protScale);
+				applyBurn, screenQ12, terrainQ12, critMiscQ12, protScale);
 		}
 	}
 	uint32_t expD = blendCrit ? 0u : (sum / 16u);

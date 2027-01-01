@@ -2495,6 +2495,80 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("14. Regulation-aware rule_bucket prior weighting", False, str(exc))
 
+    # 15. Mode-gated weighted set variants (priority=0) coexist with baseline sets in Layer 1 belief,
+    #     while explicit deterministic overlays (priority>=10) still supersede priority=0 rows.
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            syn_dir = Path(td)
+            for src_f in assets_dir.glob("*.tsv"):
+                if src_f.name not in ("ai_battle_npc_sets.tsv", "ai_battle_archetypes.tsv"):
+                    shutil.copy2(src_f, syn_dir / src_f.name)
+            mag = sp["SPECIES_MAGMORTAR"]
+            ab_fb = ab["ABILITY_FLAME_BODY"]
+            ab_ml = ab["ABILITY_MEGA_LAUNCHER"]
+            it_lo = it["ITEM_LIFE_ORB"]
+            it_hdb = it["ITEM_HEAVY_DUTY_BOOTS"]
+            it_sitrus = it["ITEM_SITRUS_BERRY"]
+            m_oh = mv["MOVE_OVERHEAT"]
+            m_hv = mv["MOVE_HYPER_VOICE"]
+            m_fb = mv["MOVE_FOCUS_BLAST"]
+            m_as = mv["MOVE_AURA_SPHERE"]
+            m_dp = mv["MOVE_DARK_PULSE"]
+            m_ep = mv["MOVE_EARTH_POWER"]
+            t_fire = ty["TYPE_FIRE"]
+            t_fgt = ty["TYPE_FIGHTING"]
+            (syn_dir / "ai_battle_npc_sets.tsv").write_text(
+                f"{NPC_SETS_HEADER}\n"
+                # pool 77 slot 0: baseline (req=0, prio=0, w=95) + mode variant (req=0x12, prio=0, w=220)
+                f"{mag}\t77\t1\t{ab_fb}\t{it_hdb}\t0\t{t_fire}\t2\t{m_oh}\t{m_hv}\t{m_fb}\t0\t32\t95\t0\t0\t0\t2\n"
+                f"{mag}\t77\t1\t{ab_ml}\t{it_hdb}\t0\t{t_fgt}\t2\t{m_oh}\t{m_as}\t{m_dp}\t{m_ep}\t32\t220\t0\t18\t0\t2\n"
+                # pool 78 slot 0: baseline (req=0, prio=0, Sitrus) + explicit overlay (req=0x12, prio=10, Life Orb) -> must supersede!
+                f"{mag}\t78\t1\t{ab_fb}\t{it_sitrus}\t0\t{t_fire}\t2\t{m_oh}\t{m_hv}\t{m_fb}\t0\t32\t100\t0\t0\t0\t2\n"
+                f"{mag}\t78\t1\t{ab_ml}\t{it_lo}\t0\t{t_fgt}\t2\t{m_oh}\t{m_as}\t{m_dp}\t{m_ep}\t32\t120\t0\t18\t10\t2\n",
+                encoding="utf-8",
+            )
+            # Vanilla OFF (balanceModeMask=0): only Flame Body baseline is eligible on pool 77.
+            off_d = _run_belief_dump(cli_bin, syn_dir, [
+                "FORMAT 0", "POOL_ID 77",
+                f"OPP 0 {mag} 50 {t_fire} {t_fire} 0",
+            ], mode_mask="0x00")
+            off_hyps = _slot_by_idx(off_d, 0)["hypotheses"]
+            off_ml = sum(h["posteriorPermille"] for h in off_hyps if h["ability"] == ab_ml)
+            off_fb = sum(h["posteriorPermille"] for h in off_hyps if h["ability"] == ab_fb)
+
+            # BAL_ABILITY|BONUS ON (0x12): BOTH Flame Body (prio=0) and Mega Launcher (prio=0) coexist!
+            on_d = _run_belief_dump(cli_bin, syn_dir, [
+                "FORMAT 0", "POOL_ID 77",
+                f"OPP 0 {mag} 50 {t_fire} {t_fire} 0",
+            ], mode_mask="0x12")
+            on_hyps = _slot_by_idx(on_d, 0)["hypotheses"]
+            p_ml = sum(h["posteriorPermille"] for h in on_hyps if h["ability"] == ab_ml and m_as in h["moves"])
+            p_fb = sum(h["posteriorPermille"] for h in on_hyps if h["ability"] == ab_fb and m_hv in h["moves"])
+
+            # Explicit overlay (prio=10) on pool 78 still supersedes prio=0 baseline (Sitrus) when mask=0x12.
+            ovl_d = _run_belief_dump(cli_bin, syn_dir, [
+                "FORMAT 0", "POOL_ID 78",
+                f"OPP 0 {mag} 50 {t_fire} {t_fire} 0",
+            ], mode_mask="0x12")
+            ovl_hyps = _slot_by_idx(ovl_d, 0)["hypotheses"]
+            ovl_ml = sum(h["posteriorPermille"] for h in ovl_hyps if h["ability"] == ab_ml and h["item"] == it_lo)
+            ovl_base_sitrus = sum(h["posteriorPermille"] for h in ovl_hyps if h["ability"] == ab_fb and h["item"] == it_sitrus)
+
+            coex_ok = (
+                off_ml == 0
+                and off_fb > 500
+                and p_ml > p_fb > 100
+                and ovl_ml > 700
+                and ovl_base_sitrus == 0
+            )
+            check(
+                "15. Mode-gated weighted set variants (prio=0) coexist in Layer 1 belief while prio>0 overlays still supersede",
+                coex_ok,
+                f"off=(ml={off_ml},fb={off_fb}) on=(ml={p_ml},fb={p_fb}) ovl=(ml={ovl_ml},base_sitrus={ovl_base_sitrus})",
+            )
+    except Exception as exc:
+        check("15. Mode-gated weighted set coexistence in Layer 1 belief", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 
@@ -5805,6 +5879,130 @@ int main(int argc, char** argv) {{
         )
     except Exception as exc:
         check("37. Doubles redirect abilities & status redirection", False, str(exc))
+
+    # 38. Mode-aware offensive/defensive ability parity (Mega Launcher, Punk Rock, Tinted Lens,
+    #     Sharpness Leaf Blade, Pixilate/Galvanize -ate conversion+boost, Reckless, Merciless+Sniper).
+    try:
+        # 38a. Mega Launcher 1.5x Aura Sphere vs Flame Body baseline on Magmortar.
+        def _dmg_pair(sp_atk: int, ab_a: int, ab_b: int, move_id: int, sp_def: int, ab_def: int,
+                      t_a1: int, t_a2: int, t_d1: int, t_d2: int, extra_cmds: list[str] | None = None) -> tuple[int, int]:
+            out_vals: list[int] = []
+            for ab_cur in (ab_a, ab_b):
+                cmds = [
+                    "FORMAT 0", "SEED 950",
+                    _sim_mon_cmd(0, 0, sp_atk, ab_cur, 0, (move_id, 0, 0, 0), 50, 160, 160,
+                                 (140, 100, 150, 100, 110), t_a1, t_a2, t_a1),
+                    _sim_mon_cmd(1, 0, sp_def, ab_def, 0, (mv["MOVE_TACKLE"], 0, 0, 0), 50, 220, 220,
+                                 (100, 110, 100, 110, 90), t_d1, t_d2, t_d1),
+                    "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+                ]
+                if extra_cmds:
+                    cmds.extend(extra_cmds)
+                cmds.append(f"CALC_DMG 0 0 1 0 {move_id} {G_NONE}")
+                res = _run_sim_step(cli_bin, assets_dir, cmds)
+                out_vals.append(res["calcDamage"][0]["expectedDamage"])
+            return out_vals[0], out_vals[1]
+
+        d_ml_base, d_ml_on = _dmg_pair(
+            sp["SPECIES_MAGMORTAR"], ab["ABILITY_FLAME_BODY"], ab["ABILITY_MEGA_LAUNCHER"],
+            mv["MOVE_AURA_SPHERE"], sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"],
+            ty["TYPE_FIRE"], ty["TYPE_FIRE"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"],
+        )
+        d_pr_base, d_pr_on = _dmg_pair(
+            sp["SPECIES_EXPLOUD"], ab["ABILITY_SOUNDPROOF"], ab["ABILITY_PUNK_ROCK"],
+            mv["MOVE_HYPER_VOICE"], sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"],
+            ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"],
+        )
+        # Punk Rock defender halves incoming Hyper Voice (0.5x).
+        d_pr_def_off = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 951",
+            _sim_mon_cmd(0, 0, sp["SPECIES_EXPLOUD"], ab["ABILITY_SOUNDPROOF"], 0, (mv["MOVE_HYPER_VOICE"], 0, 0, 0),
+                         50, 160, 160, (100, 100, 150, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_ALTARIA"], ab["ABILITY_NATURAL_CURE"], 0, (mv["MOVE_TACKLE"], 0, 0, 0),
+                         50, 200, 200, (100, 110, 100, 110, 90), ty["TYPE_DRAGON"], ty["TYPE_FLYING"], ty["TYPE_DRAGON"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_HYPER_VOICE']} {G_NONE}",
+        ])["calcDamage"][0]["expectedDamage"]
+        d_pr_def_on = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 951",
+            _sim_mon_cmd(0, 0, sp["SPECIES_EXPLOUD"], ab["ABILITY_SOUNDPROOF"], 0, (mv["MOVE_HYPER_VOICE"], 0, 0, 0),
+                         50, 160, 160, (100, 100, 150, 100, 100), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_ALTARIA"], ab["ABILITY_PUNK_ROCK"], 0, (mv["MOVE_TACKLE"], 0, 0, 0),
+                         50, 200, 200, (100, 110, 100, 110, 90), ty["TYPE_DRAGON"], ty["TYPE_FLYING"], ty["TYPE_DRAGON"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_HYPER_VOICE']} {G_NONE}",
+        ])["calcDamage"][0]["expectedDamage"]
+        # Tinted Lens 2.0x on resisted Bug Buzz into Steel.
+        d_tl_base, d_tl_on = _dmg_pair(
+            sp["SPECIES_MASQUERAIN"], ab["ABILITY_INTIMIDATE"], ab["ABILITY_TINTED_LENS"],
+            mv["MOVE_BUG_BUZZ"], sp["SPECIES_CORVIKNIGHT"], ab["ABILITY_MIRROR_ARMOR"],
+            ty["TYPE_BUG"], ty["TYPE_FLYING"], ty["TYPE_STEEL"], ty["TYPE_STEEL"],
+        )
+        # Sharpness 1.5x Leaf Blade on Sceptile.
+        d_sh_base, d_sh_on = _dmg_pair(
+            sp["SPECIES_SCEPTILE"], ab["ABILITY_OVERGROW"], ab["ABILITY_SHARPNESS"],
+            mv["MOVE_LEAF_BLADE"], sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"],
+            ty["TYPE_GRASS"], ty["TYPE_GRASS"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"],
+        )
+        # Pixilate converts Normal Hyper Voice -> Fairy (super-effective vs Dragon + 1.2x).
+        d_px_base, d_px_on = _dmg_pair(
+            sp["SPECIES_FLORGES_RED"], ab["ABILITY_FLOWER_VEIL"], ab["ABILITY_PIXILATE"],
+            mv["MOVE_HYPER_VOICE"], sp["SPECIES_DRAGONITE"], ab["ABILITY_INNER_FOCUS"],
+            ty["TYPE_FAIRY"], ty["TYPE_FAIRY"], ty["TYPE_DRAGON"], ty["TYPE_DRAGON"],
+        )
+        # Reckless 1.2x Flare Blitz on Blaziken.
+        d_rk_base, d_rk_on = _dmg_pair(
+            sp["SPECIES_BLAZIKEN"], ab["ABILITY_BLAZE"], ab["ABILITY_RECKLESS"],
+            mv["MOVE_FLARE_BLITZ"], sp["SPECIES_SNORLAX"], ab["ABILITY_IMMUNITY"],
+            ty["TYPE_FIRE"], ty["TYPE_FIGHTING"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"],
+        )
+        # Merciless guaranteed crit against poisoned target (~1.5x vs non-poisoned).
+        d_mc_clean = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 952",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CROBAT"], ab["ABILITY_MERCILESS"], 0, (mv["MOVE_SLUDGE_BOMB"], 0, 0, 0),
+                         50, 160, 160, (100, 100, 140, 100, 150), ty["TYPE_POISON"], ty["TYPE_FLYING"], ty["TYPE_POISON"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0, (mv["MOVE_TACKLE"], 0, 0, 0),
+                         50, 220, 220, (100, 110, 100, 110, 90), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_SLUDGE_BOMB']} {G_NONE}",
+        ])["calcDamage"][0]["expectedDamage"]
+        d_mc_psn = _run_sim_step(cli_bin, assets_dir, [
+            "FORMAT 0", "SEED 952",
+            _sim_mon_cmd(0, 0, sp["SPECIES_CROBAT"], ab["ABILITY_MERCILESS"], 0, (mv["MOVE_SLUDGE_BOMB"], 0, 0, 0),
+                         50, 160, 160, (100, 100, 140, 100, 150), ty["TYPE_POISON"], ty["TYPE_FLYING"], ty["TYPE_POISON"]),
+            _sim_mon_cmd(1, 0, sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"], 0, (mv["MOVE_TACKLE"], 0, 0, 0),
+                         50, 220, 220, (100, 110, 100, 110, 90), ty["TYPE_NORMAL"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"]),
+            "ACTIVE 0 0 0", "ACTIVE 1 0 0",
+            "MON_STATUS 1 0 8",
+            f"CALC_DMG 0 0 1 0 {mv['MOVE_SLUDGE_BOMB']} {G_NONE}",
+        ])["calcDamage"][0]["expectedDamage"]
+        # Sniper boosts always-crit Wicked Blow by 1.5x (2.25x total crit).
+        d_sn_base, d_sn_on = _dmg_pair(
+            sp["SPECIES_DECIDUEYE"], ab["ABILITY_OVERGROW"], ab["ABILITY_SNIPER"],
+            mv["MOVE_WICKED_BLOW"], sp["SPECIES_SNORLAX"], ab["ABILITY_THICK_FAT"],
+            ty["TYPE_GRASS"], ty["TYPE_GHOST"], ty["TYPE_NORMAL"], ty["TYPE_NORMAL"],
+        )
+
+        ab38_ok = (
+            1.45 <= (d_ml_on / max(1, d_ml_base)) <= 1.55
+            and 1.25 <= (d_pr_on / max(1, d_pr_base)) <= 1.35
+            and 0.45 <= (d_pr_def_on / max(1, d_pr_def_off)) <= 0.55
+            and 1.90 <= (d_tl_on / max(1, d_tl_base)) <= 2.10
+            and 1.45 <= (d_sh_on / max(1, d_sh_base)) <= 1.55
+            and (d_px_on / max(1, d_px_base)) >= 3.2  # 1.5 STAB * 2.0 SE * 1.2 Pixilate = 3.6x
+            and 1.15 <= (d_rk_on / max(1, d_rk_base)) <= 1.25
+            and 1.45 <= (d_mc_psn / max(1, d_mc_clean)) <= 1.55
+            and 1.45 <= (d_sn_on / max(1, d_sn_base)) <= 1.55
+        )
+        check(
+            "38. Mode-aware ability simulation (Mega Launcher, Punk Rock, Tinted Lens, Sharpness Leaf Blade, Pixilate, Reckless, Merciless, Sniper)",
+            ab38_ok,
+            f"ml={d_ml_base}->{d_ml_on} pr={d_pr_base}->{d_pr_on} prDef={d_pr_def_off}->{d_pr_def_on} "
+            f"tl={d_tl_base}->{d_tl_on} sh={d_sh_base}->{d_sh_on} px={d_px_base}->{d_px_on} "
+            f"rk={d_rk_base}->{d_rk_on} mc={d_mc_clean}->{d_mc_psn} sn={d_sn_base}->{d_sn_on}",
+        )
+    except Exception as exc:
+        check("38. Mode-aware ability simulation parity", False, str(exc))
 
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
