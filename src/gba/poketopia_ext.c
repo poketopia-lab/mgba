@@ -4240,6 +4240,8 @@ static void ExpandBattleMsgUtf8(
 	}
 }
 
+static void BattleLogEmitMsg(const struct GBA* gba, struct GBAPoketopiaExt* ext, const struct PoketopiaBattleMsgPacket* pkt, const char* renderedUtf8);
+
 /*
  * Snapshots a 464-byte HPTG non-modal battle message packet from EWRAM, expands
  * its Japanese template (with Champions 4x/0.25x overrides), and appends new
@@ -4358,6 +4360,7 @@ static bool SnapshotBattleMsgPacketFromEwram(struct GBA* gba, struct GBAPoketopi
 				if (ext->battleLogCount < POKE_BATTLE_LOG_CAP) {
 					ext->battleLogCount++;
 				}
+				BattleLogEmitMsg(gba, ext, pkt, nextRendered);
 			}
 		}
 	}
@@ -4678,6 +4681,312 @@ static void PlayLogResetTrackers(struct GBAPoketopiaExt* ext) {
 	ext->lastLoggedPickerStatusHash = 0u;
 	memset(ext->lastLoggedColosseumSig, 0xFF, sizeof(ext->lastLoggedColosseumSig));
 	ext->lastLoggedColosseumStatusHash = 0u;
+	ext->battleLogInBattle = false;
+	ext->battleLogTurn = 0u;
+}
+
+/*
+ * Lazily opens the dedicated battle JSONL log file specified by POKE_BATTLE_LOG_PATH
+ * on the first battle event of a session. Returns NULL with zero I/O when unset.
+ *
+ * Preconditions:
+ *   ext is initialized by GBAPoketopiaInit().
+ * Postconditions:
+ *   On first successful open, writes one battle_session_start header line and caches FILE* in ext->battleLogFile.
+ */
+static FILE* BattleLogEnsureOpen(struct GBAPoketopiaExt* ext) {
+	// Reject NULL extension state cleanly.
+	if (!ext) {
+		return NULL;
+	}
+	// Reuse already-opened handle without repeating getenv/fopen.
+	if (ext->battleLogFile) {
+		return (FILE*) ext->battleLogFile;
+	}
+	// Avoid retrying open on every message when env var is unset or path is invalid.
+	if (ext->battleLogChecked) {
+		return NULL;
+	}
+	ext->battleLogChecked = true;
+
+	FILE* f = NULL;
+	char utf8Path[1024];
+	utf8Path[0] = '\0';
+
+#if defined(_WIN32)
+	const wchar_t* wpath = _wgetenv(L"POKE_BATTLE_LOG_PATH");
+	if (!wpath || wpath[0] == L'\0') {
+		return NULL;
+	}
+	f = _wfopen(wpath, L"a");
+	if (!f) {
+		return NULL;
+	}
+	if (WideCharToMultiByte(CP_UTF8, 0, wpath, -1, utf8Path, (int) sizeof(utf8Path), NULL, NULL) <= 0) {
+		utf8Path[0] = '\0';
+	}
+#else
+	const char* path = getenv("POKE_BATTLE_LOG_PATH");
+	if (!path || path[0] == '\0') {
+		return NULL;
+	}
+	f = fopen(path, "a");
+	if (!f) {
+		return NULL;
+	}
+	snprintf(utf8Path, sizeof(utf8Path), "%s", path);
+#endif
+
+	ext->battleLogFile = f;
+	if (!ext->battleLogHeaderWritten) {
+		char ts[32];
+		PlayLogFormatTimestamp(ts, sizeof(ts));
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":0,\"level\":\"info\",\"event\":\"battle_session_start\",\"abi\":%u,\"logPath\":",
+			ts, (unsigned) POKE_EXT_ABI_VERSION);
+		PlayLogWriteJsonStr(f, utf8Path);
+		fputs("}\n", f);
+		fflush(f);
+		ext->battleLogHeaderWritten = true;
+	}
+	return f;
+}
+
+/*
+ * Flushes and closes the dedicated battle JSONL log handle when open, emitting
+ * a closing battle_session_end summary line. No-op if never opened.
+ */
+static void BattleLogClose(struct GBAPoketopiaExt* ext) {
+	if (!ext || !ext->battleLogFile) {
+		return;
+	}
+	FILE* f = (FILE*) ext->battleLogFile;
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":0,\"level\":\"info\",\"event\":\"battle_session_end\",\"battles\":%u,\"events\":%u}\n",
+		ts, (unsigned) ext->battleLogId, (unsigned) ext->battleLogEventCount);
+	fflush(f);
+	fclose(f);
+	ext->battleLogFile = NULL;
+	ext->battleLogChecked = false;
+	ext->battleLogHeaderWritten = false;
+	ext->battleLogInBattle = false;
+	ext->battleLogId = 0u;
+	ext->battleLogTurn = 0u;
+	ext->battleLogEventCount = 0u;
+}
+
+/*
+ * Ensures ext->battleLogId is non-zero and marked in-battle when an event arrives
+ * without a preceding BATTLE_START_RULES notification (e.g. mid-battle save state).
+ */
+static void BattleLogEnsureInBattle(struct GBAPoketopiaExt* ext) {
+	if (!ext->battleLogInBattle) {
+		ext->battleLogId++;
+		ext->battleLogInBattle = true;
+		ext->battleLogTurn = 0u;
+	}
+}
+
+/*
+ * Writes one rendered Japanese HPTG narration line to battle-*.jsonl when active.
+ * Ignores non-battle messages and empty strings; no-op when POKE_BATTLE_LOG_PATH is unset.
+ */
+static void BattleLogEmitMsg(const struct GBA* gba, struct GBAPoketopiaExt* ext, const struct PoketopiaBattleMsgPacket* pkt, const char* renderedUtf8) {
+	if (!ext || !pkt || !renderedUtf8 || renderedUtf8[0] == '\0') {
+		return;
+	}
+	if (!ext->battleLogInBattle && (pkt->flags & POKE_BMSG_FLAG_IN_BATTLE) == 0u) {
+		return;
+	}
+	FILE* f = BattleLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	BattleLogEnsureInBattle(ext);
+
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_msg\",\"battleId\":%u,\"turn\":%u,\"seq\":%u,\"stringId\":%u,\"subVariant\":%u,\"atkSlot\":%u,\"defSlot\":%u,\"effSlot\":%u,\"currentMove\":%u,\"lastItem\":%u,\"lastAbility\":%u,\"effTier\":%u,\"text\":",
+		ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId, (unsigned) ext->battleLogTurn,
+		(unsigned) pkt->sequence, (unsigned) pkt->stringId, (unsigned) pkt->subVariant,
+		(unsigned) pkt->atkSlot, (unsigned) pkt->defSlot, (unsigned) pkt->effSlot,
+		(unsigned) pkt->currentMove, (unsigned) pkt->lastItem, (unsigned) pkt->lastAbility,
+		(unsigned) pkt->effTier);
+	PlayLogWriteJsonStr(f, renderedUtf8);
+	fputs("}\n", f);
+	fflush(f);
+	ext->battleLogEventCount++;
+}
+
+/*
+ * Tracks battle start/turn/end lifecycle transitions from HPT8 battle UI packets
+ * inside battle-*.jsonl independently of POKE_PLAY_LOG_PATH.
+ */
+static void BattleLogOnBattleUi(const struct GBA* gba, struct GBAPoketopiaExt* ext, bool prevActive, bool active, uint16_t prevTurn, uint16_t turn, uint8_t isDoubles, uint8_t playerAlive) {
+	// Never lazily create battle-*.jsonl for non-battle/inactive packets.
+	if (!active && !ext->battleLogInBattle) {
+		return;
+	}
+	FILE* f = BattleLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	if (active && !prevActive) {
+		// Emit a fallback battle_start marker when battle UI activates before/without rules packet.
+		if (!ext->battleLogInBattle) {
+			ext->battleLogId++;
+			ext->battleLogInBattle = true;
+			ext->battleLogTurn = turn;
+			fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_start\",\"battleId\":%u,\"doubles\":%u,\"playerAlive\":%u}\n",
+				ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId,
+				(unsigned) isDoubles, (unsigned) playerAlive);
+			fflush(f);
+			ext->battleLogEventCount++;
+		}
+	}
+	if (active && (turn != ext->battleLogTurn || (!prevActive && turn > 0u))) {
+		ext->battleLogTurn = turn;
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_turn\",\"battleId\":%u,\"turn\":%u,\"doubles\":%u,\"playerAlive\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId,
+			(unsigned) turn, (unsigned) isDoubles, (unsigned) playerAlive);
+		fflush(f);
+		ext->battleLogEventCount++;
+	} else if (!active && prevActive && ext->battleLogInBattle) {
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_end\",\"battleId\":%u,\"turn\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId, (unsigned) prevTurn);
+		fflush(f);
+		ext->battleLogEventCount++;
+		ext->battleLogInBattle = false;
+		ext->battleLogTurn = 0u;
+	}
+}
+
+/*
+ * Appends Colosseum battle result metadata to battle-*.jsonl when a battle log
+ * stream is active for the session.
+ */
+static void BattleLogEmitColosseumResult(const struct GBA* gba, struct GBAPoketopiaExt* ext, uint8_t detail, uint16_t arg1) {
+	if (!ext || ext->battleLogId == 0u) {
+		return;
+	}
+	FILE* f = BattleLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+	fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_result\",\"battleId\":%u,\"outcome\":\"%s\",\"outcomeCode\":%u,\"battleIndex\":%u,\"cup\":\"%s\",\"wins\":%u,\"cleared\":%u,\"failed\":%u}\n",
+		ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId,
+		PlayLogBattleOutcomeName(detail), (unsigned) detail,
+		(unsigned) (arg1 & 0xFu), PlayLogCupName((uint8_t) ((arg1 >> 4) & 0xFu)),
+		(unsigned) ((arg1 >> 8) & 0xFu), (unsigned) ((arg1 >> 12) & 1u),
+		(unsigned) ((arg1 >> 13) & 1u));
+	fflush(f);
+	ext->battleLogEventCount++;
+}
+
+/*
+ * Routes battle-scoped 0x0014 diagnostic events (IDs 9..14) exclusively to
+ * battle-*.jsonl so play-*.jsonl remains focused on UI/diagnostic faults.
+ */
+static void BattleLogDiagEvent(const struct GBA* gba, struct GBAPoketopiaExt* ext, uint8_t eventId, uint8_t detail, uint16_t arg1) {
+	FILE* f = BattleLogEnsureOpen(ext);
+	if (!f) {
+		return;
+	}
+	char ts[32];
+	PlayLogFormatTimestamp(ts, sizeof(ts));
+
+	switch (eventId) {
+	case POKE_DIAG_EVENT_BATTLE_START_RULES: {
+		ext->battleLogId++;
+		ext->battleLogInBattle = true;
+		ext->battleLogTurn = 0u;
+		uint8_t modeMask = (uint8_t) (detail & 0x7Fu);
+		bool isDoubles = ((detail >> 7) & 1u) != 0u;
+		bool isColosseum = (arg1 & 1u) != 0u;
+		uint8_t cupId = (uint8_t) ((arg1 >> 1) & 0xFu);
+		unsigned confPct = ((arg1 >> 5) & 1u) ? 33u : 50u;
+		const char* paraStr = ((arg1 >> 6) & 1u) ? "12.5" : "25.0";
+		const char* sleepRule = ((arg1 >> 7) & 1u) ? "champions" : "standard";
+		const char* freezeRule = ((arg1 >> 8) & 1u) ? "champions" : "standard";
+		unsigned berserkSoftened = ((arg1 >> 9) & 1u) ? 1u : 0u;
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_start_rules\",\"battleId\":%u,\"modeMask\":\"0x%02X\",\"format\":\"%s\",\"isColosseum\":%u,\"cup\":\"%s\",\"confusionChancePct\":%u,\"paralysisChancePct\":%s,\"sleepRule\":\"%s\",\"freezeRule\":\"%s\",\"berserkSoftened\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId, (unsigned) modeMask,
+			isDoubles ? "doubles" : "singles", isColosseum ? 1u : 0u,
+			isColosseum ? PlayLogCupName(cupId) : "none",
+			confPct, paraStr, sleepRule, freezeRule, berserkSoftened);
+		break;
+	}
+	case POKE_DIAG_EVENT_BATTLE_CONFUSION_SET: {
+		static const char* const kConfSources[4] = { "move", "berserk_gene", "fatigue", "berry" };
+		BattleLogEnsureInBattle(ext);
+		uint8_t battler = (uint8_t) (detail & 0x3u);
+		uint8_t srcCode = (uint8_t) ((detail >> 2) & 0x7u);
+		const char* srcName = (srcCode < 4u) ? kConfSources[srcCode] : "other";
+		uint8_t initTimer = (uint8_t) (arg1 & 0x1Fu);
+		uint16_t srcId = (uint16_t) ((arg1 >> 5) & 0x7FFu);
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_confusion_set\",\"battleId\":%u,\"turn\":%u,\"battler\":%u,\"source\":\"%s\",\"sourceCode\":%u,\"initialTimer\":%u,\"isPermanent\":%u,\"sourceId\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId, (unsigned) ext->battleLogTurn,
+			(unsigned) battler, srcName, (unsigned) srcCode, (unsigned) initTimer,
+			(initTimer == 16u) ? 1u : 0u, (unsigned) srcId);
+		break;
+	}
+	case POKE_DIAG_EVENT_BATTLE_CONFUSION_ROLL: {
+		BattleLogEnsureInBattle(ext);
+		uint8_t battler = (uint8_t) (detail & 0x3u);
+		unsigned didSelfHit = ((detail >> 2) & 1u) ? 1u : 0u;
+		unsigned isPermanent = ((detail >> 3) & 1u) ? 1u : 0u;
+		unsigned snappedOut = ((detail >> 4) & 1u) ? 1u : 0u;
+		unsigned timerAfter = (unsigned) (arg1 & 0x1Fu);
+		unsigned chancePct = (unsigned) ((arg1 >> 5) & 0x7Fu);
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_confusion_roll\",\"battleId\":%u,\"turn\":%u,\"battler\":%u,\"didSelfHit\":%u,\"isPermanent\":%u,\"snappedOut\":%u,\"timerAfter\":%u,\"chancePct\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId, (unsigned) ext->battleLogTurn,
+			(unsigned) battler, didSelfHit, isPermanent, snappedOut, timerAfter, chancePct);
+		break;
+	}
+	case POKE_DIAG_EVENT_BATTLE_PARALYSIS_ROLL: {
+		BattleLogEnsureInBattle(ext);
+		uint8_t battler = (uint8_t) (detail & 0x3u);
+		unsigned fullPara = ((detail >> 2) & 1u) ? 1u : 0u;
+		unsigned chanceX2 = (unsigned) (arg1 & 0xFFu);
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_paralysis_roll\",\"battleId\":%u,\"turn\":%u,\"battler\":%u,\"fullyParalyzed\":%u,\"chancePct\":%.1f}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId, (unsigned) ext->battleLogTurn,
+			(unsigned) battler, fullPara, (double) chanceX2 / 2.0);
+		break;
+	}
+	case POKE_DIAG_EVENT_BATTLE_FREEZE_ROLL: {
+		BattleLogEnsureInBattle(ext);
+		uint8_t battler = (uint8_t) (detail & 0x3u);
+		unsigned didThaw = ((detail >> 2) & 1u) ? 1u : 0u;
+		unsigned forcedCap = ((detail >> 3) & 1u) ? 1u : 0u;
+		unsigned turnsBefore = (unsigned) ((detail >> 4) & 0x7u);
+		unsigned chancePct = (unsigned) (arg1 & 0xFFu);
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_freeze_roll\",\"battleId\":%u,\"turn\":%u,\"battler\":%u,\"didThaw\":%u,\"forcedCap\":%u,\"freezeTurnsBefore\":%u,\"chancePct\":%u}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId, (unsigned) ext->battleLogTurn,
+			(unsigned) battler, didThaw, forcedCap, turnsBefore, chancePct);
+		break;
+	}
+	case POKE_DIAG_EVENT_BATTLE_SLEEP_SET: {
+		static const char* const kSleepSources[3] = { "move", "yawn", "rest" };
+		BattleLogEnsureInBattle(ext);
+		uint8_t battler = (uint8_t) (detail & 0x3u);
+		uint8_t srcCode = (uint8_t) ((detail >> 2) & 0x7u);
+		const char* srcName = (srcCode < 3u) ? kSleepSources[srcCode] : "other";
+		unsigned sleepTurns = (unsigned) (arg1 & 0xFu);
+		const char* ruleName = ((arg1 >> 4) & 1u) ? "champions" : "standard";
+		fprintf(f, "{\"ts\":\"%s\",\"frame\":%u,\"level\":\"info\",\"event\":\"battle_sleep_set\",\"battleId\":%u,\"turn\":%u,\"battler\":%u,\"source\":\"%s\",\"sourceCode\":%u,\"sleepTurns\":%u,\"rule\":\"%s\"}\n",
+			ts, (unsigned) PlayLogFrame(gba), (unsigned) ext->battleLogId, (unsigned) ext->battleLogTurn,
+			(unsigned) battler, srcName, (unsigned) srcCode, sleepTurns, ruleName);
+		break;
+	}
+	default:
+		return;
+	}
+	fflush(f);
+	ext->battleLogEventCount++;
 }
 
 /*
@@ -4930,10 +5239,12 @@ static void PlayLogMaybeBattleLive(const struct GBA* gba, struct GBAPoketopiaExt
 
 static void PlayLogMaybeBattleUi(const struct GBA* gba, struct GBAPoketopiaExt* ext) {
 	const struct PoketopiaBattleUiPacket* pkt = &ext->battleUiPacket;
+	bool prevActive = ext->lastLoggedBattleUi;
+	uint16_t prevTurn = ext->lastLoggedBattleTurn;
 	bool active = ext->battleUiActive;
 	bool surrenderOpen = (pkt->surrenderDialogOpen != 0u);
-	bool changed = (active != ext->lastLoggedBattleUi)
-		|| (active && pkt->turnNumber != ext->lastLoggedBattleTurn)
+	bool changed = (active != prevActive)
+		|| (active && pkt->turnNumber != prevTurn)
 		|| (active && surrenderOpen != ext->lastLoggedSurrenderOpen);
 	if (!changed) {
 		return;
@@ -4941,6 +5252,8 @@ static void PlayLogMaybeBattleUi(const struct GBA* gba, struct GBAPoketopiaExt* 
 	ext->lastLoggedBattleUi = active;
 	ext->lastLoggedBattleTurn = active ? pkt->turnNumber : 0u;
 	ext->lastLoggedSurrenderOpen = active ? surrenderOpen : false;
+
+	BattleLogOnBattleUi(gba, ext, prevActive, active, prevTurn, pkt->turnNumber, pkt->isDoubles, pkt->playerAliveCount);
 
 	FILE* f = PlayLogEnsureOpen(ext);
 	if (!f) {
@@ -4980,15 +5293,25 @@ static void PlayLogAiSelectRpc(const struct GBA* gba, struct GBAPoketopiaExt* ex
 }
 
 static void PlayLogDiagEvent(const struct GBA* gba, struct GBAPoketopiaExt* ext) {
+	uint8_t eventId = (uint8_t) (ext->diagArg0 & 0xFFu);
+	uint8_t detail = (uint8_t) ((ext->diagArg0 >> 8) & 0xFFu);
+	uint16_t arg1 = ext->diagArg1;
+
+	// Route dedicated battle telemetry events solely to battle-*.jsonl.
+	if (eventId >= POKE_DIAG_EVENT_BATTLE_CONFUSION_ROLL && eventId <= POKE_DIAG_EVENT_BATTLE_START_RULES) {
+		BattleLogDiagEvent(gba, ext, eventId, detail, arg1);
+		return;
+	}
+	if (eventId == POKE_DIAG_EVENT_COLOSSEUM_BATTLE_RESULT) {
+		BattleLogEmitColosseumResult(gba, ext, detail, arg1);
+	}
+
 	FILE* f = PlayLogEnsureOpen(ext);
 	if (!f) {
 		return;
 	}
 	char ts[32];
 	PlayLogFormatTimestamp(ts, sizeof(ts));
-	uint8_t eventId = (uint8_t) (ext->diagArg0 & 0xFFu);
-	uint8_t detail = (uint8_t) ((ext->diagArg0 >> 8) & 0xFFu);
-	uint16_t arg1 = ext->diagArg1;
 
 	switch (eventId) {
 	case POKE_DIAG_EVENT_PREVIEW_START_REJECTED:
@@ -5203,6 +5526,7 @@ void GBAPoketopiaReset(struct GBAPoketopiaExt* ext) {
 void GBAPoketopiaDeinit(struct GBAPoketopiaExt* ext) {
 	DestroyAiBattleWorker(ext);
 	PlayLogClose(ext);
+	BattleLogClose(ext);
 	if (ext->aiBattleSession) {
 		free(ext->aiBattleSession);
 		ext->aiBattleSession = NULL;
