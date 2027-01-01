@@ -8320,6 +8320,479 @@ int main(int argc, char** argv) {{
     except Exception as exc:
         check("28. Doubles Lightning Rod avoidance & 2x Protect EV search", False, str(exc))
 
+    # 29-35. Tactical EV upgrade: pinned-foe Protect weighting, bidirectional 2x Protect & accuracy EV,
+    # Focus Sash priority chip protection (Doubles/Singles), opponent behavior history, tie-band mixed
+    # strategy, and worst-case branching time budget.
+    try:
+        SP_GENGAR = 94
+        SP_SNORLAX_T = 143
+        SP_TERRAKION = 639
+        SP_HOOPA = 720
+        MV_FLAMETHROWER = 53
+        MV_HYDRO_PUMP = 56
+        MV_ICE_BEAM = 58
+        MV_BLIZZARD = 59
+        MV_ROCK_THROW = 88
+        MV_SHADOW_BALL = 247
+        MV_ICICLE_SPEAR = 333
+        MV_CLOSE_COMBAT = 370
+        MV_AIR_SLASH = 403
+        MV_FOCUS_BLAST = 411
+        MV_HEAD_SMASH = 457
+        MV_ACCELEROCK = 663
+        IT_FOCUS_SASH = 481
+        T_ROCK = 6
+        T_WATER = 12
+        T_ICE = 16
+
+        # 29. Doubles: pinned foe A (outsped OHKO + Protect) shifts attack pressure onto unprotected partner B.
+        res_pin = _run_think(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 291",
+            "POLICY_FLAGS 1",
+            "SLOT_NEEDED 3",
+            _sim_mon_cmd(0, 0, SP_HOOPA, 0, 0,
+                         (MV_SHADOW_BALL, MV_PROTECT, 0, 0), 50, 155, 155,
+                         (110, 80, 222, 150, 180), T_PSYCHIC, T_GHOST, T_GHOST, 10, 0),
+            _sim_mon_cmd(0, 1, SP_TERRAKION, 0, 0,
+                         (MV_CLOSE_COMBAT, MV_ACCELEROCK, MV_PROTECT, 0), 50, 166, 166,
+                         (199, 110, 80, 110, 176), T_ROCK, T_FIGHTING, T_ROCK, 10, 0),
+            _sim_mon_cmd(1, 0, SP_GENGAR, 0, 0,
+                         (MV_PROTECT, MV_SHADOW_BALL, 0, 0), 50, 135, 135,
+                         (80, 80, 182, 95, 150), T_GHOST, T_GHOST, T_GHOST, 10, 0),
+            _sim_mon_cmd(1, 1, SP_SNORLAX_T, 0, 0,
+                         (MV_TACKLE, 0, 0, 0), 50, 160, 240,
+                         (130, 85, 65, 130, 50), T_NORMAL, T_NORMAL, T_NORMAL, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+        ])
+        d_pin0, d_pin1 = res_pin["decisions"][0], res_pin["decisions"][1]
+        # Terrakion (slot 1) should target Snorlax (ROM target 2 = opp flank 1) with Close Combat instead of double-targeting Protect Gengar.
+        pin_ok = (
+            res_pin["ok"]
+            and d_pin1["actionType"] == 0
+            and d_pin1["moveSlot"] == 0
+            and d_pin1["targetBattler"] == 2
+        )
+        check(
+            "29. Doubles pinned-foe Protect prediction shifts pressure onto unprotected partner",
+            pin_ok,
+            f"d0={d_pin0} d1={d_pin1}",
+        )
+
+        # 30. Bidirectional 2x Protect (opp streak == 1) x Head Smash (80%) yields seed-stable EV:
+        # Depth 1 (direct SearchEvalTurnWithChanceEv) has near-zero spread across seeds, and Depth 3
+        # consistently commits Terrakion to Head Smash (slot 0) across all 10 seeds.
+        d1_scores = []
+        d3_moves1 = set()
+        for sd in range(300, 310):
+            base_30 = [
+                "FORMAT 1",
+                "PROMPT 0",
+                "BUDGET_MS 800",
+                f"SEED {sd}",
+                "POLICY_FLAGS 1",
+                "SLOT_NEEDED 3",
+                _sim_mon_cmd(0, 0, SP_HOOPA, 0, 0,
+                             (MV_PROTECT, MV_SHADOW_BALL, 0, 0), 50, 155, 155,
+                             (110, 80, 160, 150, 130), T_PSYCHIC, T_GHOST, T_GHOST, 10, 0),
+                _sim_mon_cmd(0, 1, SP_TERRAKION, 0, 0,
+                             (MV_HEAD_SMASH, MV_ACCELEROCK, 0, 0), 50, 166, 166,
+                             (199, 110, 80, 110, 176), T_ROCK, T_FIGHTING, T_ROCK, 10, 0),
+                _sim_mon_cmd(0, 2, SP_SNORLAX_T, 0, 0,
+                             (MV_TACKLE, 0, 0, 0), 50, 250, 250,
+                             (130, 110, 65, 130, 50), T_NORMAL, T_NORMAL, T_NORMAL, 10, 0),
+                _sim_mon_cmd(1, 0, SP_GENGAR, 0, 0,
+                             (MV_PROTECT, MV_SHADOW_BALL, 0, 0), 50, 135, 135,
+                             (80, 80, 182, 95, 160), T_GHOST, T_GHOST, T_GHOST, 10, 0),
+                "MON_VOLATILE 1 0 1 0 0 0 0 0 0 0 1 0",
+                "ACTIVE 0 0 0",
+                "ACTIVE 0 1 1",
+                "ACTIVE 1 0 0",
+            ]
+            r30_d1 = _run_think(cli_bin, assets_dir, ["POLICY_TIER 1"] + base_30)
+            r30_d3 = _run_think(cli_bin, assets_dir, ["POLICY_TIER 3"] + base_30)
+            if not r30_d1["ok"] or not r30_d3["ok"]:
+                d1_scores = []
+                break
+            d1_scores.append(r30_d1["bestScore"])
+            d3_moves1.add(r30_d3["decisions"][1]["moveSlot"])
+        spread_30_d1 = (max(d1_scores) - min(d1_scores)) if d1_scores else 99999
+        check(
+            "30. Opponent 2x Protect x Head Smash (80%) produces seed-stable EV (D1) & consistent move (D3)",
+            len(d1_scores) == 10 and spread_30_d1 <= 40 and d3_moves1 == {0},
+            f"d1_spread={spread_30_d1} d3_moves1={d3_moves1} d1_scores={d1_scores[:5]}",
+        )
+
+        # 31. Opponent sub-100% accuracy EV: 70% incoming lethal (Focus Blast) scores higher than 95% (Air Slash) / 100% (Ice Beam).
+        def _run_acc_case(opp_move: int, opp_type: int, seed: int) -> dict:
+            return _run_think(cli_bin, assets_dir, [
+                "FORMAT 0",
+                "PROMPT 0",
+                "BUDGET_MS 600",
+                f"SEED {seed}",
+                "POLICY_FLAGS 1",
+                _sim_mon_cmd(0, 0, SP_TERRAKION, 0, 0,
+                             (MV_CLOSE_COMBAT, MV_TACKLE, 0, 0), 50, 110, 166,
+                             (199, 100, 80, 90, 120), T_ROCK, T_FIGHTING, T_ROCK, 10, 0),
+                _sim_mon_cmd(1, 0, SP_GENGAR, 0, 0,
+                             (opp_move, 0, 0, 0), 50, 135, 135,
+                             (80, 75, 220, 90, 178), opp_type, opp_type, opp_type, 10, 0),
+                "ACTIVE 0 0 0",
+                "ACTIVE 1 0 0",
+            ])
+
+        r_acc70 = _run_acc_case(MV_FOCUS_BLAST, T_FIGHTING, 311)
+        r_acc95 = _run_acc_case(MV_AIR_SLASH, T_NORMAL, 311)
+        r_acc100 = _run_acc_case(MV_ICE_BEAM, T_ICE, 311)
+        # Ensure opponent Focus Blast (70%) yields strictly higher expected survival/counter-KO value than 100% lethal Ice Beam,
+        # and also stays consistent across a second seed (312).
+        r_acc70_b = _run_acc_case(MV_FOCUS_BLAST, T_FIGHTING, 312)
+        acc_ok = (
+            r_acc70["ok"] and r_acc95["ok"] and r_acc100["ok"] and r_acc70_b["ok"]
+            and r_acc70["bestScore"] > r_acc100["bestScore"] + 150
+            and abs(r_acc70["bestScore"] - r_acc70_b["bestScore"]) <= 120
+        )
+        check(
+            "31. Opponent sub-100% accuracy EV separates 70% lethal from 100% lethal consistently",
+            acc_ok,
+            f"acc70={r_acc70['bestScore']}/{r_acc70_b['bestScore']} acc95={r_acc95['bestScore']} acc100={r_acc100['bestScore']}",
+        )
+
+        # 32. Focus Sash chip & multi-hit awareness in both Doubles (Accelerock + Shadow Ball) and Singles (Icicle Spear breaks Sash).
+        res_sash_d = _run_think(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "PROMPT 0",
+            "BUDGET_MS 1000",
+            "SEED 321",
+            "POLICY_FLAGS 1",
+            "SLOT_NEEDED 3",
+            _sim_mon_cmd(0, 0, SP_TERRAKION, 0, 0,
+                         (MV_ACCELEROCK, MV_ROCK_THROW, MV_TACKLE, MV_PROTECT), 50, 166, 166,
+                         (181, 110, 80, 110, 140), T_ROCK, T_FIGHTING, T_ROCK, 10, 0),
+            _sim_mon_cmd(0, 1, SP_HOOPA, 0, 0,
+                         (MV_SHADOW_BALL, MV_PROTECT, 0, 0), 50, 155, 155,
+                         (110, 80, 210, 150, 120), T_PSYCHIC, T_GHOST, T_GHOST, 10, 0),
+            _sim_mon_cmd(1, 0, SP_GENGAR, 0, IT_FOCUS_SASH,
+                         (MV_SHADOW_BALL, 0, 0, 0), 50, 135, 135,
+                         (80, 80, 200, 95, 178), T_GHOST, T_GHOST, T_GHOST, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+        ])
+        res_sash_s = _run_think(cli_bin, assets_dir, [
+            "FORMAT 0",
+            "PROMPT 0",
+            "BUDGET_MS 800",
+            "SEED 322",
+            "POLICY_FLAGS 1",
+            _sim_mon_cmd(0, 0, SP_TERRAKION, 0, 0,
+                         (MV_ICICLE_SPEAR, MV_SHADOW_BALL, MV_ACCELEROCK, 0), 50, 166, 166,
+                         (199, 110, 199, 110, 185), T_ICE, T_ROCK, T_ICE, 10, 0),
+            _sim_mon_cmd(1, 0, SP_GENGAR, 0, IT_FOCUS_SASH,
+                         (MV_FOCUS_BLAST, MV_SHADOW_BALL, 0, 0), 50, 135, 135,
+                         (80, 75, 200, 90, 150), T_GHOST, T_GHOST, T_GHOST, 10, 0),
+            "ACTIVE 0 0 0",
+            "ACTIVE 1 0 0",
+        ])
+        d_sd0, d_sd1 = res_sash_d["decisions"][0], res_sash_d["decisions"][1]
+        d_ss0 = res_sash_s["decisions"][0]
+        sash_ok = (
+            res_sash_d["ok"] and d_sd0["actionType"] == 0 and d_sd0["moveSlot"] == 0
+            and d_sd1["actionType"] == 0 and d_sd1["moveSlot"] == 0
+            and res_sash_s["ok"] and d_ss0["actionType"] == 0 and d_ss0["moveSlot"] == 0
+        )
+        check(
+            "32. Focus Sash awareness: Doubles Accelerock+Shadow Ball KO & Singles multi-hit Sash break",
+            sash_ok,
+            f"doubles=({d_sd0},{d_sd1}) singles={d_ss0}",
+        )
+
+        # 33 & 34. C11 probe for opponent behavior history (dedup, faint exclusion, DISABLE_HISTORY) and
+        # format-separated mixed strategy (tie-band sampling, wide-gap argmax, DETERMINISTIC_SELECT).
+        probe_33_src = r'''
+#include <stdio.h>
+#include <string.h>
+#include "mgba/internal/gba/poketopia_ai_battle.h"
+
+static void set_mon(struct PoketopiaSimMon* m, uint16_t sp, uint16_t mv0, uint16_t mv1,
+		uint16_t hp, uint16_t atk, uint16_t def, uint16_t spa, uint16_t spd, uint16_t spe,
+		uint8_t t1, uint8_t t2) {
+	memset(m, 0, sizeof(*m));
+	m->species = sp;
+	m->level = 50u;
+	m->curHp = hp;
+	m->maxHp = hp;
+	m->baseMaxHp = hp;
+	m->stats[0] = atk; m->stats[1] = def; m->stats[2] = spa; m->stats[3] = spd; m->stats[4] = spe;
+	m->type1 = t1; m->type2 = t2; m->teraType = t1;
+	m->moves[0] = mv0; m->pp[0] = mv0 ? 10u : 0u;
+	m->moves[1] = mv1; m->pp[1] = mv1 ? 10u : 0u;
+}
+
+int main(int argc, char** argv) {
+	if (argc < 2) return 2;
+	struct PoketopiaAiDatabase baseDb;
+	struct PoketopiaAiBattleDatabase bdb;
+	if (!PoketopiaAiDbInit(&baseDb, argv[1], true)) return 3;
+	if (!PoketopiaAiBattleDbInit(&bdb, &baseDb, argv[1])) return 4;
+
+	struct PoketopiaAiBattleInitReq ireq;
+	memset(&ireq, 0, sizeof(ireq));
+	ireq.battleSeed = 777u;
+	ireq.format = POKE_AI_FORMAT_DOUBLES;
+	ireq.actingSide = 1u;
+	ireq.oppCount = 3u;
+	ireq.selfCount = 2u;
+	ireq.poolId = POKE_AIB_POOL_ID_UNKNOWN;
+	ireq.oppSpecies[0] = 94u;  /* Gengar */
+	ireq.oppSpecies[1] = 143u; /* Snorlax */
+	ireq.oppSpecies[2] = 639u; /* Terrakion */
+	for (uint8_t i = 0; i < 3u; ++i) {
+		ireq.oppLevel[i] = 50u;
+		ireq.oppRevealPolicy[i] = POKE_AI_POLICY_PUBLIC;
+	}
+	struct PoketopiaAiBattleSession sess;
+	PoketopiaAiBattleSessionInit(&sess, &bdb, &ireq);
+
+	struct PoketopiaSimState st;
+	memset(&st, 0, sizeof(st));
+	st.format = POKE_AI_FORMAT_DOUBLES;
+	st.partyCount[0] = 2u;
+	st.partyCount[1] = 3u;
+	st.activeIdx[0][0] = 0u; st.activeIdx[0][1] = 1u;
+	st.activeIdx[1][0] = 0u; st.activeIdx[1][1] = 1u;
+	set_mon(&st.party[0][0], 720u, 247u, 182u, 155u, 110u, 80u, 222u, 150u, 180u, 15u, 8u);
+	set_mon(&st.party[0][1], 639u, 370u, 663u, 166u, 199u, 110u, 80u, 110u, 176u, 6u, 2u);
+	set_mon(&st.party[1][0], 94u,  182u, 247u, 135u, 80u, 80u, 182u, 95u, 150u, 8u, 8u);
+	set_mon(&st.party[1][1], 143u, 33u,  0u,   200u, 130u, 90u, 65u, 130u, 50u, 1u, 1u);
+	set_mon(&st.party[1][2], 639u, 370u, 0u,   166u, 181u, 110u, 80u, 110u, 160u, 6u, 2u);
+
+	/* Turn 1: Gengar (slot 0) faces fasterLethal from Hoopa Shadow Ball, Protect observed TWICE -> counts once. */
+	PoketopiaAiBattleSessionRecordTurnContext(&sess, &bdb, &st);
+	if ((sess.oppBehavior.pendingThreatMask & 1u) == 0u) {
+		fprintf(stderr, "expected pendingThreatMask bit 0 set\n");
+		return 10;
+	}
+	struct PoketopiaAiBattleObsEvent ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.eventSeq = 1u; ev.eventType = POKE_AIB_EVT_MOVE_USED; ev.battler = 0u; ev.partySlot = 0u; ev.arg0 = 182u;
+	PoketopiaAiBattleSessionObserve(&sess, &ev);
+	ev.eventSeq = 2u;
+	PoketopiaAiBattleSessionObserve(&sess, &ev);
+	if (sess.oppBehavior.threatProtectOps != 1u || sess.oppBehavior.threatProtectUses != 1u) {
+		fprintf(stderr, "dedup failed: ops=%u uses=%u\n",
+			sess.oppBehavior.threatProtectOps, sess.oppBehavior.threatProtectUses);
+		return 11;
+	}
+
+	/* Turn 2: Gengar now at protectStreak == 1 attempts 2x Protect; Snorlax (flank 1) faints then replacement enters -> not voluntary switch. */
+	st.party[1][0].protectStreak = 1u;
+	PoketopiaAiBattleSessionRecordTurnContext(&sess, &bdb, &st);
+	if ((sess.oppBehavior.pendingStreak1Mask & 1u) == 0u) {
+		fprintf(stderr, "expected pendingStreak1Mask bit 0 set\n");
+		return 12;
+	}
+	ev.eventSeq = 3u; ev.eventType = POKE_AIB_EVT_MOVE_USED; ev.battler = 0u; ev.partySlot = 0u; ev.arg0 = 182u;
+	PoketopiaAiBattleSessionObserve(&sess, &ev);
+	ev.eventSeq = 4u; ev.eventType = POKE_AIB_EVT_FAINTED; ev.battler = 2u; ev.partySlot = 1u; ev.arg0 = 0u;
+	PoketopiaAiBattleSessionObserve(&sess, &ev);
+	ev.eventSeq = 5u; ev.eventType = POKE_AIB_EVT_SWITCH_IN; ev.battler = 2u; ev.partySlot = 2u; ev.arg0 = 0u;
+	PoketopiaAiBattleSessionObserve(&sess, &ev);
+	if (sess.oppBehavior.doubleProtectOps != 1u || sess.oppBehavior.doubleProtectUses != 1u
+			|| sess.oppBehavior.voluntarySwitchCount != 0u) {
+		fprintf(stderr, "turn2 mismatch: dops=%u duses=%u vsw=%u\n",
+			sess.oppBehavior.doubleProtectOps, sess.oppBehavior.doubleProtectUses,
+			sess.oppBehavior.voluntarySwitchCount);
+		return 13;
+	}
+
+	/* Turn 3: Living Gengar voluntarily switches out to slot 2 on flank 0 -> voluntarySwitchCount == 1. */
+	st.party[1][0].protectStreak = 0u;
+	PoketopiaAiBattleSessionRecordTurnContext(&sess, &bdb, &st);
+	ev.eventSeq = 6u; ev.eventType = POKE_AIB_EVT_SWITCH_IN; ev.battler = 0u; ev.partySlot = 2u; ev.arg0 = 0u;
+	PoketopiaAiBattleSessionObserve(&sess, &ev);
+	if (sess.oppBehavior.voluntarySwitchCount != 1u) {
+		fprintf(stderr, "expected voluntarySwitchCount==1, got %u\n", sess.oppBehavior.voluntarySwitchCount);
+		return 14;
+	}
+
+	/* Compare Decide score with heavy Protect history vs DISABLE_HISTORY flag.
+	 * Reveal Protect + Shadow Ball on Gengar first so PIMC hypotheses include Protect. */
+	struct PoketopiaAiBattleSession sessNoHist;
+	PoketopiaAiBattleSessionInit(&sessNoHist, &bdb, &ireq);
+	memset(&ev, 0, sizeof(ev));
+	ev.eventSeq = 1u; ev.eventType = POKE_AIB_EVT_MOVE_USED; ev.battler = 0u; ev.partySlot = 0u; ev.arg0 = 182u;
+	PoketopiaAiBattleSessionObserve(&sessNoHist, &ev);
+	ev.eventSeq = 2u; ev.arg0 = 247u;
+	PoketopiaAiBattleSessionObserve(&sessNoHist, &ev);
+	memset(&sessNoHist.oppBehavior, 0, sizeof(sessNoHist.oppBehavior));
+	sessNoHist.oppBehavior.pendingActiveSlot[0] = POKE_SIM_SLOT_NONE;
+	sessNoHist.oppBehavior.pendingActiveSlot[1] = POKE_SIM_SLOT_NONE;
+
+	struct PoketopiaAiBattleSession sessHeavy = sessNoHist;
+	sessHeavy.oppBehavior.threatProtectOps = 8u;
+	sessHeavy.oppBehavior.threatProtectUses = 8u;
+
+	struct PoketopiaAiBattleThinkReq treq;
+	memset(&treq, 0, sizeof(treq));
+	treq.format = POKE_AI_FORMAT_DOUBLES;
+	treq.promptType = POKE_AIB_PROMPT_ACTION;
+	treq.turnNumber = 4u;
+	treq.timeBudgetMs = 600u;
+	treq.policyTier = POKE_AIB_POLICY_OPTIMAL;
+	treq.policyFlags = POKE_AIB_POLICY_FLAG_DETERMINISTIC_SELECT;
+	treq.searchSeed = 999u;
+	treq.baseState = st;
+
+	struct PoketopiaAiBattleThinkResult rBase, rHeavy, rDisabled;
+	if (!PoketopiaAiBattleDecide(&bdb, &sessNoHist, &treq, &rBase)) return 15;
+	if (!PoketopiaAiBattleDecide(&bdb, &sessHeavy, &treq, &rHeavy)) return 16;
+	treq.policyFlags |= POKE_AIB_POLICY_FLAG_DISABLE_HISTORY;
+	if (!PoketopiaAiBattleDecide(&bdb, &sessHeavy, &treq, &rDisabled)) return 17;
+	if (rDisabled.bestScore != rBase.bestScore) {
+		fprintf(stderr, "DISABLE_HISTORY did not match baseline: base=%d dis=%d\n",
+			rBase.bestScore, rDisabled.bestScore);
+		return 18;
+	}
+	if (rHeavy.bestScore == rBase.bestScore) {
+		fprintf(stderr, "Heavy threat Protect history had no score effect: both=%d\n", rBase.bestScore);
+		return 19;
+	}
+
+	/* 34. Mixed strategy test: symmetric tied Singles moves mix across seeds, DETERMINISTIC_SELECT locks 1st,
+	 * and a clear best-move board never picks the bad move. */
+	struct PoketopiaSimState stTie;
+	memset(&stTie, 0, sizeof(stTie));
+	stTie.format = POKE_AI_FORMAT_SINGLES;
+	stTie.partyCount[0] = 1u;
+	stTie.partyCount[1] = 1u;
+	stTie.activeIdx[0][0] = 0u; stTie.activeIdx[0][1] = POKE_SIM_SLOT_NONE;
+	stTie.activeIdx[1][0] = 0u; stTie.activeIdx[1][1] = POKE_SIM_SLOT_NONE;
+	/* Identical-damage twin moves (Shadow Ball in slots 0 and 1) -> exact 0-point tie! */
+	set_mon(&stTie.party[0][0], 720u, 247u, 247u, 155u, 110u, 80u, 180u, 150u, 160u, 15u, 8u);
+	set_mon(&stTie.party[1][0], 143u, 33u,  0u,   240u, 130u, 90u, 65u, 130u, 50u, 12u, 12u);
+
+	struct PoketopiaAiBattleThinkReq tieReq;
+	memset(&tieReq, 0, sizeof(tieReq));
+	tieReq.format = POKE_AI_FORMAT_SINGLES;
+	tieReq.promptType = POKE_AIB_PROMPT_ACTION;
+	tieReq.turnNumber = 1u;
+	tieReq.timeBudgetMs = 400u;
+	tieReq.policyTier = POKE_AIB_POLICY_OPTIMAL;
+	tieReq.policyFlags = POKE_AIB_POLICY_FLAG_NONE;
+	tieReq.baseState = stTie;
+
+	uint32_t seenMask = 0u;
+	uint8_t detFirst = 0xFFu;
+	for (uint32_t sd = 1u; sd <= 24u; ++sd) {
+		struct PoketopiaAiBattleThinkResult rMix, rMix2, rDet;
+		tieReq.searchSeed = sd * 1337u + 19u;
+		tieReq.policyFlags = POKE_AIB_POLICY_FLAG_NONE;
+		if (!PoketopiaAiBattleDecide(&bdb, NULL, &tieReq, &rMix)) return 20;
+		if (!PoketopiaAiBattleDecide(&bdb, NULL, &tieReq, &rMix2)) return 21;
+		if (rMix.decisions[0].moveSlot != rMix2.decisions[0].moveSlot) {
+			fprintf(stderr, "mixed selection not deterministic for fixed seed\n");
+			return 22;
+		}
+		if (rMix.decisions[0].moveSlot < 4u) {
+			seenMask |= (1u << rMix.decisions[0].moveSlot);
+		}
+		tieReq.policyFlags = POKE_AIB_POLICY_FLAG_DETERMINISTIC_SELECT;
+		if (!PoketopiaAiBattleDecide(&bdb, NULL, &tieReq, &rDet)) return 23;
+		if (detFirst == 0xFFu) detFirst = rDet.decisions[0].moveSlot;
+		else if (detFirst != rDet.decisions[0].moveSlot) {
+			fprintf(stderr, "DETERMINISTIC_SELECT varied across seeds\n");
+			return 24;
+		}
+	}
+	if ((seenMask & 0x3u) != 0x3u) {
+		fprintf(stderr, "mixed tie-band never sampled both tied moves: mask=0x%x\n", seenMask);
+		return 25;
+	}
+
+	/* Clear-advantage Singles board: Shadow Ball (OHKO) vs Tackle (immune on Ghost) must NEVER mix to Tackle. */
+	struct PoketopiaSimState stClear = stTie;
+	set_mon(&stClear.party[0][0], 720u, 247u, 33u, 155u, 110u, 80u, 222u, 150u, 180u, 15u, 8u);
+	set_mon(&stClear.party[1][0], 94u,  33u,  0u,  135u, 80u, 80u, 182u, 95u, 150u, 8u, 8u);
+	tieReq.baseState = stClear;
+	tieReq.policyFlags = POKE_AIB_POLICY_FLAG_NONE;
+	for (uint32_t sd = 1u; sd <= 12u; ++sd) {
+		struct PoketopiaAiBattleThinkResult rClr;
+		tieReq.searchSeed = sd * 977u + 3u;
+		if (!PoketopiaAiBattleDecide(&bdb, NULL, &tieReq, &rClr)) return 26;
+		if (rClr.decisions[0].moveSlot != 0u) {
+			fprintf(stderr, "mixed strategy blundered on clear board: slot=%u\n", rClr.decisions[0].moveSlot);
+			return 27;
+		}
+	}
+
+	PoketopiaAiBattleDbDeinit(&bdb);
+	PoketopiaAiDbDeinit(&baseDb);
+	return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as td33:
+            cpath = Path(td33) / "probe_tactical_ev.c"
+            bpath = Path(td33) / "probe_tactical_ev"
+            cpath.write_text(probe_33_src, encoding="utf-8")
+            comp = subprocess.run(
+                [
+                    "gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                    f"-I{mgba_root / 'include'}",
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_select.c"),
+                    str(mgba_root / "src" / "gba" / "poketopia_ai_battle.c"),
+                    str(cpath), "-o", str(bpath), "-lm",
+                ],
+                text=True, capture_output=True, check=False,
+            )
+            if comp.returncode != 0:
+                check("33-34. Behavior history & tied mixed strategy C11 probe", False, comp.stderr.strip())
+            else:
+                run = subprocess.run([str(bpath), str(assets_dir)], text=True, capture_output=True, timeout=15, check=False)
+                check("33-34. Behavior history & tied mixed strategy C11 probe", run.returncode == 0, run.stderr.strip())
+
+        # 35. Worst-case chance branching time budget: all 4 Doubles mons hold sub-100% moves + protectStreak == 1.
+        res_wc = _run_think(cli_bin, assets_dir, [
+            "FORMAT 1",
+            "PROMPT 0",
+            "BUDGET_MS 3000",
+            "SEED 351",
+            "SLOT_NEEDED 3",
+            _sim_mon_cmd(0, 0, SP_TERRAKION, 0, 0,
+                         (MV_HEAD_SMASH, MV_FOCUS_BLAST, MV_PROTECT, MV_ACCELEROCK), 50, 166, 166,
+                         (199, 110, 140, 110, 176), T_ROCK, T_FIGHTING, T_ROCK, 10, 0),
+            _sim_mon_cmd(0, 1, SP_HOOPA, 0, 0,
+                         (MV_FOCUS_BLAST, MV_BLIZZARD, MV_PROTECT, MV_SHADOW_BALL), 50, 155, 155,
+                         (110, 80, 210, 150, 155), T_PSYCHIC, T_GHOST, T_GHOST, 10, 0),
+            _sim_mon_cmd(1, 0, SP_GENGAR, 0, 0,
+                         (MV_FOCUS_BLAST, MV_HYDRO_PUMP, MV_PROTECT, MV_SHADOW_BALL), 50, 135, 135,
+                         (80, 80, 182, 95, 178), T_GHOST, T_GHOST, T_GHOST, 10, 0),
+            _sim_mon_cmd(1, 1, SP_SNORLAX_T, 0, 0,
+                         (MV_BLIZZARD, MV_HEAD_SMASH, MV_PROTECT, MV_FLAMETHROWER), 50, 240, 240,
+                         (160, 110, 120, 130, 60), T_NORMAL, T_NORMAL, T_NORMAL, 10, 0),
+            "MON_VOLATILE 0 0 1 0 0 0 0 0 0 0 1 0",
+            "MON_VOLATILE 0 1 1 0 0 0 0 0 0 0 1 0",
+            "MON_VOLATILE 1 0 1 0 0 0 0 0 0 0 1 0",
+            "MON_VOLATILE 1 1 1 0 0 0 0 0 0 0 1 0",
+            "ACTIVE 0 0 0",
+            "ACTIVE 0 1 1",
+            "ACTIVE 1 0 0",
+            "ACTIVE 1 1 1",
+        ])
+        wc_ok = res_wc["ok"] and (not res_wc.get("timedOut", False)) and res_wc.get("elapsedMs", 99999) < 3000
+        check(
+            "35. Worst-case 4-slot sub-100% accuracy + 2x Protect stays well within 3s budget",
+            wc_ok,
+            f"ok={res_wc.get('ok')} timedOut={res_wc.get('timedOut')} elapsedMs={res_wc.get('elapsedMs')} depth={res_wc.get('searchDepth')}",
+        )
+    except Exception as exc:
+        check("29-35. Tactical EV, history & mixed strategy suite", False, str(exc))
+
     print(f"SUMMARY: {passed} passed, {failed} failed")
     return 0 if failed == 0 else 1
 

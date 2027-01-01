@@ -71,12 +71,14 @@ extern "C" {
 
 /* HPTL OP_INIT policy tiers and flags (mirrored in poketopia_ext.h). */
 #ifndef POKE_AIB_POLICY_AUTO_MAX
-#define POKE_AIB_POLICY_AUTO_MAX         0u
-#define POKE_AIB_POLICY_OPENING          1u
-#define POKE_AIB_POLICY_STANDARD         2u
-#define POKE_AIB_POLICY_OPTIMAL          3u
-#define POKE_AIB_POLICY_FLAG_NONE        0u
-#define POKE_AIB_SELF_FLAG_GMAX_FACTOR   (1u << 0)
+#define POKE_AIB_POLICY_AUTO_MAX                  0u
+#define POKE_AIB_POLICY_OPENING                   1u
+#define POKE_AIB_POLICY_STANDARD                  2u
+#define POKE_AIB_POLICY_OPTIMAL                   3u
+#define POKE_AIB_POLICY_FLAG_NONE                 0u
+#define POKE_AIB_POLICY_FLAG_DETERMINISTIC_SELECT (1u << 0)
+#define POKE_AIB_POLICY_FLAG_DISABLE_HISTORY      (1u << 1)
+#define POKE_AIB_SELF_FLAG_GMAX_FACTOR            (1u << 0)
 #endif
 
 /* HPTL OP_INIT initFlags bits (byte 0x00B of init payload; bit 0 = FAST_HEADLESS in poketopia_ext.h). */
@@ -555,6 +557,25 @@ struct PoketopiaAiBattleObsEvent {
 };
 
 /*
+ * Per-battle public opponent behavior counters updated strictly from observed
+ * MOVE_USED / SWITCH_IN / FAINTED events matched against pre-turn active threat
+ * snapshots. Stored purely in host memory (zero ROM EWRAM / HPTL ABI cost).
+ */
+struct PoketopiaAiOppBehaviorHistory {
+	uint8_t threatProtectOps;      /* Turns an opp flank faced fasterLethal with protectStreak == 0 */
+	uint8_t threatProtectUses;     /* Subset of threatProtectOps where opp chose single-target Protect */
+	uint8_t normalProtectOps;      /* Non-threat turns with protectStreak == 0 */
+	uint8_t normalProtectUses;     /* Subset of normalProtectOps where opp chose single-target Protect */
+	uint8_t doubleProtectOps;      /* Turns an opp flank had protectStreak == 1 */
+	uint8_t doubleProtectUses;     /* Subset of doubleProtectOps where opp attempted 2x Protect */
+	uint8_t voluntarySwitchCount;  /* Observed voluntary switches by opponent */
+	uint8_t pendingThreatMask;     /* Bit f: opp flank f faced fasterLethal before current turn */
+	uint8_t pendingStreak1Mask;    /* Bit f: opp flank f had protectStreak == 1 before current turn */
+	uint8_t pendingResolvedMask;   /* Bit f: flank f already counted for current turn (anti double-count) */
+	uint8_t pendingActiveSlot[2];  /* Party slot (0..5) or 0xFF when empty */
+};
+
+/*
  * Mutable per-battle host belief session.
  * Ownership: db is borrowed from PoketopiaAiBattleSessionInit() and must outlive sess.
  */
@@ -581,6 +602,7 @@ struct PoketopiaAiBattleSession {
 	uint8_t activeTurnsOnField[2][POKE_AIB_MAX_PARTY];
 	uint8_t activePartySlotPrev[2][2]; /* [simSide][flank]; 0xFF when empty */
 	uint8_t activeDynamaxTurns[2][POKE_AIB_MAX_PARTY]; /* 0 inactive, 1..3 remaining */
+	struct PoketopiaAiOppBehaviorHistory oppBehavior;
 	struct PoketopiaAiBattleSelfSlot self[POKE_AIB_MAX_PARTY];
 	struct PoketopiaAiOppBeliefSlot opp[POKE_AIB_MAX_PARTY];
 };
@@ -1248,9 +1270,31 @@ bool PoketopiaAiBattleBuildThinkReqFromPacket(
 	struct PoketopiaAiBattleThinkReq* outReq);
 
 /*
+ * Captures pre-turn opponent active slots, faster-lethal threat flags, and
+ * protectStreak == 1 flags into sess->oppBehavior so subsequent observed
+ * MOVE_USED / SWITCH_IN / FAINTED events update opponent Protect tendencies
+ * accurately (at most once per opponent flank per turn).
+ *
+ * Args:
+ *   sess: Mutable host belief session (ignored if NULL).
+ *   bdb: Loaded Battle AI database used to evaluate lethal threats (ignored if NULL).
+ *   st: Pre-turn simulation state with simSide 0 = self, simSide 1 = opponent (ignored if NULL).
+ * Preconditions:
+ *   sess was initialized by PoketopiaAiBattleSessionInit().
+ * Postconditions:
+ *   sess->oppBehavior.pending* holds the active opponent flank snapshot and
+ *   pendingResolvedMask is cleared to 0.
+ */
+void PoketopiaAiBattleSessionRecordTurnContext(
+	struct PoketopiaAiBattleSession* sess,
+	const struct PoketopiaAiBattleDatabase* bdb,
+	const struct PoketopiaSimState* st);
+
+/*
  * Persists active-slot turnsOnField and remaining Dynamax turns from an HPTL
  * OP_THINK_START packet onto sess. Idempotent for repeated calls on the same
- * turnNumber (e.g., Doubles multi-slot polls or retries).
+ * turnNumber (e.g., Doubles multi-slot polls or retries). Also refreshes
+ * sess->oppBehavior pre-turn threat context once per action turn.
  *
  * Args:
  *   sess: Mutable host belief session (ignored if NULL).
